@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Parks layer: `zorder=2` → `zorder=0.8`
   - Roads remain at `zorder=2` (matplotlib default), ensuring proper layering
 - **Text scaling for landscape orientations** - Font size now scales based on `min(height, width)` instead of just width (fixes [#112](https://github.com/originalankur/maptoposter/issues/112))
+- **Feature cache for empty and failed layers**
+  - A layer with no features in the area (e.g. no rail in Venice) is now cached as empty, so it is not fetched from Overpass again
+  - A failed layer fetch no longer gets saved in the prepared render cache; the poster renders without it, a warning names it, and the next run retries
+  - `--all-themes` renders sequentially from memory when the prepared render cache was not written
 
 ### Changed
 - Updated `.gitignore` with poster outputs, Python build artifacts, IDE files, and OS-specific files
