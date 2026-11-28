@@ -68,6 +68,7 @@ if TYPE_CHECKING:
     # Only used for type hints at module scope; the real modules are imported
     # lazily inside the functions that need them (see module docstring).
     from geopandas import GeoDataFrame
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
     from networkx import MultiDiGraph
 
 
@@ -1278,7 +1279,7 @@ def render_poster(
         # Calling fig.savefig() directly (instead of plt.savefig()) also
         # avoids pyplot's post-save draw_idle() redraw.
         fig.set_dpi(300)
-        renderer = fig.canvas.get_renderer()
+        renderer = cast("FigureCanvasAgg", fig.canvas).get_renderer()
         bbox = fig.get_tightbbox(renderer).padded(0.05)
         fig.savefig(
             output_file,
