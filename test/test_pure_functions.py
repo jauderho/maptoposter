@@ -6,7 +6,9 @@ from pathlib import Path
 from typing import cast
 
 import geopandas as gpd
+import networkx as nx
 import numpy as np
+import osmnx as ox
 import pytest
 from matplotlib.figure import Figure
 from pyproj import Transformer
@@ -289,3 +291,42 @@ def test_line_segments_use_passed_crs_near_utm_zone_boundary() -> None:
     expected = gdf.to_crs(BOUNDARY_CRS).geometry.iloc[0]
     assert segments is not None and len(segments) == 1
     assert np.array_equal(segments[0], np.asarray(expected.coords)[:, :2])
+
+
+# --- _project_road_segments ---
+
+
+def _segments_via_project_graph(g: nx.MultiDiGraph) -> tuple[list[np.ndarray], list[str], object]:
+    """Reference: the pre-optimization path (ox.project_graph, then walk its edges)."""
+    g_proj = ox.project_graph(g)
+    node_coords = {n: (d["x"], d["y"]) for n, d in g_proj.nodes(data=True)}
+    segments: list[np.ndarray] = []
+    classes: list[str] = []
+    for u, v, _k, data in g_proj.edges(keys=True, data=True):
+        geom = data.get("geometry")
+        segments.append(np.asarray(geom.coords) if geom is not None else np.array([node_coords[u], node_coords[v]]))
+        classes.append(cmp._classify_highway(data.get("highway", "unclassified")))
+    return segments, classes, g_proj.graph["crs"]
+
+
+def test_project_road_segments_matches_project_graph_order_and_values() -> None:
+    # Node 3 first appears as the v of node 1's edge, before node 2's edges, so
+    # ox.project_graph's rebuilt graph iterates node 3's edges before node 2's.
+    g = nx.MultiDiGraph(crs="epsg:4326", simplified=True)
+    for n, (x, y) in {1: (12.30, 45.40), 2: (12.31, 45.41), 3: (12.32, 45.42)}.items():
+        g.add_node(n, x=x, y=y)
+    g.add_edge(1, 3, key=0, highway="primary", geometry=LineString([(12.30, 45.40), (12.315, 45.405), (12.32, 45.42)]))
+    g.add_edge(1, 3, key=1, highway=["residential", "service"])
+    g.add_edge(2, 1, key=0, highway="motorway")
+    g.add_edge(3, 2, key=0, highway="tertiary", geometry=LineString([(12.32, 45.42), (12.31, 45.41)]))
+
+    segments, classes, crs = cmp._project_road_segments(g)
+    ref_segments, ref_classes, ref_crs = _segments_via_project_graph(g)
+
+    assert classes == ["primary", "residential", "tertiary", "motorway"]  # not the raw g.edges order
+    assert classes == ref_classes
+    assert crs == ref_crs
+    assert len(segments) == len(ref_segments)
+    for got, want in zip(segments, ref_segments):
+        assert got.dtype == want.dtype
+        assert np.array_equal(got, want)

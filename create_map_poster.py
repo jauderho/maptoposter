@@ -845,6 +845,64 @@ def _line_segments(gdf: GeoDataFrame | None, crs: Any) -> list[np.ndarray] | Non
     return segments or None
 
 
+def _project_road_segments(g: MultiDiGraph) -> tuple[list[np.ndarray], list[str], Any]:
+    """
+    Project the street graph's edges and classify them by highway tag.
+
+    Returns (segments, classes, crs): one Nx2 coordinate array and one road-class
+    label per edge, and the projected CRS. The result is identical to running
+    ox.project_graph(g) and walking the projected graph's edges, but it skips
+    the graph -> GeoDataFrames -> graph round trip, which is most of the
+    prepare-stage time. Edge geometries are projected in one pyproj call.
+    """
+    src_crs = g.graph["crs"]
+    node_ids = list(g.nodes)
+    node_attrs = [g.nodes[n] for n in node_ids]
+
+    # Same CRS choice as ox.project_graph: project_gdf(to_crs=None) on the node points.
+    node_gdf = gpd.GeoDataFrame(
+        geometry=gpd.points_from_xy([d["x"] for d in node_attrs], [d["y"] for d in node_attrs]),
+        crs=src_crs,
+    )
+    nodes_proj = ox.projection.project_gdf(node_gdf)
+    crs = nodes_proj.crs
+    node_coords = dict(zip(node_ids, zip(nodes_proj.geometry.x, nodes_proj.geometry.y)))
+
+    # Keep the edge order of ox.project_graph's output (draw order affects pixels).
+    # Its graph_from_gdfs adds the edges, in g.edges order, to an empty graph, so
+    # node order becomes the order in which each node first appears as u or v,
+    # and edges iterate grouped by u in that node order (stable within each u).
+    edges = list(g.edges(keys=True, data=True))
+    rank: dict[Any, int] = {}
+    for u, v, _k, _data in edges:
+        rank.setdefault(u, len(rank))
+        rank.setdefault(v, len(rank))
+    edges.sort(key=lambda e: rank[e[0]])
+
+    segments: list[np.ndarray] = []
+    classes: list[str] = []
+    geom_index: list[int] = []
+    geom_coords: list[np.ndarray] = []
+    for u, v, _k, data in edges:
+        geom = data.get("geometry")
+        if geom is not None:
+            geom_index.append(len(segments))
+            geom_coords.append(np.asarray(geom.coords))
+            segments.append(geom_coords[-1])  # placeholder, replaced by the projected coordinates below
+        else:
+            segments.append(np.array([node_coords[u], node_coords[v]]))
+        classes.append(_classify_highway(data.get("highway", "unclassified")))
+
+    if geom_coords:
+        flat = np.concatenate(geom_coords)
+        x, y = Transformer.from_crs(src_crs, crs, always_xy=True).transform(flat[:, 0], flat[:, 1])
+        bounds = np.cumsum([len(c) for c in geom_coords])[:-1]
+        for i, coords in zip(geom_index, np.split(np.column_stack((x, y)), bounds)):
+            segments[i] = coords
+
+    return segments, classes, crs
+
+
 def _ensure_water_polygons_zip() -> Path:
     """
     Ensure the OSM water-polygons dataset zip exists in CACHE_DIR, downloading
@@ -996,21 +1054,7 @@ def prepare_render_data(
     print("✓ All data retrieved successfully!")
 
     print("Preparing render data (projecting + classifying roads)...")
-    g_proj = ox.project_graph(g)
-    crs = g_proj.graph["crs"]
-
-    node_coords = {n: (d["x"], d["y"]) for n, d in g_proj.nodes(data=True)}
-
-    segments: list[np.ndarray] = []
-    classes: list[str] = []
-    for u, v, _k, data in g_proj.edges(keys=True, data=True):
-        geom = data.get("geometry")
-        if geom is not None:
-            coords = np.asarray(geom.coords)
-        else:
-            coords = np.array([node_coords[u], node_coords[v]])
-        segments.append(coords)
-        classes.append(_classify_highway(data.get("highway", "unclassified")))
+    segments, classes, crs = _project_road_segments(g)
 
     base_widths = np.array([_BASE_ROAD_WIDTHS[c] for c in classes], dtype=float)
 
