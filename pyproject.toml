@@ -3,7 +3,7 @@ name = "maptoposter"
 version = "0.2.0"
 description = "Generate beautiful, minimalist map posters for any city in the world."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.15"
 license = {text = "MIT"}
 authors = [
     {name = "Ankur Gupta", email = "originalankur@github.com"}
@@ -13,8 +13,7 @@ keywords = ["map", "poster", "osm", "openstreetmap", "art", "visualization"]
 dependencies = [
     "certifi==2026.11.20",
     "charset-normalizer==3.5.2",
-    "contourpy==1.3.3 ; python_full_version < '3.12'",
-    "contourpy==1.4.0 ; python_full_version >= '3.12'",
+    "contourpy==1.4.0",
     "cycler==0.12.1",
     "fonttools==4.68.0",
     "geographiclib==2.1",
@@ -24,24 +23,19 @@ dependencies = [
     "kiwisolver==1.5.1",
     "lat-lon-parser==1.3.1",
     "matplotlib==3.11.2",
-    "networkx==3.6.1 ; python_full_version < '3.12'",
-    "networkx==3.7 ; python_full_version >= '3.12'",
-    "numpy==2.4.6 ; python_full_version < '3.12'",
-    "numpy==2.5.5 ; python_full_version >= '3.12'",
-    "osmnx==2.1.2 ; python_full_version < '3.12'",
-    "osmnx==2.2.0 ; python_full_version >= '3.12'",
+    "networkx==3.7",
+    "numpy==2.5.5",
+    "osmnx==2.2.0",
     "packaging==26.3",
     "pandas==3.1.1",
     "pillow==13.0.0",
     "pyogrio==0.13.0",
     "pyparsing==3.3.3",
-    "pyproj==3.7.2 ; python_full_version < '3.12'",
-    "pyproj==3.8.0 ; python_full_version >= '3.12'",
+    "pyproj==3.8.0",
     "python-dateutil==4.0.0",
     "pytz==2026.6",
     "requests==2.34.2",
-    "scipy==1.17.1 ; python_full_version < '3.12'",
-    "scipy==1.18.1 ; python_full_version >= '3.12'",
+    "scipy==1.18.1",
     "shapely==2.2.0",
     "six==1.17.0",
     "tqdm==4.70.1",
