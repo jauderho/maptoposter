@@ -30,6 +30,7 @@ lazy imports (declared at module level, imported on first use), so the warm path
 
 import argparse
 import hashlib
+import io
 import json
 import math
 import os
@@ -78,6 +79,8 @@ from matplotlib.collections import LineCollection, PathCollection  # noqa: E402
 from matplotlib.figure import Figure  # noqa: E402
 from matplotlib.font_manager import FontProperties  # noqa: E402
 from matplotlib.path import Path as MplPath  # noqa: E402
+from matplotlib.transforms import Bbox  # noqa: E402
+from PIL import Image, PngImagePlugin  # noqa: E402
 from tqdm import tqdm  # noqa: E402
 
 from font_management import load_fonts  # noqa: E402
@@ -1100,6 +1103,34 @@ def prepare_render_data(
     return bundle
 
 
+# Fast (but still lossless) PNG compression: pixel content is identical, this
+# only trades a slightly larger file for materially faster encoding.
+PNG_COMPRESS_LEVEL = 1
+
+
+def _save_png_rgb(fig: Figure, output_file: str, facecolor: str, bbox: Bbox, dpi: int) -> None:
+    """
+    Save the figure as an RGB PNG (no alpha channel).
+
+    Only for an opaque facecolor: then every pixel is opaque and dropping alpha
+    is lossless. An RGB PNG encodes faster and is smaller than matplotlib's
+    RGBA PNG. Same single draw pass and crop as savefig(bbox_inches=bbox), and
+    the same pixels, dpi and "Software" text chunk as matplotlib's PNG writer.
+    """
+    buf = io.BytesIO()
+    fig.savefig(buf, format="raw", facecolor=facecolor, bbox_inches=bbox, dpi=dpi)
+    # The pixel size the Agg canvas used for the cropped figure: same rounding
+    # as matplotlib's FigureCanvasBase.get_width_height (truncate, +1e-8 tolerance).
+    width, height = int(bbox.width * dpi + 1e-8), int(bbox.height * dpi + 1e-8)
+    raw = buf.getvalue()
+    if len(raw) != width * height * 4:
+        raise RuntimeError(f"raw buffer is {len(raw)} bytes, expected {width}x{height} RGBA")
+    image = Image.frombuffer("RGBA", (width, height), raw, "raw", "RGBA", 0, 1).convert("RGB")
+    info = PngImagePlugin.PngInfo()
+    info.add_text("Software", f"Matplotlib version{matplotlib.__version__}, https://matplotlib.org/")
+    image.save(output_file, format="png", dpi=(dpi, dpi), pnginfo=info, compress_level=PNG_COMPRESS_LEVEL)
+
+
 def render_poster(
     prepared: PreparedData,
     theme: Theme,
@@ -1397,17 +1428,18 @@ def render_poster(
         # avoids pyplot's post-save draw_idle() redraw.
         fig.set_dpi(300)
         bbox = fig.get_tightbbox().padded(0.05)
-        fig.savefig(
-            output_file,
-            format=fmt,
-            facecolor=theme["bg"],
-            bbox_inches=bbox,
-            dpi=300,
-            # Fast (but still lossless) PNG compression: pixel content is
-            # identical, this only trades a slightly larger file for
-            # materially faster encoding.
-            pil_kwargs={"compress_level": 1},
-        )
+        if mcolors.to_rgba(theme["bg"])[3] == 1.0:
+            # Opaque background: every pixel is opaque, so an RGB PNG is lossless.
+            _save_png_rgb(fig, output_file, theme["bg"], bbox, 300)
+        else:
+            fig.savefig(
+                output_file,
+                format=fmt,
+                facecolor=theme["bg"],
+                bbox_inches=bbox,
+                dpi=300,
+                pil_kwargs={"compress_level": PNG_COMPRESS_LEVEL},
+            )
     else:
         # Vector formats (svg/pdf) aren't the hot path; keep the original,
         # well-tested bbox_inches="tight" behavior for them to avoid parity risk.

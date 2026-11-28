@@ -11,6 +11,7 @@ import numpy as np
 import osmnx as ox
 import pytest
 from matplotlib.figure import Figure
+from PIL import Image
 from pyproj import Transformer
 from shapely.geometry import LineString, box
 
@@ -330,3 +331,40 @@ def test_project_road_segments_matches_project_graph_order_and_values() -> None:
     for got, want in zip(segments, ref_segments):
         assert got.dtype == want.dtype
         assert np.array_equal(got, want)
+
+
+# --- PNG output ---
+
+
+def test_save_png_rgb_matches_matplotlib_rgba_png(tmp_path: Path) -> None:
+    # Odd figure size so the cropped pixel size is not a round number.
+    fig = Figure(figsize=(2.03, 1.37), facecolor="#123456")
+    fig.add_subplot().plot([0, 1], [0, 1], color="#ffcc00")
+    fig.set_dpi(300)
+    bbox = fig.get_tightbbox().padded(0.05)
+    fig.savefig(tmp_path / "rgba.png", format="png", facecolor="#123456", bbox_inches=bbox, dpi=300)
+    cmp._save_png_rgb(fig, str(tmp_path / "rgb.png"), "#123456", bbox, 300)
+
+    with Image.open(tmp_path / "rgba.png") as rgba_im, Image.open(tmp_path / "rgb.png") as rgb_im:
+        assert rgb_im.mode == "RGB"
+        assert rgb_im.info.get("dpi") == rgba_im.info.get("dpi")
+        rgba, rgb = np.asarray(rgba_im), np.asarray(rgb_im)
+    assert (rgba[..., 3] == 255).all()
+    assert np.array_equal(rgb, rgba[..., :3])
+
+
+@pytest.mark.parametrize(("bg", "mode"), [("#123456", "RGB"), ("#12345680", "RGBA")])
+def test_render_poster_png_drops_alpha_only_for_opaque_background(tmp_path: Path, bg: str, mode: str) -> None:
+    prepared = cast(cmp.PreparedData, {
+        "segments": [np.array([[0.0, 0.0], [1.0, 1.0]])],
+        "classes": ["primary"],
+        "base_widths": np.array([1.0]),
+        "polygons": {},
+        "lines": {},
+        "crs": "EPSG:32633",
+    })
+    theme = cast(cmp.Theme, {**cmp.load_theme("noir"), "bg": bg})
+    out = tmp_path / "poster.png"
+    cmp.render_poster(prepared, theme, (45.0, 12.3), 500.0, str(out), "png", cmp.DEFAULT_LAYERS_CONFIG, width=2, height=2)
+    with Image.open(out) as im:
+        assert im.mode == mode
