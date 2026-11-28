@@ -28,8 +28,6 @@ lazily inside the functions that need them, so the warm path (cached prepared bu
 render_poster) never pays their import cost.
 """
 
-from __future__ import annotations
-
 import argparse
 import asyncio
 import hashlib

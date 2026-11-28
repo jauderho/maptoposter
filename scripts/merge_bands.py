@@ -67,8 +67,6 @@ Examples
     uv run scripts/merge_bands.py a.png b.png -o merged.png --dryrun -v
 """
 
-from __future__ import annotations
-
 import argparse
 import sys
 from pathlib import Path
