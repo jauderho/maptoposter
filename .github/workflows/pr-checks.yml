@@ -44,6 +44,9 @@ jobs:
       - name: Test list themes
         run: python create_map_poster.py --list-themes
 
+      - name: Run tests
+        run: python -m pytest
+
       - name: Lint with flake8
         run: |
           # Stop the build if there are Python syntax errors or undefined names
