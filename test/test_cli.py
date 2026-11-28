@@ -1,0 +1,198 @@
+"""Offline tests for the CLI: --dryrun, --verbose and the default stdout format.
+
+Each test runs the real __main__ block through runpy in a scratch working
+directory (copies, not symlinks, of themes/fonts/layers.json) with its own
+CACHE_DIR, so nothing under the repository is read-modify-written.
+"""
+
+import pickle
+import re
+import runpy
+import shutil
+import socket
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import geopandas as gpd
+import networkx as nx
+import osmnx as ox
+import pytest
+from osmnx._errors import InsufficientResponseError
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+GRAPH_FIXTURE = REPO_ROOT / "test" / "fixtures" / "venice" / "graph.graphml.gz"
+POINT = (45.4371908, 12.3345898)
+TIMESTAMP = re.compile(r"\d{8}_\d{6}")
+
+
+def _no_sleep(_seconds: float) -> None:
+    return None
+
+
+class _Env:
+    """Scratch working directory plus a runner for the script's __main__ block."""
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.work = tmp_path / "work"
+        self.work.mkdir()
+        for name in ("themes", "fonts"):
+            shutil.copytree(REPO_ROOT / name, self.work / name)
+        shutil.copyfile(REPO_ROOT / "layers.json", self.work / "layers.json")
+        self.cache = tmp_path / "cache"
+        self.monkeypatch = monkeypatch
+        monkeypatch.setenv("CACHE_DIR", str(self.cache))
+        monkeypatch.chdir(self.work)
+        monkeypatch.setattr(time, "sleep", _no_sleep)
+
+    def cache_coordinates(self) -> None:
+        self.cache.mkdir(exist_ok=True)
+        (self.cache / "coords_venice_italy.pkl").write_bytes(pickle.dumps(POINT))
+
+    def forbid_network(self) -> None:
+        def refuse(*_args: Any, **_kwargs: Any) -> Any:
+            raise AssertionError("network access attempted")
+
+        self.monkeypatch.setattr(socket, "getaddrinfo", refuse)
+        self.monkeypatch.setattr(socket, "create_connection", refuse)
+
+    def fake_osm(self) -> None:
+        graph: nx.MultiDiGraph = ox.load_graphml(GRAPH_FIXTURE)
+
+        def graph_from_point(_point: tuple[float, float], **_kwargs: Any) -> nx.MultiDiGraph:
+            return graph
+
+        def features_from_point(_point: tuple[float, float], tags: dict[str, Any], dist: float) -> gpd.GeoDataFrame:
+            raise InsufficientResponseError("No matching features. Check query location, tags, and log.")
+
+        self.monkeypatch.setattr(ox, "graph_from_point", graph_from_point)
+        self.monkeypatch.setattr(ox, "features_from_point", features_from_point)
+
+    def run(self, *args: str) -> int:
+        self.monkeypatch.setattr(sys, "argv", ["create_map_poster.py", *args])
+        try:
+            runpy.run_path(str(REPO_ROOT / "create_map_poster.py"), run_name="__main__")
+        except SystemExit as exit_info:
+            return int(exit_info.code or 0)
+        return 0
+
+    def snapshot(self) -> set[str]:
+        return {str(p.relative_to(self.work.parent)) for p in self.work.parent.rglob("*")}
+
+
+@pytest.fixture
+def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Env:
+    return _Env(tmp_path, monkeypatch)
+
+
+def test_dryrun_with_cached_coordinates_writes_nothing(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    env.cache_coordinates()
+    env.forbid_network()
+    before = env.snapshot()
+
+    code = env.run("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "--dryrun")
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "Dry run" in out
+    assert f"Coordinates: {POINT[0]}, {POINT[1]}" in out
+    assert "Prepared bundle: missing" in out
+    assert "Would fetch (network): street network" in out
+    assert "posters/venice_noir_" in out
+    assert not (env.work / "posters").exists()
+    assert env.snapshot() == before
+
+
+def test_dryrun_without_cached_coordinates_does_not_geocode(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    env.forbid_network()
+    before = env.snapshot()
+
+    code = env.run("-c", "Venice", "-C", "Italy", "--all-themes", "--dryrun")
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "would be geocoded" in out
+    assert out.count("posters/venice_") == len(list((env.work / "themes").glob("*.json")))
+    assert not (env.work / "posters").exists()
+    assert not env.cache.exists()
+    assert env.snapshot() == before
+
+
+def test_dryrun_with_explicit_coordinates_skips_geocoding_and_validates(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    env.forbid_network()
+
+    code = env.run("-c", "Venice", "-C", "Italy", "-lat", str(POINT[0]), "-long", str(POINT[1]), "--dryrun")
+
+    assert code == 0
+    assert "geocoded" not in capsys.readouterr().out
+    assert env.run("-c", "Venice", "-C", "Italy", "-t", "no_such_theme", "--dryrun") == 1
+    assert not (env.work / "posters").exists()
+    assert not env.cache.exists()
+
+
+def test_verbose_emits_debug_lines_and_default_does_not(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    env.cache_coordinates()
+    env.fake_osm()
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "-W", "1", "-H", "1")
+
+    assert env.run(*args, "--verbose") == 0
+    verbose_out = capsys.readouterr().out
+    for expected in (
+        "cache hit: coords_venice_italy",
+        "Coordinate source: cache",
+        "Distance: requested 2000 m, compensated fetch radius",
+        "Layers config hash:",
+        "cache miss: graph_",
+        "cache miss: prepared_v3_",
+        "Fetch stage took",
+        "Prepare stage took",
+        "CRS: EPSG:",
+        "Road segments:",
+        "Render stage took",
+    ):
+        assert expected in verbose_out, expected
+
+    assert env.run(*args) == 0
+    quiet_out = capsys.readouterr().out
+    assert "cache hit" not in quiet_out
+    assert "took" not in quiet_out
+    assert "CRS:" not in quiet_out
+
+
+def test_default_stdout_for_cached_render_is_stable(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    """Recorded from the print()-based CLI before the switch to logging."""
+    env.cache_coordinates()
+    env.fake_osm()
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "-W", "1", "-H", "1")
+    assert env.run(*args) == 0  # builds the prepared bundle
+    capsys.readouterr()
+
+    assert env.run(*args) == 0  # warm: cached coordinates + cached prepared bundle
+
+    out = TIMESTAMP.sub("TS", capsys.readouterr().out)
+    assert out == (
+        "==================================================\n"
+        "City Map Poster Generator\n"
+        "==================================================\n"
+        "✓ Using cached coordinates for Venice, Italy\n"
+        "\n"
+        "Generating map for Venice, Italy...\n"
+        "✓ Using cached prepared render data\n"
+        "✓ Loaded theme: Noir\n"
+        "  Pure black background with white/gray roads - modern gallery aesthetic\n"
+        "Rendering 'Noir' poster for Venice, Italy...\n"
+        "Saving to posters/venice_noir_TS.png...\n"
+        "✓ Done! Poster saved as posters/venice_noir_TS.png\n"
+        "\n"
+        "==================================================\n"
+        "✓ Poster generation complete!\n"
+        "==================================================\n"
+    )
+
+
+def test_list_themes_output_format(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    assert env.run("--list-themes") == 0
+    out = capsys.readouterr().out
+    assert out.startswith("\nAvailable Themes:\n" + "-" * 60 + "\n  autumn\n")
+    assert "  noir\n    Noir\n    Pure black background with white/gray roads - modern gallery aesthetic\n\n" in out
