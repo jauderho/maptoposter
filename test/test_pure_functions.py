@@ -1,0 +1,264 @@
+"""Offline unit tests for pure / near-pure functions in create_map_poster."""
+
+import math
+import re
+from pathlib import Path
+
+import pytest
+from matplotlib.figure import Figure
+from pyproj import Transformer
+
+import create_map_poster as cmp
+
+ROAD_CLASSES = ("motorway", "primary", "secondary", "tertiary", "residential", "default")
+THEME_KEYS = ("bg", "text", "gradient_color", "water", "parks", *(f"road_{c}" for c in ROAD_CLASSES))
+
+# These hashes are part of on-disk prepared-cache keys. If a refactor changes
+# them, every user's prepared cache is silently invalidated: change on purpose only.
+PINNED_DEFAULT_LAYERS_HASH = "a1409fc7"
+PINNED_REPO_LAYERS_HASH = "a1409fc7"
+
+
+# --- is_latin_script ---
+
+
+@pytest.mark.parametrize("text", ["", "Paris", "São Paulo", "12345", "!!! 42 ???"])
+def test_is_latin_script_true(text: str) -> None:
+    assert cmp.is_latin_script(text) is True
+
+
+@pytest.mark.parametrize("text", ["東京", "กรุงเทพมหานคร", "القاهرة"])
+def test_is_latin_script_false_for_non_latin(text: str) -> None:
+    assert cmp.is_latin_script(text) is False
+
+
+def test_is_latin_script_ratio_exactly_080_is_false() -> None:
+    assert cmp.is_latin_script("abcd東") is False
+
+
+def test_is_latin_script_ratio_090_is_true() -> None:
+    assert cmp.is_latin_script("abcdefghi東") is True
+
+
+# --- _classify_highway ---
+
+
+@pytest.mark.parametrize(
+    ("tag", "expected"),
+    [
+        ("motorway", "motorway"),
+        ("motorway_link", "motorway"),
+        ("trunk", "primary"),
+        ("trunk_link", "primary"),
+        ("primary", "primary"),
+        ("primary_link", "primary"),
+        ("secondary", "secondary"),
+        ("secondary_link", "secondary"),
+        ("tertiary", "tertiary"),
+        ("tertiary_link", "tertiary"),
+        ("residential", "residential"),
+        ("living_street", "residential"),
+        ("unclassified", "residential"),
+        ("footway", "default"),
+        ("service", "default"),
+        ("", "default"),
+    ],
+)
+def test_classify_highway_string(tag: str, expected: str) -> None:
+    assert cmp._classify_highway(tag) == expected
+
+
+def test_classify_highway_list_uses_first_element() -> None:
+    assert cmp._classify_highway(["motorway", "residential"]) == "motorway"
+
+
+def test_classify_highway_empty_list_is_residential() -> None:
+    assert cmp._classify_highway([]) == "residential"
+
+
+def test_classify_highway_none_is_residential() -> None:
+    assert cmp._classify_highway(None) == "residential"
+
+
+# --- _theme_road_colors ---
+
+
+def test_theme_road_colors_maps_all_classes() -> None:
+    theme = {f"road_{c}": f"#{i:06x}" for i, c in enumerate(ROAD_CLASSES)}
+    assert cmp._theme_road_colors(theme) == {c: f"#{i:06x}" for i, c in enumerate(ROAD_CLASSES)}
+
+
+# --- _layers_config_hash ---
+
+
+def test_layers_hash_is_8_lowercase_hex() -> None:
+    assert re.fullmatch(r"[0-9a-f]{8}", cmp._layers_config_hash(cmp.DEFAULT_LAYERS_CONFIG))
+
+
+def test_layers_hash_independent_of_key_order() -> None:
+    assert cmp._layers_config_hash({"a": 1, "b": {"x": 1, "y": 2}}) == cmp._layers_config_hash({"b": {"y": 2, "x": 1}, "a": 1})
+
+
+def test_layers_hash_changes_with_content() -> None:
+    assert cmp._layers_config_hash({"a": 1}) != cmp._layers_config_hash({"a": 2})
+
+
+def test_layers_hash_default_config_is_pinned() -> None:
+    assert cmp._layers_config_hash(cmp.DEFAULT_LAYERS_CONFIG) == PINNED_DEFAULT_LAYERS_HASH
+
+
+def test_layers_hash_repo_layers_json_is_pinned() -> None:
+    assert cmp._layers_config_hash(cmp.load_layers_config()) == PINNED_REPO_LAYERS_HASH
+
+
+# --- _ocean_bbox ---
+
+
+def test_ocean_bbox_equator_deltas() -> None:
+    dist = 5000.0
+    minx, miny, maxx, maxy = cmp._ocean_bbox((0.0, 0.0), dist)
+    expected = dist / 111320 * 1.2
+    assert maxx == pytest.approx(expected)
+    assert maxy == pytest.approx(expected)
+
+
+def test_ocean_bbox_symmetric_around_point() -> None:
+    lat, lon = 48.85, 2.35
+    minx, miny, maxx, maxy = cmp._ocean_bbox((lat, lon), 10000.0)
+    assert (minx + maxx) / 2 == pytest.approx(lon)
+    assert (miny + maxy) / 2 == pytest.approx(lat)
+
+
+def test_ocean_bbox_lon_span_wider_at_high_latitude() -> None:
+    minx, miny, maxx, maxy = cmp._ocean_bbox((60.0, 10.0), 10000.0)
+    dlat = (maxy - miny) / 2
+    dlon = (maxx - minx) / 2
+    assert dlon == pytest.approx(dlat / math.cos(math.radians(60.0)))
+    assert dlon > dlat
+
+
+# --- get_crop_limits ---
+
+
+def _crop_halves(size: tuple[float, float], dist: float) -> tuple[float, float]:
+    lat, lon = 40.0, -74.0
+    xlim, ylim = cmp.get_crop_limits("EPSG:3857", (lat, lon), Figure(figsize=size), dist)
+    return (xlim[1] - xlim[0]) / 2, (ylim[1] - ylim[0]) / 2
+
+
+def test_crop_limits_portrait() -> None:
+    half_x, half_y = _crop_halves((12, 16), 1000.0)
+    assert half_y == pytest.approx(1000.0)
+    assert half_x == pytest.approx(1000.0 * 12 / 16)
+
+
+def test_crop_limits_landscape() -> None:
+    half_x, half_y = _crop_halves((16, 12), 1000.0)
+    assert half_x == pytest.approx(1000.0)
+    assert half_y == pytest.approx(1000.0 / (16 / 12))
+
+
+def test_crop_limits_square() -> None:
+    half_x, half_y = _crop_halves((10, 10), 1000.0)
+    assert half_x == pytest.approx(1000.0)
+    assert half_y == pytest.approx(1000.0)
+
+
+def test_crop_limits_centered_on_projected_point() -> None:
+    lat, lon = 35.68, 139.69
+    xlim, ylim = cmp.get_crop_limits("EPSG:3857", (lat, lon), Figure(figsize=(12, 16)), 500.0)
+    cx, cy = Transformer.from_crs("EPSG:4326", "EPSG:3857", always_xy=True).transform(lon, lat)
+    assert (xlim[0] + xlim[1]) / 2 == pytest.approx(cx)
+    assert (ylim[0] + ylim[1]) / 2 == pytest.approx(cy)
+
+
+# --- generate_output_filename ---
+
+
+def test_output_filename_pattern_and_normalisation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    posters = tmp_path / "posters"
+    monkeypatch.setattr(cmp, "POSTERS_DIR", str(posters))
+    result = Path(cmp.generate_output_filename("New York", "noir", "PNG"))
+    assert result.parent == posters
+    assert re.fullmatch(r"new_york_noir_\d{8}_\d{6}\.png", result.name)
+
+
+def test_output_filename_creates_posters_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    posters = tmp_path / "nested_posters"
+    monkeypatch.setattr(cmp, "POSTERS_DIR", str(posters))
+    cmp.generate_output_filename("Paris", "noir", "svg")
+    assert posters.is_dir()
+
+
+# --- get_available_themes ---
+
+
+def test_available_themes_sorted_and_json_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("zeta.json", "alpha.json", "notes.txt", "mid.json.bak"):
+        (tmp_path / name).write_text("{}")
+    monkeypatch.setattr(cmp, "THEMES_DIR", str(tmp_path))
+    assert cmp.get_available_themes() == ["alpha", "zeta"]
+
+
+def test_available_themes_missing_dir_created_and_empty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    themes = tmp_path / "themes"
+    monkeypatch.setattr(cmp, "THEMES_DIR", str(themes))
+    assert cmp.get_available_themes() == []
+    assert themes.is_dir()
+
+
+def test_available_themes_repo_contains_known_themes() -> None:
+    available = cmp.get_available_themes()
+    assert "noir" in available
+    assert "terracotta" in available
+
+
+# --- load_theme ---
+
+
+def test_load_theme_missing_falls_back_to_terracotta(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cmp, "THEMES_DIR", str(tmp_path))
+    theme = cmp.load_theme("does_not_exist")
+    assert theme["name"] == "Terracotta"
+    assert set(THEME_KEYS) <= set(theme)
+
+
+def test_load_theme_existing_has_required_keys() -> None:
+    theme = cmp.load_theme("noir")
+    assert set(THEME_KEYS) <= set(theme)
+
+
+# --- load_layers_config ---
+
+
+def test_load_layers_config_missing_returns_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cmp, "LAYERS_CONFIG_FILE", str(tmp_path / "nope.json"))
+    assert cmp.load_layers_config() is cmp.DEFAULT_LAYERS_CONFIG
+
+
+def test_load_layers_config_repo_file_has_layer_sections() -> None:
+    config = cmp.load_layers_config()
+    assert "polygon_layers" in config
+    assert "line_layers" in config
+
+
+# --- cache_get / cache_set ---
+
+
+def test_cache_round_trip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cmp, "CACHE_DIR", tmp_path)
+    value = {"a": [1, 2, 3], "b": ("x", 1.5)}
+    cmp.cache_set("key1", value)
+    assert cmp.cache_get("key1") == value
+
+
+def test_cache_get_missing_key_is_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cmp, "CACHE_DIR", tmp_path)
+    assert cmp.cache_get("absent") is None
+
+
+def test_cache_get_corrupt_file_raises_cache_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cmp, "CACHE_DIR", tmp_path)
+    (tmp_path / "bad.pkl").write_bytes(b"this is not a pickle")
+    with pytest.raises(cmp.CacheError):
+        cmp.cache_get("bad")
