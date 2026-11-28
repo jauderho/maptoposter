@@ -3,6 +3,7 @@
 import math
 import re
 from pathlib import Path
+from typing import cast
 
 import pytest
 from matplotlib.figure import Figure
@@ -84,7 +85,7 @@ def test_classify_highway_none_is_residential() -> None:
 
 
 def test_theme_road_colors_maps_all_classes() -> None:
-    theme = {f"road_{c}": f"#{i:06x}" for i, c in enumerate(ROAD_CLASSES)}
+    theme = cast("cmp.Theme", {f"road_{c}": f"#{i:06x}" for i, c in enumerate(ROAD_CLASSES)})
     assert cmp._theme_road_colors(theme) == {c: f"#{i:06x}" for i, c in enumerate(ROAD_CLASSES)}
 
 

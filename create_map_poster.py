@@ -38,7 +38,8 @@ import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypedDict, cast
+from collections.abc import Callable, Mapping
+from typing import TYPE_CHECKING, Any, NotRequired, ReadOnly, TypedDict, cast
 
 import matplotlib
 
@@ -54,7 +55,9 @@ import matplotlib.colors as mcolors  # noqa: E402
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 from lat_lon_parser import parse  # noqa: E402
+from matplotlib.axes import Axes  # noqa: E402
 from matplotlib.collections import LineCollection, PathCollection  # noqa: E402
+from matplotlib.figure import Figure  # noqa: E402
 from matplotlib.font_manager import FontProperties  # noqa: E402
 from matplotlib.path import Path as MplPath  # noqa: E402
 from tqdm import tqdm  # noqa: E402
@@ -65,7 +68,6 @@ if TYPE_CHECKING:
     # Only used for type hints at module scope; the real modules are imported
     # lazily inside the functions that need them (see module docstring).
     from geopandas import GeoDataFrame
-    from matplotlib.backends.backend_agg import FigureCanvasAgg
     from networkx import MultiDiGraph
 
 
@@ -98,11 +100,73 @@ WATER_POLYGONS_INTERNAL_SHP = "water-polygons-split-4326/water_polygons.shp"
 # The zip is ~860MB as of this writing; require a bit of headroom on top of that.
 MIN_FREE_BYTES_FOR_OCEAN_DOWNLOAD = 1_073_741_824  # 1GiB
 
+type OsmTags = dict[str, bool | str | list[str]]
+"""OSM tag filter as passed to osmnx.features_from_point (key -> value or list of values)."""
+
+
+class Theme(TypedDict):
+    """Theme JSON (themes/*.json). Colors are any matplotlib color string."""
+
+    bg: ReadOnly[str]
+    text: ReadOnly[str]
+    gradient_color: ReadOnly[str]
+    water: ReadOnly[str]
+    parks: ReadOnly[str]
+    road_motorway: ReadOnly[str]
+    road_primary: ReadOnly[str]
+    road_secondary: ReadOnly[str]
+    road_tertiary: ReadOnly[str]
+    road_residential: ReadOnly[str]
+    road_default: ReadOnly[str]
+    name: NotRequired[ReadOnly[str]]
+    description: NotRequired[ReadOnly[str]]
+    # Optional layer colors, looked up through PolygonLayer/LineLayer color_key,
+    # fallback_key and core_key.
+    farmland: NotRequired[ReadOnly[str]]
+    forest: NotRequired[ReadOnly[str]]
+    grass: NotRequired[ReadOnly[str]]
+    rail: NotRequired[ReadOnly[str]]
+    rail_core: NotRequired[ReadOnly[str]]
+    ocean: NotRequired[ReadOnly[str]]
+
+
+class PolygonLayer(TypedDict):
+    """One entry of layers.json "polygon_layers"."""
+
+    name: ReadOnly[str]
+    # Missing only for the render-only "ocean" layer injected in __main__, which
+    # is not Overpass-fetched.
+    tags: NotRequired[ReadOnly[OsmTags]]
+    color_key: ReadOnly[str]
+    fallback_key: NotRequired[ReadOnly[str | None]]
+    zorder: ReadOnly[float]
+
+
+class LineLayer(TypedDict):
+    """One entry of layers.json "line_layers"."""
+
+    name: ReadOnly[str]
+    tags: ReadOnly[OsmTags]
+    color_key: ReadOnly[str]
+    fallback_key: NotRequired[ReadOnly[str | None]]
+    zorder: ReadOnly[float]
+    linewidth: ReadOnly[float]
+    core_key: NotRequired[ReadOnly[str | None]]
+    core_width_ratio: NotRequired[ReadOnly[float]]
+
+
+class LayersConfig(TypedDict):
+    """Parsed layers.json."""
+
+    polygon_layers: list[PolygonLayer]
+    line_layers: list[LineLayer]
+
+
 # Embedded fallback used when layers.json is missing (same pattern as
 # load_theme's embedded terracotta fallback). Keep the "water" and "parks"
 # entries' tags identical to their historical hard-coded values so their raw
 # fetch_features() cache keys (derived from tag dict keys) stay valid.
-DEFAULT_LAYERS_CONFIG: dict[str, Any] = {
+DEFAULT_LAYERS_CONFIG: LayersConfig = {
     "polygon_layers": [
         {
             "name": "water",
@@ -199,7 +263,7 @@ def _cache_path(key: str) -> str:
     return str(Path(CACHE_DIR) / f"{safe}.pkl")
 
 
-def cache_get(key: str):
+def cache_get(key: str) -> object:
     """
     Retrieve a cached object by key.
 
@@ -222,7 +286,7 @@ def cache_get(key: str):
         raise CacheError(f"Cache read failed: {e}") from e
 
 
-def cache_set(key: str, value):
+def cache_set(key: str, value: object) -> None:
     """
     Store an object in the cache.
 
@@ -246,7 +310,7 @@ def cache_set(key: str, value):
 # Font loading now handled by font_management.py module
 
 
-def is_latin_script(text):
+def is_latin_script(text: str) -> bool:
     """
     Check if text is primarily Latin script.
     Used to determine if letter-spacing should be applied to city names.
@@ -279,7 +343,7 @@ def is_latin_script(text):
     return (latin_count / total_alpha) > 0.8
 
 
-def generate_output_filename(city, theme_name, output_format):
+def generate_output_filename(city: str, theme_name: str, output_format: str) -> str:
     """
     Generate unique output filename with city, theme, and datetime.
     """
@@ -293,7 +357,7 @@ def generate_output_filename(city, theme_name, output_format):
     return str(Path(POSTERS_DIR) / filename)
 
 
-def get_available_themes():
+def get_available_themes() -> list[str]:
     """
     Scans the themes directory and returns a list of available theme names.
     """
@@ -301,7 +365,7 @@ def get_available_themes():
         Path(THEMES_DIR).mkdir(parents=True, exist_ok=True)
         return []
 
-    themes = []
+    themes: list[str] = []
     for file in sorted(p.name for p in Path(THEMES_DIR).iterdir()):
         if file.endswith(".json"):
             theme_name = file[:-5]  # Remove .json extension
@@ -309,7 +373,7 @@ def get_available_themes():
     return themes
 
 
-def load_theme(theme_name="terracotta"):
+def load_theme(theme_name: str = "terracotta") -> Theme:
     """
     Load theme from JSON file in themes directory.
     """
@@ -335,14 +399,14 @@ def load_theme(theme_name="terracotta"):
         }
 
     with Path(theme_file).open(encoding=FILE_ENCODING) as f:
-        theme = json.load(f)
+        theme = cast("Theme", json.load(f))
         print(f"✓ Loaded theme: {theme.get('name', theme_name)}")
         if "description" in theme:
             print(f"  {theme['description']}")
         return theme
 
 
-def load_layers_config() -> dict[str, Any]:
+def load_layers_config() -> LayersConfig:
     """
     Load the declarative non-road layer configuration from layers.json.
 
@@ -354,10 +418,10 @@ def load_layers_config() -> dict[str, Any]:
         return DEFAULT_LAYERS_CONFIG
 
     with Path(LAYERS_CONFIG_FILE).open(encoding=FILE_ENCODING) as f:
-        return cast("dict[str, Any]", json.load(f))
+        return cast("LayersConfig", json.load(f))
 
 
-def _layers_config_hash(layers_config: dict[str, Any]) -> str:
+def _layers_config_hash(layers_config: Mapping[str, object]) -> str:
     """
     Short stable hash of the layers config, used in the prepared cache key so
     editing layers.json invalidates prepared_v3 bundles built from the old config.
@@ -366,7 +430,7 @@ def _layers_config_hash(layers_config: dict[str, Any]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:8]
 
 
-def create_gradient_fade(ax, color, location="bottom", zorder=10):
+def create_gradient_fade(ax: Axes, color: str, location: str = "bottom", zorder: float = 10) -> None:
     """
     Creates a fade effect at the top or bottom of the map.
     """
@@ -381,7 +445,7 @@ def create_gradient_fade(ax, color, location="bottom", zorder=10):
 
     if location == "bottom":
         my_colors[:, 3] = np.linspace(1, 0, 256)
-        extent_y_start = 0
+        extent_y_start: float = 0
         extent_y_end = 0.25
     else:
         my_colors[:, 3] = np.linspace(0, 1, 256)
@@ -399,7 +463,7 @@ def create_gradient_fade(ax, color, location="bottom", zorder=10):
 
     ax.imshow(
         gradient,
-        extent=[xlim[0], xlim[1], y_bottom, y_top],
+        extent=(xlim[0], xlim[1], y_bottom, y_top),
         aspect="auto",
         cmap=custom_cmap,
         zorder=zorder,
@@ -433,7 +497,7 @@ def _classify_highway(highway: str | list[str] | None) -> str:
     return "default"
 
 
-def _theme_road_colors(theme: dict[str, str]) -> dict[str, str]:
+def _theme_road_colors(theme: Theme) -> dict[str, str]:
     """Map road-class labels to this theme's colors."""
     return {
         "motorway": theme["road_motorway"],
@@ -445,7 +509,7 @@ def _theme_road_colors(theme: dict[str, str]) -> dict[str, str]:
     }
 
 
-def get_coordinates(city, country):
+def get_coordinates(city: str, country: str) -> tuple[float, float]:
     """
     Fetches coordinates for a given city and country using geopy.
     Includes rate limiting to be respectful to the geocoding service.
@@ -454,7 +518,7 @@ def get_coordinates(city, country):
     cached = cache_get(coords)
     if cached:
         print(f"✓ Using cached coordinates for {city}, {country}")
-        return cached
+        return cast("tuple[float, float]", cached)
 
     print("Looking up coordinates...")
     from geopy.geocoders import Nominatim
@@ -487,7 +551,7 @@ def get_coordinates(city, country):
 
 
 def get_crop_limits(
-    crs: Any, center_lat_lon: tuple[float, float], fig, dist: float
+    crs: Any, center_lat_lon: tuple[float, float], fig: Figure, dist: float
 ) -> tuple[tuple[float, float], tuple[float, float]]:
     """
     Crop inward to preserve aspect ratio while guaranteeing
@@ -528,7 +592,7 @@ def get_crop_limits(
     )
 
 
-def fetch_graph(point, dist) -> MultiDiGraph | None:
+def fetch_graph(point: tuple[float, float], dist: float) -> MultiDiGraph | None:
     """
     Fetch street network graph from OpenStreetMap.
 
@@ -565,7 +629,7 @@ def fetch_graph(point, dist) -> MultiDiGraph | None:
         return None
 
 
-def fetch_features(point, dist, tags, name) -> GeoDataFrame | None:
+def fetch_features(point: tuple[float, float], dist: float, tags: OsmTags, name: str) -> GeoDataFrame | None:
     """
     Fetch geographic features (water, parks, etc.) from OpenStreetMap.
 
@@ -634,7 +698,7 @@ class FetchedLayers(TypedDict):
     lines: dict[str, GeoDataFrame | None]
 
 
-def fetch_layers(point: tuple[float, float], dist: float, layers_config: dict[str, Any]) -> FetchedLayers:
+def fetch_layers(point: tuple[float, float], dist: float, layers_config: LayersConfig) -> FetchedLayers:
     """
     Fetch the street graph and every configured polygon/line layer concurrently.
 
@@ -668,7 +732,7 @@ def fetch_layers(point: tuple[float, float], dist: float, layers_config: dict[st
     polygon_layers = layers_config["polygon_layers"]
     line_layers = layers_config["line_layers"]
 
-    jobs: dict[str, Any] = {"street network": (fetch_graph, (point, dist))}
+    jobs: dict[str, tuple[Callable[..., object], tuple[object, ...]]] = {"street network": (fetch_graph, (point, dist))}
     for layer in polygon_layers:
         jobs[f"polygon:{layer['name']}"] = (fetch_features, (point, dist, layer["tags"], layer["name"]))
     for layer in line_layers:
@@ -896,7 +960,7 @@ def _fetch_ocean_gdf(point: tuple[float, float], dist: float) -> GeoDataFrame | 
 
 
 def prepare_render_data(
-    point: tuple[float, float], dist: float, layers_config: dict[str, Any], ocean: bool = False
+    point: tuple[float, float], dist: float, layers_config: LayersConfig, ocean: bool = False
 ) -> PreparedData:
     """
     Build (or load from cache) the theme-independent data needed to render a poster.
@@ -1007,12 +1071,12 @@ def prepare_render_data(
 
 def render_poster(
     prepared: PreparedData,
-    theme: dict[str, str],
+    theme: Theme,
     point: tuple[float, float],
     dist: float,
     output_file: str,
     output_format: str,
-    layers_config: dict[str, Any],
+    layers_config: LayersConfig,
     width: float = 12,
     height: float = 16,
     city: str = "",
@@ -1295,8 +1359,7 @@ def render_poster(
         # Calling fig.savefig() directly (instead of plt.savefig()) also
         # avoids pyplot's post-save draw_idle() redraw.
         fig.set_dpi(300)
-        renderer = cast("FigureCanvasAgg", fig.canvas).get_renderer()
-        bbox = fig.get_tightbbox(renderer).padded(0.05)
+        bbox = fig.get_tightbbox().padded(0.05)
         fig.savefig(
             output_file,
             format=fmt,
@@ -1331,13 +1394,13 @@ _PREPARED_CACHE_MEMO: dict[str, PreparedData] = {}
 
 
 def _render_worker(
-    theme: dict[str, str],
+    theme: Theme,
     prepared_key: str,
     point: tuple[float, float],
     dist: float,
     output_file: str,
     output_format: str,
-    layers_config: dict[str, Any],
+    layers_config: LayersConfig,
     width: float,
     height: float,
     city: str,
@@ -1363,13 +1426,14 @@ def _render_worker(
     """
     prepared = _PREPARED_CACHE_MEMO.get(prepared_key)
     if prepared is None:
-        prepared = cache_get(prepared_key)
-        if prepared is None:
+        loaded = cache_get(prepared_key)
+        if loaded is None:
             raise RuntimeError(f"Prepared render cache '{prepared_key}' not found in worker process")
+        prepared = cast(PreparedData, loaded)
         _PREPARED_CACHE_MEMO[prepared_key] = prepared
 
     render_poster(
-        cast(PreparedData, prepared),
+        prepared,
         theme,
         point,
         dist,
@@ -1388,7 +1452,7 @@ def _render_worker(
     return output_file
 
 
-def print_examples():
+def print_examples() -> None:
     """Print usage examples."""
     print("""
 City Map Poster Generator
@@ -1447,7 +1511,7 @@ Generated posters are saved to 'posters/' directory.
 """)
 
 
-def list_themes():
+def list_themes() -> None:
     """List all available themes with descriptions."""
     available_themes = get_available_themes()
     if not available_themes:
@@ -1671,7 +1735,7 @@ Examples:
         # and every --all-themes worker automatically via `render_layers_config`.
         # prepare_render_data() special-cased fetching/projecting it above and
         # stashed the result in the bundle's polygons["ocean"].
-        render_layers_config = layers_config
+        render_layers_config: LayersConfig = layers_config
         if args.ocean:
             render_layers_config = {
                 **layers_config,
