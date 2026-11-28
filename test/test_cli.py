@@ -5,6 +5,7 @@ directory (copies, not symlinks, of themes/fonts/layers.json) with its own
 CACHE_DIR, so nothing under the repository is read-modify-written.
 """
 
+import os
 import pickle
 import re
 import runpy
@@ -25,6 +26,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 GRAPH_FIXTURE = REPO_ROOT / "test" / "fixtures" / "venice" / "graph.graphml.gz"
 POINT = (45.4371908, 12.3345898)
 TIMESTAMP = re.compile(r"\d{8}_\d{6}")
+# The program prints OS-native paths (backslashes on Windows).
+POSTERS_PREFIX = os.path.join("posters", "venice_")
+NOIR_POSTER = os.path.join("posters", "venice_noir_TS.png")
 
 
 def _no_sleep(_seconds: float) -> None:
@@ -99,7 +103,7 @@ def test_dryrun_with_cached_coordinates_writes_nothing(env: _Env, capsys: pytest
     assert f"Coordinates: {POINT[0]}, {POINT[1]}" in out
     assert "Prepared bundle: missing" in out
     assert "Would fetch (network): street network" in out
-    assert "posters/venice_noir_" in out
+    assert os.path.join("posters", "venice_noir_") in out
     assert not (env.work / "posters").exists()
     assert env.snapshot() == before
 
@@ -113,7 +117,7 @@ def test_dryrun_without_cached_coordinates_does_not_geocode(env: _Env, capsys: p
     out = capsys.readouterr().out
     assert code == 0
     assert "would be geocoded" in out
-    assert out.count("posters/venice_") == len(list((env.work / "themes").glob("*.json")))
+    assert out.count(POSTERS_PREFIX) == len(list((env.work / "themes").glob("*.json")))
     assert not (env.work / "posters").exists()
     assert not env.cache.exists()
     assert env.snapshot() == before
@@ -182,8 +186,8 @@ def test_default_stdout_for_cached_render_is_stable(env: _Env, capsys: pytest.Ca
         "✓ Loaded theme: Noir\n"
         "  Pure black background with white/gray roads - modern gallery aesthetic\n"
         "Rendering 'Noir' poster for Venice, Italy...\n"
-        "Saving to posters/venice_noir_TS.png...\n"
-        "✓ Done! Poster saved as posters/venice_noir_TS.png\n"
+        f"Saving to {NOIR_POSTER}...\n"
+        f"✓ Done! Poster saved as {NOIR_POSTER}\n"
         "\n"
         "==================================================\n"
         "✓ Poster generation complete!\n"
