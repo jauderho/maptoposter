@@ -30,6 +30,7 @@ lazy imports (declared at module level, imported on first use), so the warm path
 
 import argparse
 import hashlib
+import io
 import json
 import math
 import os
@@ -78,6 +79,8 @@ from matplotlib.collections import LineCollection, PathCollection  # noqa: E402
 from matplotlib.figure import Figure  # noqa: E402
 from matplotlib.font_manager import FontProperties  # noqa: E402
 from matplotlib.path import Path as MplPath  # noqa: E402
+from matplotlib.transforms import Bbox  # noqa: E402
+from PIL import Image, PngImagePlugin  # noqa: E402
 from tqdm import tqdm  # noqa: E402
 
 from font_management import load_fonts  # noqa: E402
@@ -789,10 +792,7 @@ def _polygon_paths(gdf: GeoDataFrame | None, crs: Any) -> list[MplPath] | None:
     if polys.empty:
         return None
 
-    try:
-        polys = ox.projection.project_gdf(polys)
-    except Exception:
-        polys = polys.to_crs(crs)
+    polys = polys.to_crs(crs)
 
     paths: list[MplPath] = []
     for geom in polys.geometry:
@@ -835,10 +835,7 @@ def _line_segments(gdf: GeoDataFrame | None, crs: Any) -> list[np.ndarray] | Non
     if lines.empty:
         return None
 
-    try:
-        lines = ox.projection.project_gdf(lines)
-    except Exception:
-        lines = lines.to_crs(crs)
+    lines = lines.to_crs(crs)
 
     segments: list[np.ndarray] = []
     for geom in lines.geometry:
@@ -849,6 +846,64 @@ def _line_segments(gdf: GeoDataFrame | None, crs: Any) -> list[np.ndarray] | Non
             segments.append(np.asarray(line.coords)[:, :2])
 
     return segments or None
+
+
+def _project_road_segments(g: MultiDiGraph) -> tuple[list[np.ndarray], list[str], Any]:
+    """
+    Project the street graph's edges and classify them by highway tag.
+
+    Returns (segments, classes, crs): one Nx2 coordinate array and one road-class
+    label per edge, and the projected CRS. The result is identical to running
+    ox.project_graph(g) and walking the projected graph's edges, but it skips
+    the graph -> GeoDataFrames -> graph round trip, which is most of the
+    prepare-stage time. Edge geometries are projected in one pyproj call.
+    """
+    src_crs = g.graph["crs"]
+    node_ids = list(g.nodes)
+    node_attrs = [g.nodes[n] for n in node_ids]
+
+    # Same CRS choice as ox.project_graph: project_gdf(to_crs=None) on the node points.
+    node_gdf = gpd.GeoDataFrame(
+        geometry=gpd.points_from_xy([d["x"] for d in node_attrs], [d["y"] for d in node_attrs]),
+        crs=src_crs,
+    )
+    nodes_proj = ox.projection.project_gdf(node_gdf)
+    crs = nodes_proj.crs
+    node_coords = dict(zip(node_ids, zip(nodes_proj.geometry.x, nodes_proj.geometry.y)))
+
+    # Keep the edge order of ox.project_graph's output (draw order affects pixels).
+    # Its graph_from_gdfs adds the edges, in g.edges order, to an empty graph, so
+    # node order becomes the order in which each node first appears as u or v,
+    # and edges iterate grouped by u in that node order (stable within each u).
+    edges = list(g.edges(keys=True, data=True))
+    rank: dict[Any, int] = {}
+    for u, v, _k, _data in edges:
+        rank.setdefault(u, len(rank))
+        rank.setdefault(v, len(rank))
+    edges.sort(key=lambda e: rank[e[0]])
+
+    segments: list[np.ndarray] = []
+    classes: list[str] = []
+    geom_index: list[int] = []
+    geom_coords: list[np.ndarray] = []
+    for u, v, _k, data in edges:
+        geom = data.get("geometry")
+        if geom is not None:
+            geom_index.append(len(segments))
+            geom_coords.append(np.asarray(geom.coords))
+            segments.append(geom_coords[-1])  # placeholder, replaced by the projected coordinates below
+        else:
+            segments.append(np.array([node_coords[u], node_coords[v]]))
+        classes.append(_classify_highway(data.get("highway", "unclassified")))
+
+    if geom_coords:
+        flat = np.concatenate(geom_coords)
+        x, y = Transformer.from_crs(src_crs, crs, always_xy=True).transform(flat[:, 0], flat[:, 1])
+        bounds = np.cumsum([len(c) for c in geom_coords])[:-1]
+        for i, coords in zip(geom_index, np.split(np.column_stack((x, y)), bounds)):
+            segments[i] = coords
+
+    return segments, classes, crs
 
 
 def _ensure_water_polygons_zip() -> Path:
@@ -1002,21 +1057,7 @@ def prepare_render_data(
     print("✓ All data retrieved successfully!")
 
     print("Preparing render data (projecting + classifying roads)...")
-    g_proj = ox.project_graph(g)
-    crs = g_proj.graph["crs"]
-
-    node_coords = {n: (d["x"], d["y"]) for n, d in g_proj.nodes(data=True)}
-
-    segments: list[np.ndarray] = []
-    classes: list[str] = []
-    for u, v, _k, data in g_proj.edges(keys=True, data=True):
-        geom = data.get("geometry")
-        if geom is not None:
-            coords = np.asarray(geom.coords)
-        else:
-            coords = np.array([node_coords[u], node_coords[v]])
-        segments.append(coords)
-        classes.append(_classify_highway(data.get("highway", "unclassified")))
+    segments, classes, crs = _project_road_segments(g)
 
     base_widths = np.array([_BASE_ROAD_WIDTHS[c] for c in classes], dtype=float)
 
@@ -1060,6 +1101,34 @@ def prepare_render_data(
         print(e)
 
     return bundle
+
+
+# Fast (but still lossless) PNG compression: pixel content is identical, this
+# only trades a slightly larger file for materially faster encoding.
+PNG_COMPRESS_LEVEL = 1
+
+
+def _save_png_rgb(fig: Figure, output_file: str, facecolor: str, bbox: Bbox, dpi: int) -> None:
+    """
+    Save the figure as an RGB PNG (no alpha channel).
+
+    Only for an opaque facecolor: then every pixel is opaque and dropping alpha
+    is lossless. An RGB PNG encodes faster and is smaller than matplotlib's
+    RGBA PNG. Same single draw pass and crop as savefig(bbox_inches=bbox), and
+    the same pixels, dpi and "Software" text chunk as matplotlib's PNG writer.
+    """
+    buf = io.BytesIO()
+    fig.savefig(buf, format="raw", facecolor=facecolor, bbox_inches=bbox, dpi=dpi)
+    # The pixel size the Agg canvas used for the cropped figure: same rounding
+    # as matplotlib's FigureCanvasBase.get_width_height (truncate, +1e-8 tolerance).
+    width, height = int(bbox.width * dpi + 1e-8), int(bbox.height * dpi + 1e-8)
+    raw = buf.getvalue()
+    if len(raw) != width * height * 4:
+        raise RuntimeError(f"raw buffer is {len(raw)} bytes, expected {width}x{height} RGBA")
+    image = Image.frombuffer("RGBA", (width, height), raw, "raw", "RGBA", 0, 1).convert("RGB")
+    info = PngImagePlugin.PngInfo()
+    info.add_text("Software", f"Matplotlib version{matplotlib.__version__}, https://matplotlib.org/")
+    image.save(output_file, format="png", dpi=(dpi, dpi), pnginfo=info, compress_level=PNG_COMPRESS_LEVEL)
 
 
 def render_poster(
@@ -1143,8 +1212,12 @@ def render_poster(
         color = theme.get(layer["color_key"]) or (theme.get(fallback_key) if fallback_key else None)
         if not color:
             continue
+        # autolim=False here and below: the axes limits are set explicitly
+        # (set_xlim/set_ylim) after all layers are added, so the per-collection
+        # data-limit scan is wasted work.
         ax.add_collection(
-            PathCollection(paths, facecolor=color, edgecolor="none", zorder=layer["zorder"])
+            PathCollection(paths, facecolor=color, edgecolor="none", zorder=layer["zorder"]),
+            autolim=False,
         )
 
     # Calculate scale factor based on smaller dimension (reference 12 inches).
@@ -1162,7 +1235,7 @@ def render_poster(
         linewidths=edge_widths,
         zorder=1,
     )
-    ax.add_collection(line_collection)
+    ax.add_collection(line_collection, autolim=False)
 
     # Layer 2b: configurable line layers (e.g. rail), each as its own
     # LineCollection at its configured zorder. If the theme defines the layer's
@@ -1180,7 +1253,8 @@ def render_poster(
             continue
         linewidth = layer["linewidth"] * scale_factor
         ax.add_collection(
-            LineCollection(segments, colors=color, linewidths=linewidth, zorder=layer["zorder"])
+            LineCollection(segments, colors=color, linewidths=linewidth, zorder=layer["zorder"]),
+            autolim=False,
         )
 
         core_key = layer.get("core_key")
@@ -1193,7 +1267,8 @@ def render_poster(
                     colors=core_color,
                     linewidths=core_width,
                     zorder=layer["zorder"] + 0.01,
-                )
+                ),
+                autolim=False,
             )
 
     # Determine cropping limits to maintain the poster aspect ratio
@@ -1353,17 +1428,18 @@ def render_poster(
         # avoids pyplot's post-save draw_idle() redraw.
         fig.set_dpi(300)
         bbox = fig.get_tightbbox().padded(0.05)
-        fig.savefig(
-            output_file,
-            format=fmt,
-            facecolor=theme["bg"],
-            bbox_inches=bbox,
-            dpi=300,
-            # Fast (but still lossless) PNG compression: pixel content is
-            # identical, this only trades a slightly larger file for
-            # materially faster encoding.
-            pil_kwargs={"compress_level": 1},
-        )
+        if mcolors.to_rgba(theme["bg"])[3] == 1.0:
+            # Opaque background: every pixel is opaque, so an RGB PNG is lossless.
+            _save_png_rgb(fig, output_file, theme["bg"], bbox, 300)
+        else:
+            fig.savefig(
+                output_file,
+                format=fmt,
+                facecolor=theme["bg"],
+                bbox_inches=bbox,
+                dpi=300,
+                pil_kwargs={"compress_level": PNG_COMPRESS_LEVEL},
+            )
     else:
         # Vector formats (svg/pdf) aren't the hot path; keep the original,
         # well-tested bbox_inches="tight" behavior for them to avoid parity risk.
