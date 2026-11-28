@@ -1,5 +1,5 @@
 # /// script
-# requires-python = ">=3.11"
+# requires-python = ">=3.15"
 # dependencies = [
 #     "pillow",
 #     "numpy",
@@ -207,7 +207,7 @@ def main(argv: list[str] | None = None) -> int:
     log(f"loading {len(inputs)} input(s)", verbose=args.verbose)
     images: list[Image.Image] = []
     for p in inputs:
-        img = Image.open(p)
+        img: Image.Image = Image.open(p)
         img.load()
         images.append(img)
 

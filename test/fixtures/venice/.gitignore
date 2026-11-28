@@ -1,0 +1,2 @@
+# Re-include the gzipped GraphML fixture if a global gitignore excludes *.gz.
+!*.graphml.gz

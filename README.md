@@ -22,6 +22,8 @@ Generate beautiful, minimalist map posters for any city in the world.
 
 ## Installation
 
+Requires Python 3.15 or later.
+
 ### With uv (Recommended)
 
 Make sure [uv](https://docs.astral.sh/uv/) is installed. Running the script by prepending `uv run` automatically creates and manages a virtual environment.
