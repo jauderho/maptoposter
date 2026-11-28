@@ -1181,8 +1181,12 @@ def render_poster(
         color = theme.get(layer["color_key"]) or (theme.get(fallback_key) if fallback_key else None)
         if not color:
             continue
+        # autolim=False here and below: the axes limits are set explicitly
+        # (set_xlim/set_ylim) after all layers are added, so the per-collection
+        # data-limit scan is wasted work.
         ax.add_collection(
-            PathCollection(paths, facecolor=color, edgecolor="none", zorder=layer["zorder"])
+            PathCollection(paths, facecolor=color, edgecolor="none", zorder=layer["zorder"]),
+            autolim=False,
         )
 
     # Calculate scale factor based on smaller dimension (reference 12 inches).
@@ -1200,7 +1204,7 @@ def render_poster(
         linewidths=edge_widths,
         zorder=1,
     )
-    ax.add_collection(line_collection)
+    ax.add_collection(line_collection, autolim=False)
 
     # Layer 2b: configurable line layers (e.g. rail), each as its own
     # LineCollection at its configured zorder. If the theme defines the layer's
@@ -1218,7 +1222,8 @@ def render_poster(
             continue
         linewidth = layer["linewidth"] * scale_factor
         ax.add_collection(
-            LineCollection(segments, colors=color, linewidths=linewidth, zorder=layer["zorder"])
+            LineCollection(segments, colors=color, linewidths=linewidth, zorder=layer["zorder"]),
+            autolim=False,
         )
 
         core_key = layer.get("core_key")
@@ -1231,7 +1236,8 @@ def render_poster(
                     colors=core_color,
                     linewidths=core_width,
                     zorder=layer["zorder"] + 0.01,
-                )
+                ),
+                autolim=False,
             )
 
     # Determine cropping limits to maintain the poster aspect ratio
