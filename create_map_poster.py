@@ -597,7 +597,8 @@ def fetch_features(point, dist, tags, name) -> GeoDataFrame | None:
         name: Name for this feature type (for caching and logging)
 
     Returns:
-        GeoDataFrame of features, or None if fetch fails
+        GeoDataFrame of features (empty if the area has none; cached like any
+        other result), or None if the fetch fails (not cached, so it retries)
     """
     lat, lon = point
     tag_str = "_".join(tags.keys())
@@ -609,6 +610,9 @@ def fetch_features(point, dist, tags, name) -> GeoDataFrame | None:
 
     import osmnx as ox
 
+    # osmnx 2.2.0 does not re-export this as ox.InsufficientResponseError.
+    from osmnx._errors import InsufficientResponseError
+
     try:
         data = ox.features_from_point(point, tags=tags, dist=dist)
         # Rate limit between requests
@@ -618,6 +622,23 @@ def fetch_features(point, dist, tags, name) -> GeoDataFrame | None:
         except CacheError as e:
             print(e)
         return data
+    except InsufficientResponseError as e:
+        # osmnx also raises this for a malformed Overpass response (non-JSON or
+        # non-dict body), which is a real failure. Only its "No matching
+        # features" message means the area has no features for these tags.
+        if not str(e).startswith("No matching features"):
+            print(f"OSMnx error while fetching features: {e}")
+            return None
+        time.sleep(0.3)
+        import geopandas as gpd
+
+        empty = gpd.GeoDataFrame(geometry=[], crs="EPSG:4326")
+        print(f"✓ No {name} features in this area")
+        try:
+            cache_set(features, empty)
+        except CacheError as cache_err:
+            print(cache_err)
+        return empty
     except Exception as e:
         print(f"OSMnx error while fetching features: {e}")
         return None
@@ -980,6 +1001,19 @@ def prepare_render_data(
         "lines": lines,
         "crs": crs,
     }
+
+    # None means the fetch failed (an area with no features gives an empty
+    # GeoDataFrame). Do not cache a bundle with a missing layer, or the layer
+    # stays missing from every later poster for this area.
+    failed = [
+        layer["name"] for layer in layers_config["polygon_layers"] if fetched["polygons"].get(layer["name"]) is None
+    ] + [layer["name"] for layer in layers_config["line_layers"] if fetched["lines"].get(layer["name"]) is None]
+    if failed:
+        print(
+            f"⚠ Could not fetch: {', '.join(failed)}. The poster will not include them; "
+            "prepared data not cached so the next run retries."
+        )
+        return bundle
 
     try:
         cache_set(key, bundle)
@@ -1670,7 +1704,32 @@ Examples:
                 ],
             }
 
-        if args.all_themes:
+        if args.all_themes and not os.path.exists(_cache_path(prepared_key)):
+            # Workers load the bundle from the cache file, which is not written
+            # when a layer fetch failed (or the cache write failed). Render from
+            # the in-memory bundle in this process instead.
+            print(f"Rendering {len(themes_to_generate)} themes sequentially (prepared data not cached)...")
+            for theme_name in themes_to_generate:
+                output_file = generate_output_filename(args.city, theme_name, args.format)
+                render_poster(
+                    prepared,
+                    load_theme(theme_name),
+                    coords,
+                    compensated_dist,
+                    output_file,
+                    args.format,
+                    render_layers_config,
+                    width=args.width,
+                    height=args.height,
+                    city=args.city,
+                    country=args.country,
+                    country_label=args.country_label,
+                    display_city=args.display_city,
+                    display_country=args.display_country,
+                    fonts=custom_fonts,
+                )
+                print(f"✓ Rendered {output_file}")
+        elif args.all_themes:
             print(f"Rendering {len(themes_to_generate)} themes in parallel...")
             # Load every theme JSON once in the parent process and pass the dict
             # itself to each worker, instead of a theme name each worker would

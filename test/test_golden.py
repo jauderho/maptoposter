@@ -101,7 +101,8 @@ def test_venice_golden(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         return graph
 
     def fake_features(point: tuple[float, float], dist: float, tags: dict[str, Any], name: str) -> gpd.GeoDataFrame | None:
-        return features.get(name)  # None for layers with no fixture (forest, rail)
+        # Empty frame (no features) for layers with no fixture (forest, rail)
+        return features.get(name, gpd.GeoDataFrame(geometry=[], crs="EPSG:4326"))
 
     cache_dir = tmp_path / "cache"
     cache_dir.mkdir()
