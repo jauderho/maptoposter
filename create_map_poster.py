@@ -220,14 +220,14 @@ DEFAULT_LAYERS_CONFIG: LayersConfig = {
 
 # Road classification hierarchy shared by width + color assignment.
 # Order matters and mirrors the original get_edge_colors_by_type/get_edge_widths_by_type.
-_BASE_ROAD_WIDTHS: dict[str, float] = {
+_BASE_ROAD_WIDTHS: frozendict[str, float] = frozendict({
     "motorway": 1.2,
     "primary": 1.0,
     "secondary": 0.8,
     "tertiary": 0.6,
     "residential": 0.4,
     "default": 0.4,
-}
+})
 
 FONTS = load_fonts()
 
