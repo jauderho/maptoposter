@@ -64,8 +64,6 @@ Examples
     uv run scripts/add_glow.py in.png --dryrun -v
 """
 
-from __future__ import annotations
-
 import argparse
 import sys
 from pathlib import Path

@@ -28,10 +28,7 @@ lazily inside the functions that need them, so the warm path (cached prepared bu
 render_poster) never pays their import cost.
 """
 
-from __future__ import annotations
-
 import argparse
-import asyncio
 import hashlib
 import json
 import os
@@ -199,7 +196,7 @@ def _cache_path(key: str) -> str:
         Path to cache file with .pkl extension
     """
     safe = key.replace(os.sep, "_")
-    return os.path.join(CACHE_DIR, f"{safe}.pkl")
+    return str(Path(CACHE_DIR) / f"{safe}.pkl")
 
 
 def cache_get(key: str):
@@ -217,9 +214,9 @@ def cache_get(key: str):
     """
     try:
         path = _cache_path(key)
-        if not os.path.exists(path):
+        if not Path(path).exists():
             return None
-        with open(path, "rb") as f:
+        with Path(path).open("rb") as f:
             return pickle.load(f)
     except Exception as e:
         raise CacheError(f"Cache read failed: {e}") from e
@@ -237,10 +234,10 @@ def cache_set(key: str, value):
         CacheError: If cache write operation fails
     """
     try:
-        if not os.path.exists(CACHE_DIR):
-            os.makedirs(CACHE_DIR)
+        if not Path(CACHE_DIR).exists():
+            Path(CACHE_DIR).mkdir(parents=True, exist_ok=True)
         path = _cache_path(key)
-        with open(path, "wb") as f:
+        with Path(path).open("wb") as f:
             pickle.dump(value, f, protocol=pickle.HIGHEST_PROTOCOL)
     except Exception as e:
         raise CacheError(f"Cache write failed: {e}") from e
@@ -286,26 +283,26 @@ def generate_output_filename(city, theme_name, output_format):
     """
     Generate unique output filename with city, theme, and datetime.
     """
-    if not os.path.exists(POSTERS_DIR):
-        os.makedirs(POSTERS_DIR)
+    if not Path(POSTERS_DIR).exists():
+        Path(POSTERS_DIR).mkdir(parents=True, exist_ok=True)
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     city_slug = city.lower().replace(" ", "_")
     ext = output_format.lower()
     filename = f"{city_slug}_{theme_name}_{timestamp}.{ext}"
-    return os.path.join(POSTERS_DIR, filename)
+    return str(Path(POSTERS_DIR) / filename)
 
 
 def get_available_themes():
     """
     Scans the themes directory and returns a list of available theme names.
     """
-    if not os.path.exists(THEMES_DIR):
-        os.makedirs(THEMES_DIR)
+    if not Path(THEMES_DIR).exists():
+        Path(THEMES_DIR).mkdir(parents=True, exist_ok=True)
         return []
 
     themes = []
-    for file in sorted(os.listdir(THEMES_DIR)):
+    for file in sorted(p.name for p in Path(THEMES_DIR).iterdir()):
         if file.endswith(".json"):
             theme_name = file[:-5]  # Remove .json extension
             themes.append(theme_name)
@@ -316,9 +313,9 @@ def load_theme(theme_name="terracotta"):
     """
     Load theme from JSON file in themes directory.
     """
-    theme_file = os.path.join(THEMES_DIR, f"{theme_name}.json")
+    theme_file = str(Path(THEMES_DIR) / f"{theme_name}.json")
 
-    if not os.path.exists(theme_file):
+    if not Path(theme_file).exists():
         print(f"⚠ Theme file '{theme_file}' not found. Using default terracotta theme.")
         # Fallback to embedded terracotta theme
         return {
@@ -337,7 +334,7 @@ def load_theme(theme_name="terracotta"):
             "road_default": "#D9A08A",
         }
 
-    with open(theme_file, "r", encoding=FILE_ENCODING) as f:
+    with Path(theme_file).open(encoding=FILE_ENCODING) as f:
         theme = json.load(f)
         print(f"✓ Loaded theme: {theme.get('name', theme_name)}")
         if "description" in theme:
@@ -352,11 +349,11 @@ def load_layers_config() -> dict[str, Any]:
     Falls back to the embedded DEFAULT_LAYERS_CONFIG (same pattern as
     load_theme's embedded terracotta fallback) if the file is missing.
     """
-    if not os.path.exists(LAYERS_CONFIG_FILE):
+    if not Path(LAYERS_CONFIG_FILE).exists():
         print(f"⚠ Layers file '{LAYERS_CONFIG_FILE}' not found. Using default layer configuration.")
         return DEFAULT_LAYERS_CONFIG
 
-    with open(LAYERS_CONFIG_FILE, "r", encoding=FILE_ENCODING) as f:
+    with Path(LAYERS_CONFIG_FILE).open(encoding=FILE_ENCODING) as f:
         return cast("dict[str, Any]", json.load(f))
 
 
@@ -471,21 +468,6 @@ def get_coordinates(city, country):
         location = geolocator.geocode(f"{city}, {country}")
     except Exception as e:
         raise ValueError(f"Geocoding failed for {city}, {country}: {e}") from e
-
-    # If geocode returned a coroutine in some environments, run it to get the result.
-    if asyncio.iscoroutine(location):
-        try:
-            location = asyncio.run(location)
-        except RuntimeError as exc:
-            # If an event loop is already running, try using it to complete the coroutine.
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
-                # Running event loop in the same thread; raise a clear error.
-                raise RuntimeError(
-                    "Geocoder returned a coroutine while an event loop is already running. "
-                    "Run this script in a synchronous environment."
-                ) from exc
-            location = loop.run_until_complete(location)
 
     if location:
         # Use getattr to safely access address (helps static analyzers)
@@ -838,7 +820,7 @@ def _ensure_water_polygons_zip() -> Path:
         with requests.get(WATER_POLYGONS_URL, stream=True, timeout=60) as resp:
             resp.raise_for_status()
             total = int(resp.headers.get("content-length", 0)) or None
-            with open(part_path, "wb") as f, tqdm(
+            with part_path.open("wb") as f, tqdm(
                 total=total,
                 unit="B",
                 unit_scale=True,
@@ -855,7 +837,7 @@ def _ensure_water_polygons_zip() -> Path:
         part_path.unlink(missing_ok=True)
         raise
 
-    os.replace(part_path, zip_path)
+    part_path.replace(zip_path)
     return zip_path
 
 
@@ -1475,9 +1457,9 @@ def list_themes():
     print("\nAvailable Themes:")
     print("-" * 60)
     for theme_name in available_themes:
-        theme_path = os.path.join(THEMES_DIR, f"{theme_name}.json")
+        theme_path = str(Path(THEMES_DIR) / f"{theme_name}.json")
         try:
-            with open(theme_path, "r", encoding=FILE_ENCODING) as f:
+            with Path(theme_path).open(encoding=FILE_ENCODING) as f:
                 theme_data = json.load(f)
                 display_name = theme_data.get('name', theme_name)
                 description = theme_data.get('description', '')
@@ -1704,7 +1686,7 @@ Examples:
                 ],
             }
 
-        if args.all_themes and not os.path.exists(_cache_path(prepared_key)):
+        if args.all_themes and not Path(_cache_path(prepared_key)).exists():
             # Workers load the bundle from the cache file, which is not written
             # when a layer fetch failed (or the cache write failed). Render from
             # the in-memory bundle in this process instead.

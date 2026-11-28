@@ -3,10 +3,8 @@ Font Management Module
 Handles font loading, Google Fonts integration, and caching.
 """
 
-import os
 import re
 from pathlib import Path
-from typing import Optional
 
 import requests
 
@@ -14,7 +12,7 @@ FONTS_DIR = "fonts"
 FONTS_CACHE_DIR = Path(FONTS_DIR) / "cache"
 
 
-def download_google_font(font_family: str, weights: list = None) -> Optional[dict]:
+def download_google_font(font_family: str, weights: list[int] | None = None) -> dict[str, str] | None:
     """
     Download a font family from Google Fonts and cache it locally.
     Returns dict with font paths for different weights, or None if download fails.
@@ -134,7 +132,7 @@ def download_google_font(font_family: str, weights: list = None) -> Optional[dic
         return None
 
 
-def load_fonts(font_family: Optional[str] = None) -> Optional[dict]:
+def load_fonts(font_family: str | None = None) -> dict[str, str] | None:
     """
     Load fonts from local directory or download from Google Fonts.
     Returns dict with font paths for different weights.
@@ -156,14 +154,14 @@ def load_fonts(font_family: Optional[str] = None) -> Optional[dict]:
 
     # Default: Load local Roboto fonts
     fonts = {
-        "bold": os.path.join(FONTS_DIR, "Roboto-Bold.ttf"),
-        "regular": os.path.join(FONTS_DIR, "Roboto-Regular.ttf"),
-        "light": os.path.join(FONTS_DIR, "Roboto-Light.ttf"),
+        "bold": str(Path(FONTS_DIR) / "Roboto-Bold.ttf"),
+        "regular": str(Path(FONTS_DIR) / "Roboto-Regular.ttf"),
+        "light": str(Path(FONTS_DIR) / "Roboto-Light.ttf"),
     }
 
     # Verify fonts exist
     for _weight, path in fonts.items():
-        if not os.path.exists(path):
+        if not Path(path).exists():
             print(f"⚠ Font not found: {path}")
             return None
 
