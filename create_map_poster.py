@@ -29,7 +29,6 @@ render_poster) never pays their import cost.
 """
 
 import argparse
-import asyncio
 import hashlib
 import json
 import os
@@ -469,21 +468,6 @@ def get_coordinates(city, country):
         location = geolocator.geocode(f"{city}, {country}")
     except Exception as e:
         raise ValueError(f"Geocoding failed for {city}, {country}: {e}") from e
-
-    # If geocode returned a coroutine in some environments, run it to get the result.
-    if asyncio.iscoroutine(location):
-        try:
-            location = asyncio.run(location)
-        except RuntimeError as exc:
-            # If an event loop is already running, try using it to complete the coroutine.
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
-                # Running event loop in the same thread; raise a clear error.
-                raise RuntimeError(
-                    "Geocoder returned a coroutine while an event loop is already running. "
-                    "Run this script in a synchronous environment."
-                ) from exc
-            location = loop.run_until_complete(location)
 
     if location:
         # Use getattr to safely access address (helps static analyzers)
