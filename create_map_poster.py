@@ -789,10 +789,7 @@ def _polygon_paths(gdf: GeoDataFrame | None, crs: Any) -> list[MplPath] | None:
     if polys.empty:
         return None
 
-    try:
-        polys = ox.projection.project_gdf(polys)
-    except Exception:
-        polys = polys.to_crs(crs)
+    polys = polys.to_crs(crs)
 
     paths: list[MplPath] = []
     for geom in polys.geometry:
@@ -835,10 +832,7 @@ def _line_segments(gdf: GeoDataFrame | None, crs: Any) -> list[np.ndarray] | Non
     if lines.empty:
         return None
 
-    try:
-        lines = ox.projection.project_gdf(lines)
-    except Exception:
-        lines = lines.to_crs(crs)
+    lines = lines.to_crs(crs)
 
     segments: list[np.ndarray] = []
     for geom in lines.geometry:

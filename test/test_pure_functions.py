@@ -5,9 +5,12 @@ import re
 from pathlib import Path
 from typing import cast
 
+import geopandas as gpd
+import numpy as np
 import pytest
 from matplotlib.figure import Figure
 from pyproj import Transformer
+from shapely.geometry import LineString, box
 
 import create_map_poster as cmp
 
@@ -263,3 +266,26 @@ def test_cache_get_corrupt_file_raises_cache_error(tmp_path: Path, monkeypatch: 
     (tmp_path / "bad.pkl").write_bytes(b"this is not a pickle")
     with pytest.raises(cmp.CacheError):
         cmp.cache_get("bad")
+
+
+# --- _polygon_paths / _line_segments projection ---
+
+# A layer just west of the UTM 32/33 boundary (12°E), drawn on a map whose
+# roads are in zone 33. Per-layer UTM estimation would pick zone 32 for it.
+BOUNDARY_CRS = "EPSG:32633"
+
+
+def test_polygon_paths_use_passed_crs_near_utm_zone_boundary() -> None:
+    gdf = gpd.GeoDataFrame(geometry=[box(11.985, 45.0, 11.995, 45.01)], crs="EPSG:4326")
+    paths = cmp._polygon_paths(gdf, BOUNDARY_CRS)
+    expected = gdf.to_crs(BOUNDARY_CRS).geometry.iloc[0].normalize()
+    assert paths is not None and len(paths) == 1
+    assert np.array_equal(paths[0].vertices, np.asarray(expected.exterior.coords)[:, :2])
+
+
+def test_line_segments_use_passed_crs_near_utm_zone_boundary() -> None:
+    gdf = gpd.GeoDataFrame(geometry=[LineString([(11.985, 45.0), (11.995, 45.01)])], crs="EPSG:4326")
+    segments = cmp._line_segments(gdf, BOUNDARY_CRS)
+    expected = gdf.to_crs(BOUNDARY_CRS).geometry.iloc[0]
+    assert segments is not None and len(segments) == 1
+    assert np.array_equal(segments[0], np.asarray(expected.coords)[:, :2])
