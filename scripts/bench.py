@@ -62,10 +62,12 @@ def log(verbose: bool, msg: str) -> None:
 
 
 def peak_rss_mb() -> float | None:
-    try:
-        import resource
-    except ImportError:
+    # `resource` is Unix-only; a sys.platform check (unlike try/except) also
+    # tells mypy to skip the Unix-only calls when it checks for Windows.
+    if sys.platform == "win32":
         return None
+    import resource
+
     rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     # macOS reports bytes, Linux KiB.
     return round(rss / (1024 * 1024 if sys.platform == "darwin" else 1024), 1)
