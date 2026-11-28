@@ -23,23 +23,41 @@ Rendering pipeline (for performance):
                                by an explicit theme dict (no mutable global state), safe
                                to run in worker processes for --all-themes.
 
-Heavy/optional dependencies (osmnx, networkx, geopy, shapely, geopandas) are imported
-lazily inside the functions that need them, so the warm path (cached prepared bundle ->
-render_poster) never pays their import cost.
+Heavy/optional dependencies (osmnx, networkx, geopy, shapely, geopandas) are PEP 810
+lazy imports (declared at module level, imported on first use), so the warm path
+(cached prepared bundle -> render_poster) never pays their import cost.
 """
 
 import argparse
 import hashlib
 import json
+import math
 import os
 import pickle
+import shutil
 import sys
 import time
+import traceback
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, NotRequired, ReadOnly, TypedDict, cast
+
+# Heavy third-party modules: PEP 810 lazy imports. Each name is imported on its
+# first use, never at module import. Warm-path rule: the warm path (cached
+# prepared bundle -> render_poster) may use only pyproj's Transformer
+# (get_crop_limits); every other name here is for the fetch/build path only.
+# Never use these names at module level: that would import them eagerly.
+lazy import geopandas as gpd
+lazy import osmnx as ox
+lazy import pyogrio
+lazy import requests
+lazy from geopy.geocoders import Nominatim
+# osmnx 2.2.0 does not re-export this as ox.InsufficientResponseError.
+lazy from osmnx._errors import InsufficientResponseError
+lazy from pyproj import Transformer
+lazy from shapely.geometry import box
 
 import matplotlib
 
@@ -65,8 +83,9 @@ from tqdm import tqdm  # noqa: E402
 from font_management import load_fonts  # noqa: E402
 
 if TYPE_CHECKING:
-    # Only used for type hints at module scope; the real modules are imported
-    # lazily inside the functions that need them (see module docstring).
+    # Only used for type hints. Not lazy imports: the FetchedLayers TypedDict
+    # evaluates its annotations at class creation, which would import
+    # networkx and geopandas at module import time.
     from geopandas import GeoDataFrame
     from networkx import MultiDiGraph
 
@@ -521,8 +540,6 @@ def get_coordinates(city: str, country: str) -> tuple[float, float]:
         return cast("tuple[float, float]", cached)
 
     print("Looking up coordinates...")
-    from geopy.geocoders import Nominatim
-
     geolocator = Nominatim(user_agent="city_map_poster", timeout=10)
 
     # Add a small delay to respect Nominatim's usage policy
@@ -569,8 +586,6 @@ def get_crop_limits(
     # Project center point into the prepared data's CRS. Uses pyproj directly
     # (already a transitive dependency via geopandas) instead of osmnx, so this
     # warm-path call doesn't need to import osmnx.
-    from pyproj import Transformer
-
     center_x, center_y = Transformer.from_crs("EPSG:4326", crs, always_xy=True).transform(lon, lat)
 
     fig_width, fig_height = fig.get_size_inches()
@@ -613,8 +628,6 @@ def fetch_graph(point: tuple[float, float], dist: float) -> MultiDiGraph | None:
         print("✓ Using cached street network")
         return cast("MultiDiGraph", cached)
 
-    import osmnx as ox
-
     try:
         g = ox.graph_from_point(point, dist=dist, dist_type='bbox', network_type='all', truncate_by_edge=True)
         # Rate limit between requests
@@ -654,11 +667,6 @@ def fetch_features(point: tuple[float, float], dist: float, tags: OsmTags, name:
         print(f"✓ Using cached {name}")
         return cast("GeoDataFrame", cached)
 
-    import osmnx as ox
-
-    # osmnx 2.2.0 does not re-export this as ox.InsufficientResponseError.
-    from osmnx._errors import InsufficientResponseError
-
     try:
         data = ox.features_from_point(point, tags=tags, dist=dist)
         # Rate limit between requests
@@ -676,8 +684,6 @@ def fetch_features(point: tuple[float, float], dist: float, tags: OsmTags, name:
             print(f"OSMnx error while fetching features: {e}")
             return None
         time.sleep(0.3)
-        import geopandas as gpd
-
         empty = gpd.GeoDataFrame(geometry=[], crs="EPSG:4326")
         print(f"✓ No {name} features in this area")
         try:
@@ -722,12 +728,14 @@ def fetch_layers(point: tuple[float, float], dist: float, layers_config: LayersC
         per configured layer, keyed by layer name.
     """
     # Pre-warm the osmnx/geopandas/shapely import chain in this (main) thread
-    # before dispatching the pool below. osmnx and geopandas are lazily imported
+    # before dispatching the pool below. osmnx and geopandas are first used
     # inside fetch_graph/fetch_features/cache_get's unpickling, and importing the
     # same heavy extension-module chain for the first time concurrently from
-    # multiple threads can deadlock Python's per-module import lock. A single
-    # eager import here is a no-op cost-wise once cached in sys.modules.
-    import osmnx as ox  # noqa: F401
+    # multiple threads can deadlock Python's per-module import lock. `ox` is a
+    # lazy import: this attribute access reifies it (imports osmnx and its
+    # chain) here, before the pool starts. It is a no-op cost-wise once cached
+    # in sys.modules.
+    _ = ox.__name__
 
     polygon_layers = layers_config["polygon_layers"]
     line_layers = layers_config["line_layers"]
@@ -781,8 +789,6 @@ def _polygon_paths(gdf: GeoDataFrame | None, crs: Any) -> list[MplPath] | None:
     if polys.empty:
         return None
 
-    import osmnx as ox
-
     try:
         polys = ox.projection.project_gdf(polys)
     except Exception:
@@ -829,8 +835,6 @@ def _line_segments(gdf: GeoDataFrame | None, crs: Any) -> list[np.ndarray] | Non
     if lines.empty:
         return None
 
-    import osmnx as ox
-
     try:
         lines = ox.projection.project_gdf(lines)
     except Exception:
@@ -860,10 +864,6 @@ def _ensure_water_polygons_zip() -> Path:
     zip_path = CACHE_DIR / WATER_POLYGONS_ZIP_NAME
     if zip_path.exists():
         return zip_path
-
-    import shutil
-
-    import requests
 
     free_bytes = shutil.disk_usage(CACHE_DIR).free
     if free_bytes < MIN_FREE_BYTES_FOR_OCEAN_DOWNLOAD:
@@ -914,8 +914,6 @@ def _ocean_bbox(point: tuple[float, float], dist: float) -> tuple[float, float, 
     scale): 1 degree latitude ~= 111320m, 1 degree longitude ~= 111320m *
     cos(latitude).
     """
-    import math
-
     lat, lon = point
     dlat = (dist / 111320) * 1.2
     dlon = (dist / (111320 * math.cos(math.radians(lat)))) * 1.2
@@ -937,9 +935,6 @@ def _fetch_ocean_gdf(point: tuple[float, float], dist: float) -> GeoDataFrame | 
     would be far more expensive.
     """
     zip_path = _ensure_water_polygons_zip()
-
-    import pyogrio
-    from shapely.geometry import box
 
     minx, miny, maxx, maxy = _ocean_bbox(point, dist)
     shp_uri = f"zip://{zip_path.resolve()}!/{WATER_POLYGONS_INTERNAL_SHP}"
@@ -1007,8 +1002,6 @@ def prepare_render_data(
     print("✓ All data retrieved successfully!")
 
     print("Preparing render data (projecting + classifying roads)...")
-    import osmnx as ox
-
     g_proj = ox.project_graph(g)
     crs = g_proj.graph["crs"]
 
@@ -1841,7 +1834,5 @@ Examples:
 
     except Exception as e:
         print(f"\n✗ Error: {e}")
-        import traceback
-
         traceback.print_exc()
         sys.exit(1)
