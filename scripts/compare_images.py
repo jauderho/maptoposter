@@ -10,7 +10,7 @@
 Intended usage
 --------------
 Standalone PEP 723 script (run with `uv run`), also importable as a module
-(`compare`, `write_diff_image`, `CompareResult`) with no import side effects:
+(`compare`, `max_channel_diff`, `write_diff_image`, `CompareResult`) with no import side effects:
 
     uv run scripts/compare_images.py A.png B.png [--diff-out DIFF.png] [--json]
 
@@ -112,9 +112,14 @@ def compare(a: Path, b: Path) -> CompareResult:
     )
 
 
+def max_channel_diff(a: Path, b: Path) -> NDArray[np.int16]:
+    """Per-pixel max absolute channel difference (HxW) of two same-size images."""
+    return _abs_diff(_load(a), _load(b)).max(axis=2)
+
+
 def write_diff_image(a: Path, b: Path, out: Path, gain: int = 8) -> None:
     """Write grayscale image of max-channel abs diff x gain (clipped) to `out`."""
-    d = _abs_diff(_load(a), _load(b)).max(axis=2) * gain
+    d = max_channel_diff(a, b) * gain
     Image.fromarray(np.clip(d, 0, 255).astype(np.uint8), mode="L").save(out)
 
 
