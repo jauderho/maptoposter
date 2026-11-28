@@ -107,6 +107,7 @@ def test_success_is_cached(monkeypatch: pytest.MonkeyPatch, cache_dir: Path) -> 
     assert os.path.exists(cmp._cache_path(RAW_KEY))
     cached = cmp.fetch_features(POINT, DIST, TAGS, NAME)
     assert cached is not None
+    assert data is not None
     assert cached.geometry.equals(data.geometry)
     assert fetcher.calls == 1
 

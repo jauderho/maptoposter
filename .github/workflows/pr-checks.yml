@@ -33,7 +33,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          pip install flake8 pylint mypy
+          pip install flake8 pylint mypy ty
 
       - name: Validate Python syntax
         run: python -m compileall . -q
@@ -58,7 +58,11 @@ jobs:
         continue-on-error: true
 
       - name: Type check with mypy
-        run: mypy . --ignore-missing-imports --no-strict-optional
+        run: mypy . --strict --ignore-missing-imports
+
+      - name: Type check with ty
+        run: ty check --python "$(python -c 'import sys; print(sys.prefix)')"
+        shell: bash
 
   dependency-check:
     name: Security and Dependency Check

@@ -57,3 +57,6 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["test"]
+
+[tool.ty.environment]
+extra-paths = ["scripts"]
