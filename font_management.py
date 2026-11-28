@@ -3,7 +3,6 @@ Font Management Module
 Handles font loading, Google Fonts integration, and caching.
 """
 
-import os
 import re
 from pathlib import Path
 
@@ -155,14 +154,14 @@ def load_fonts(font_family: str | None = None) -> dict[str, str] | None:
 
     # Default: Load local Roboto fonts
     fonts = {
-        "bold": os.path.join(FONTS_DIR, "Roboto-Bold.ttf"),
-        "regular": os.path.join(FONTS_DIR, "Roboto-Regular.ttf"),
-        "light": os.path.join(FONTS_DIR, "Roboto-Light.ttf"),
+        "bold": str(Path(FONTS_DIR) / "Roboto-Bold.ttf"),
+        "regular": str(Path(FONTS_DIR) / "Roboto-Regular.ttf"),
+        "light": str(Path(FONTS_DIR) / "Roboto-Light.ttf"),
     }
 
     # Verify fonts exist
     for _weight, path in fonts.items():
-        if not os.path.exists(path):
+        if not Path(path).exists():
             print(f"⚠ Font not found: {path}")
             return None
 
