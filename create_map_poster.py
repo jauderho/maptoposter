@@ -93,6 +93,7 @@ import os
 import pickle
 import shutil
 import sys
+import threading
 import time
 import traceback
 from concurrent.futures import as_completed
@@ -510,6 +511,12 @@ def cache_set(key: str, value: object) -> None:
     """
     Store an object in the cache.
 
+    Atomic: the pickle goes to a temporary file in the cache directory, which
+    then replaces the entry (os.replace). A crash or a failed dump never
+    leaves a partial entry that cache_get would then fail on, and a reader
+    never sees a half-written file. No fsync: the cache can always be
+    rebuilt, so durability on power loss is not worth the cost.
+
     Args:
         key: Cache key identifier
         value: Object to cache (must be picklable)
@@ -520,9 +527,16 @@ def cache_set(key: str, value: object) -> None:
     try:
         if not Path(CACHE_DIR).exists():
             Path(CACHE_DIR).mkdir(parents=True, exist_ok=True)
-        path = _cache_path(key)
-        with Path(path).open("wb") as f:
-            pickle.dump(value, f, protocol=pickle.HIGHEST_PROTOCOL)
+        path = Path(_cache_path(key))
+        # Unique per process and thread; not a .pkl name, so never read as an entry.
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            with tmp.open("wb") as f:
+                pickle.dump(value, f, protocol=pickle.HIGHEST_PROTOCOL)
+            tmp.replace(path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
     except Exception as e:
         raise CacheError(f"Cache write failed: {e}") from e
 

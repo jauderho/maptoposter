@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A layer with no features in the area (e.g. no rail in Venice) is now cached as empty, so it is not fetched from Overpass again
   - A failed layer fetch no longer gets saved in the prepared render cache; the poster renders without it, a warning names it, and the next run retries
   - `--all-themes` renders sequentially from memory when the prepared render cache was not written
+- **Atomic cache writes** - a cache entry is written to a temporary file and then renamed into place
+  - A crash or a failed write no longer leaves a partial cache file that makes the next run fail; the old entry stays
 
 ### Changed
 - **Prepared render bundle `prepared_v4`** - road edges are stored as flat arrays (coordinates, offsets, class codes) with one reverse-twin flag per edge

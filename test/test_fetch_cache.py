@@ -4,6 +4,7 @@ partial Overpass responses), and for prepare_render_data / --all-themes when a
 layer fetch failed."""
 
 import os
+import pickle
 import runpy
 import shutil
 import sys
@@ -430,3 +431,54 @@ def test_street_data_error_fails_without_fallback(
 
     assert cmp.fetch_streets(POINT, DIST) is None
     assert list(cache_dir.iterdir()) == []
+
+
+class _Unpicklable:
+    """Fails to pickle, after the bytes before it in a list were written."""
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        raise RuntimeError("cannot pickle")
+
+
+def test_cache_set_failure_keeps_old_entry_and_leaves_no_partial_file(cache_dir: Path) -> None:
+    cmp.cache_set(RAW_KEY, "old value")
+    entry = Path(cmp._cache_path(RAW_KEY))
+    old_bytes = entry.read_bytes()
+
+    # 1 MB first, so the pickler has already written frames when it fails.
+    with pytest.raises(cmp.CacheError, match="Cache write failed"):
+        cmp.cache_set(RAW_KEY, [b"x" * 1_000_000, _Unpicklable()])
+
+    assert entry.read_bytes() == old_bytes
+    assert cmp.cache_get(RAW_KEY) == "old value"
+    assert sorted(p.name for p in cache_dir.iterdir()) == [entry.name]
+
+
+def test_cache_set_failure_on_new_key_leaves_no_file(cache_dir: Path) -> None:
+    with pytest.raises(cmp.CacheError):
+        cmp.cache_set(RAW_KEY, [b"x" * 1_000_000, _Unpicklable()])
+
+    assert list(cache_dir.iterdir()) == []
+    assert cmp.cache_get(RAW_KEY) is None
+
+
+def test_cache_set_interrupt_leaves_no_partial_file(monkeypatch: pytest.MonkeyPatch, cache_dir: Path) -> None:
+    """A KeyboardInterrupt during the dump is not a CacheError, and removes the temporary file too."""
+
+    def interrupted_dump(obj: object, file: Any, protocol: int | None = None) -> None:
+        file.write(b"partial")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(pickle, "dump", interrupted_dump)
+    with pytest.raises(KeyboardInterrupt):
+        cmp.cache_set(RAW_KEY, "value")
+
+    assert list(cache_dir.iterdir()) == []
+
+
+def test_cache_set_replaces_entry_and_leaves_no_temporary_file(cache_dir: Path) -> None:
+    cmp.cache_set(RAW_KEY, "first")
+    cmp.cache_set(RAW_KEY, "second")
+
+    assert cmp.cache_get(RAW_KEY) == "second"
+    assert [p.name for p in cache_dir.iterdir()] == [Path(cmp._cache_path(RAW_KEY)).name]
