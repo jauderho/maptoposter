@@ -1835,7 +1835,7 @@ def _dry_run_report(
         logger.info("Coordinates: %s, %s", point[0], point[1])
         prepared_key = _prepared_key(point, compensated_dist, layers_hash, args.ocean)
         prepared_state = _cache_state(prepared_key)
-        logger.info("Prepared bundle: %s (%s)", prepared_state, prepared_key)
+        logger.info("Prepared bundle: %s (%s)", prepared_state, _cache_kind(prepared_key))
         # fetch_streets reads either key; a legacy graph pickle needs no download.
         streets_keys = (_streets_key(point, compensated_dist), _graph_key(point, compensated_dist))
         cached_streets = [k for k in streets_keys if _cache_state(k) == "cached"]
