@@ -10,6 +10,7 @@ builder must give the list value of the best road class, ties by value.
 
 import copy
 import gzip
+import importlib.metadata
 import json
 import os
 import random
@@ -208,9 +209,11 @@ def test_oneway_variants(tags: dict[str, str]) -> None:
 
 def test_bidirectional_settings_make_builder_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
     assert sn.builder_unavailable_reason() is None
+    bidirectional = ox.settings.bidirectional_network_types
     monkeypatch.setattr(ox.settings, "bidirectional_network_types", ["walk", "all"])
     assert "bidirectional" in (sn.builder_unavailable_reason() or "")
-    monkeypatch.undo()
+    # Not monkeypatch.undo(): that would also undo conftest's _open_version_gate.
+    monkeypatch.setattr(ox.settings, "bidirectional_network_types", bidirectional)
     monkeypatch.setattr(ox.settings, "all_oneway", True)
     assert "all-oneway" in (sn.builder_unavailable_reason() or "")
 
@@ -517,14 +520,32 @@ def test_big_city_parity(city: str) -> None:
     print(f"{city}: {len(g.edges)} edges, {assert_parity(g, run_builder([loads()], point, dist))} with mixed highway values")
 
 
-def test_builder_is_gated_on_verified_versions(monkeypatch: pytest.MonkeyPatch) -> None:
-    import importlib.metadata
-
-    assert importlib.metadata.version("osmnx") == sn.VERIFIED_VERSIONS["osmnx"]
-    assert importlib.metadata.version("networkx") == sn.VERIFIED_VERSIONS["networkx"]
+@pytest.mark.real_version_gate
+def test_installed_versions_are_in_the_verified_series() -> None:
+    """Fails on a new osmnx or networkx minor: once the parity tests above pass
+    on it, widen street_network.VERIFIED_OSMNX / VERIFIED_NETWORKX."""
+    assert sn._series(importlib.metadata.version("osmnx")) == sn.VERIFIED_OSMNX
+    assert sn._series(importlib.metadata.version("networkx")) == sn.VERIFIED_NETWORKX
     assert sn.builder_unavailable_reason() is None
-    for package in ("osmnx", "networkx"):
-        monkeypatch.setitem(sn.VERIFIED_VERSIONS, package, "0.0.1")
-        reason = sn.builder_unavailable_reason() or ""
-        assert package in reason and "0.0.1" in reason
-        monkeypatch.undo()
+
+
+@pytest.mark.real_version_gate
+@pytest.mark.parametrize(
+    ("package", "installed", "usable"),
+    [
+        ("osmnx", "2.2.0", True), ("osmnx", "2.2.1", True), ("networkx", "3.7", True), ("networkx", "3.7.2", True),
+        ("osmnx", "2.3.0", False), ("osmnx", "3.0", False), ("networkx", "3.8.0", False), ("networkx", "3.0", False),
+        ("networkx", "4.7", False), ("osmnx", "2", False), ("osmnx", "dev", False),
+    ],
+)
+def test_builder_is_gated_on_the_verified_series(
+    monkeypatch: pytest.MonkeyPatch, package: str, installed: str, usable: bool
+) -> None:
+    verified = {"osmnx": "2.2.0", "networkx": "3.7"}
+    versions = {**verified, package: installed}
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: versions[name])
+    reason = sn.builder_unavailable_reason()
+    if usable:
+        assert reason is None
+    else:
+        assert reason is not None and package in reason and installed in reason

@@ -82,10 +82,13 @@ _REVERSED_VALUES: Final = frozenset({"-1", "reverse", "T"})
 # graph_from_polygon buffers the query polygon by this many meters (in UTM).
 _QUERY_BUFFER_M: Final = 500
 
-VERIFIED_VERSIONS: Final[dict[str, str]] = {"osmnx": "2.2.0", "networkx": "3.7"}
-"""Exact versions whose rules the builder copies (simplify, _add_paths, truncate,
-largest_component, networkx subgraph and BFS set order). Parity is verified only
-for these; any other version uses ox.graph_from_point."""
+# Verified (major, minor) series: the builder copies their rules (simplify,
+# _add_paths, truncate, largest_component, networkx subgraph and BFS set order).
+# Any other series uses ox.graph_from_point. Widen a series only after the
+# osmnx parity tests (test_street_network.py) pass on the new version.
+VERIFIED_OSMNX: Final = (2, 2)
+VERIFIED_NETWORKX: Final = (3, 7)
+VERIFIED_SERIES: Final[dict[str, tuple[int, int]]] = {"osmnx": VERIFIED_OSMNX, "networkx": VERIFIED_NETWORKX}
 
 # osmnx settings that change the graph the builder copies.
 _REQUIRED_SETTINGS: Final = ("all_oneway", "bidirectional_network_types", "default_crs", "useful_tags_way", "cache_only_mode")
@@ -172,23 +175,32 @@ def query_polygons(point: tuple[float, float], dist: float) -> tuple[Polygon, Po
     return polygon, buffered
 
 
+def _series(version: str) -> tuple[int, int] | None:
+    """(major, minor) of a version string such as "2.2.1" or "3.7", or None."""
+    parts = version.split(".")
+    if len(parts) < 2 or not (parts[0].isdigit() and parts[1].isdigit()):
+        return None
+    return int(parts[0]), int(parts[1])
+
+
 def builder_unavailable_reason() -> str | None:
     """
     Why the builder cannot be used with the installed osmnx, or None if it can.
 
-    The builder reproduces osmnx 2.2.0 / networkx 3.7 (VERIFIED_VERSIONS) under
+    The builder reproduces osmnx 2.2.x / networkx 3.7.x (VERIFIED_SERIES) under
     osmnx's default settings and downloads through osmnx's private
     _overpass._download_overpass_network. Another package version, a missing or
     changed private function, or a missing or non-default setting that changes
     the graph means the caller must use ox.graph_from_point instead.
     """
-    for package, verified in VERIFIED_VERSIONS.items():
+    for package, series in VERIFIED_SERIES.items():
         try:
             installed = importlib.metadata.version(package)
         except importlib.metadata.PackageNotFoundError:
             return f"{package} is not installed as a distribution"
-        if installed != verified:
-            return f"{package} {installed} is installed; the builder is verified only against {package} {verified}"
+        if _series(installed) != series:
+            verified = ".".join(map(str, series))
+            return f"{package} {installed} is installed; the builder is verified only against {package} {verified}.x"
     try:
         download = getattr(ox_overpass, "_download_overpass_network", None)
     except ImportError:

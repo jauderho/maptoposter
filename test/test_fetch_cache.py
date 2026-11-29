@@ -346,7 +346,7 @@ def test_unverified_osmnx_version_falls_back_to_graph_from_point(
     graph: nx.MultiDiGraph = ox.load_graphml(GRAPH_FIXTURE)
     download = install_fake_download(monkeypatch)
     monkeypatch.setattr(ox, "graph_from_point", lambda point, **_kwargs: graph)
-    monkeypatch.setitem(street_network.VERIFIED_VERSIONS, "osmnx", "9.9.9")
+    monkeypatch.setitem(street_network.VERIFIED_SERIES, "osmnx", (9, 9))
 
     assert cmp.fetch_streets(POINT, DIST) is graph
     assert download.calls == 0
