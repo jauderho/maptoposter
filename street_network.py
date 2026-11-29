@@ -81,6 +81,9 @@ _REVERSED_VALUES: Final = frozenset({"-1", "reverse", "T"})
 # graph_from_polygon buffers the query polygon by this many meters (in UTM).
 _QUERY_BUFFER_M: Final = 500
 
+# osmnx settings that change the graph the builder copies.
+_REQUIRED_SETTINGS: Final = ("all_oneway", "bidirectional_network_types", "default_crs", "useful_tags_way", "cache_only_mode")
+
 # Highway code of an edge without a highway tag.
 _NO_HIGHWAY: Final = -1
 
@@ -184,14 +187,26 @@ def builder_unavailable_reason() -> str | None:
         return "cannot read the signature of osmnx._overpass._download_overpass_network"
     if params != ["polygon", "network_type", "custom_filter"]:
         return f"osmnx._overpass._download_overpass_network has parameters {params}"
-    s = ox.settings
-    if s.all_oneway or NETWORK_TYPE in s.bidirectional_network_types:
-        return "osmnx settings make the network bidirectional or all-oneway"
-    if str(s.default_crs).lower() != SOURCE_CRS:
-        return f"osmnx settings.default_crs is {s.default_crs!r}"
-    if not {"highway", "oneway", "junction"} <= set(s.useful_tags_way):
-        return "osmnx settings.useful_tags_way lacks highway, oneway or junction"
-    if s.cache_only_mode:
+    return _settings_reason()
+
+
+def _settings_reason() -> str | None:
+    """Why the osmnx settings rule out the builder, or None. Reads each setting defensively."""
+    missing = object()
+    values = {name: getattr(ox.settings, name, missing) for name in _REQUIRED_SETTINGS}
+    absent = [name for name, value in values.items() if value is missing]
+    if absent:
+        return f"osmnx settings lack {', '.join(absent)}"
+    try:
+        if values["all_oneway"] or NETWORK_TYPE in cast("Iterable[str]", values["bidirectional_network_types"]):
+            return "osmnx settings make the network bidirectional or all-oneway"
+        if str(values["default_crs"]).lower() != SOURCE_CRS:
+            return f"osmnx settings.default_crs is {values['default_crs']!r}"
+        if not {"highway", "oneway", "junction"} <= set(cast("Iterable[str]", values["useful_tags_way"])):
+            return "osmnx settings.useful_tags_way lacks highway, oneway or junction"
+    except TypeError as e:
+        return f"osmnx settings have unexpected types: {e}"
+    if values["cache_only_mode"]:
         return "osmnx settings.cache_only_mode is on"
     return None
 

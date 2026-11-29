@@ -304,3 +304,18 @@ def test_prepare_from_streets_matches_legacy_graph(monkeypatch: pytest.MonkeyPat
     assert built["crs"] == legacy["crs"]
     assert len(built["segments"]) == len(legacy["segments"])
     assert all((a == b).all() for a, b in zip(built["segments"], legacy["segments"]))
+
+
+@pytest.mark.parametrize(
+    "setting", ["all_oneway", "bidirectional_network_types", "default_crs", "useful_tags_way", "cache_only_mode"]
+)
+def test_missing_osmnx_setting_falls_back_to_graph_from_point(
+    monkeypatch: pytest.MonkeyPatch, cache_dir: Path, capsys: pytest.CaptureFixture[str], setting: str
+) -> None:
+    graph: nx.MultiDiGraph = ox.load_graphml(GRAPH_FIXTURE)
+    monkeypatch.delattr(ox.settings, setting)
+    monkeypatch.setattr(ox, "graph_from_point", lambda point, **_kwargs: graph)
+
+    assert setting in (street_network.builder_unavailable_reason() or "")
+    assert cmp.fetch_streets(POINT, DIST) is graph
+    assert "builder unavailable" in capsys.readouterr().out
