@@ -95,7 +95,7 @@ import shutil
 import sys
 import time
 import traceback
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from datetime import datetime
 from pathlib import Path
 from collections.abc import Callable, Mapping
@@ -115,6 +115,11 @@ lazy from geopy.geocoders import Nominatim
 lazy from osmnx._errors import InsufficientResponseError
 lazy from pyproj import Transformer
 lazy from shapely.geometry import box
+# Also lazy: modules that only the fetch/build path uses. tqdm and
+# ProcessPoolExecutor are imported where they are used, not here: the __main__
+# block uses them, and flake8 (F851) flags a lazy name used at module level.
+lazy from concurrent.futures import ThreadPoolExecutor
+lazy import street_network
 
 import matplotlib
 
@@ -138,10 +143,8 @@ from matplotlib.font_manager import FontProperties  # noqa: E402
 from matplotlib.path import Path as MplPath  # noqa: E402
 from matplotlib.transforms import Bbox  # noqa: E402
 from PIL import Image, PngImagePlugin  # noqa: E402
-from tqdm import tqdm  # noqa: E402
 
 import font_management  # noqa: E402
-import street_network  # noqa: E402
 from font_management import load_fonts  # noqa: E402
 
 if TYPE_CHECKING:
@@ -996,8 +999,9 @@ def fetch_layers(point: tuple[float, float], dist: float, layers_config: LayersC
     # multiple threads can deadlock Python's per-module import lock. `ox` is a
     # lazy import: this attribute access reifies it (imports osmnx and its
     # chain) here, before the pool starts. It is a no-op cost-wise once cached
-    # in sys.modules.
-    _ = ox.__name__
+    # in sys.modules. street_network (also lazy, used by fetch_streets) likewise.
+    _ = ox.__name__, street_network.__name__
+    from tqdm import tqdm
 
     polygon_layers = layers_config["polygon_layers"]
     line_layers = layers_config["line_layers"]
@@ -1249,6 +1253,8 @@ def _ensure_water_polygons_zip() -> Path:
         "  Downloading once to '%s' (kept in cache for future runs)...",
         zip_path,
     )
+
+    from tqdm import tqdm
 
     part_path = zip_path.with_name(zip_path.name + ".part")
     try:
@@ -2514,6 +2520,10 @@ Examples:
                 )
                 logger.info("✓ Rendered %s", output_file)
         elif args.all_themes:
+            from concurrent.futures import ProcessPoolExecutor
+
+            from tqdm import tqdm
+
             logger.info("Rendering %d themes in parallel...", len(themes_to_generate))
             # Load every theme JSON once in the parent process and pass the dict
             # itself to each worker, instead of a theme name each worker would
