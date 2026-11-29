@@ -132,11 +132,11 @@ matplotlib.use("Agg")  # noqa: E402 - must be set before importing pyplot; also 
 matplotlib.rcParams["path.simplify_threshold"] = 1.0
 
 import matplotlib.colors as mcolors  # noqa: E402
-import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 from numpy.typing import NDArray  # noqa: E402
 from lat_lon_parser import parse  # noqa: E402
 from matplotlib.axes import Axes  # noqa: E402
+from matplotlib.backends.backend_agg import FigureCanvasAgg  # noqa: E402
 from matplotlib.collections import LineCollection, PathCollection  # noqa: E402
 from matplotlib.figure import Figure  # noqa: E402
 from matplotlib.font_manager import FontProperties  # noqa: E402
@@ -1730,7 +1730,11 @@ def render_poster(
     logger.info("Rendering '%s' poster for %s, %s...", theme.get("name", "theme"), city, country)
     logger.debug("Render: format=%s size=%sx%s in output=%s", output_format, width, height, output_file)
 
-    fig, ax = plt.subplots(figsize=(width, height), facecolor=theme["bg"])
+    # A Figure on an Agg canvas, not pyplot: same figure as plt.subplots with
+    # the Agg backend, without importing pyplot or keeping a figure manager.
+    fig = Figure(figsize=(width, height), facecolor=theme["bg"])
+    FigureCanvasAgg(fig)
+    ax = fig.add_subplot()
     ax.set_facecolor(theme["bg"])
     ax.set_position((0.0, 0.0, 1.0, 1.0))
 
@@ -1988,7 +1992,6 @@ def render_poster(
             pad_inches=0.05,
         )
 
-    plt.close(fig)
     logger.info("✓ Done! Poster saved as %s", output_file)
     logger.debug("Render stage took %.2fs", time.perf_counter() - render_start)
 
