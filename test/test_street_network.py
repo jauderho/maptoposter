@@ -160,7 +160,7 @@ def test_empty_response_raises() -> None:
 
 def test_way_referencing_missing_node_raises() -> None:
     responses = [response(grid_node(1, 1, 1), grid_node(2, 2, 2), way(10, [1, 2, 99], highway="residential"))]
-    with pytest.raises(Exception):  # noqa: B017 - osmnx fails with a KeyError deep inside
+    with pytest.raises(ValueError, match="Some edges missing nodes"):
         run_osmnx(responses)
     with pytest.raises(sn.StreetNetworkError, match="way 10 references node 99"):
         run_builder(responses)
@@ -180,10 +180,12 @@ def test_duplicate_elements_across_chunks_use_dict_update_semantics() -> None:
         way(12, [5, 2], highway="tertiary", oneway="yes"),
     )
     net = check_parity([first, second])
-    assert net.n_edges > 0
-    two = net.node_ids.tolist().index(2) if 2 in net.node_ids.tolist() else None
-    if two is not None:
-        assert net.lat[two] == grid_node(2, 4, 2)["lat"]
+    ids = net.node_ids.tolist()
+    moved = grid_node(2, 4, 2)
+    assert 2 in ids, "node 2 joins ways 10 and 12, so simplification keeps it"
+    assert (net.lon[ids.index(2)], net.lat[ids.index(2)]) == (moved["lon"], moved["lat"])
+    assert ids.index(2) < ids.index(5), "node 2 keeps its first-chunk position"
+    assert "primary" in net.edge_highways(), "way 11 has the second chunk's tags"
 
 
 @pytest.mark.parametrize(
@@ -250,9 +252,10 @@ def test_largest_component_below_half_uses_networkx_set_order() -> None:
     els += [grid_node(nid, 9 - (k % 3), 9 - (k // 3) * 0.4) for k, nid in enumerate(small_ids)]
     els += [way(10 + k, [small_ids[2 * k], small_ids[2 * k + 1]], highway="service") for k in range(10)]
     net = check_parity([response(*els)])
-    assert net.n_nodes > 0
-    # The case must really reorder: the set order differs from node order.
-    assert [n for n in {*big}] != big
+    kept = net.node_ids.tolist()
+    assert len(kept) > 1
+    # The case must really reorder: the builder's node order is not input order.
+    assert kept != [n for n in big if n in set(kept)]
 
 
 def test_nodes_exactly_on_the_boundary_count_as_inside() -> None:
@@ -391,11 +394,26 @@ def test_missing_private_api_is_reported(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 def random_network(seed: int) -> list[Json]:
-    """Random ways over a small grid: parallel edges, loops, dead ends, mixed tags."""
+    """
+    Random ways over a small grid: parallel edges, loops, dead ends, mixed tags.
+
+    Some nodes sit up to 12 bbox half-widths from the center (in, across and
+    beyond the 500 m truncation buffer). Ids go up to 2**62. The elements are
+    split over 1-3 responses, some repeated in a later response, as is or
+    moved (a node) or changed (a way's nodes or tags).
+    """
     rnd = random.Random(seed)
     size = rnd.randint(3, 6)
-    ids = rnd.sample(range(1, 10**6), size * size)
-    els = [grid_node(ids[i * size + j], i * 10 / (size - 1), j * 10 / (size - 1)) for i in range(size) for j in range(size)]
+    ids = rnd.sample(range(1, 2**62), size * size)
+
+    def position(p: float) -> float:
+        """Grid position p (0..10), pushed away from the center 5 for some nodes."""
+        return 5 + (p - 5) * (rnd.uniform(1, 12) if rnd.random() < 0.3 else 1)
+
+    els = [
+        grid_node(ids[i * size + j], position(i * 10 / (size - 1)), position(j * 10 / (size - 1)))
+        for i in range(size) for j in range(size)
+    ]
     oneways = ["yes", "-1", "no", "reverse", "T", "F", "", "", ""]
     highways = ["residential", "primary", "service", "footway", "tertiary", "motorway", ""]
     for w in range(rnd.randint(2, 4 * size)):
@@ -412,7 +430,22 @@ def random_network(seed: int) -> list[Json]:
             tags["junction"] = "roundabout"
         els.append(way(w + 1, path, **tags))
     rnd.shuffle(els)  # node order = response order, whatever it is
-    return [response(*els)]
+    chunks: list[list[Json]] = [[] for _ in range(rnd.randint(1, 3))]
+    for e in els:
+        chunks[rnd.randrange(len(chunks))].append(e)
+    if len(chunks) > 1:
+        for e in rnd.sample(els, rnd.randint(0, min(6, len(els)))):
+            again = copy.deepcopy(e)
+            if again["type"] == "node" and rnd.random() < 0.5:
+                moved = grid_node(again["id"], position(rnd.uniform(0, 10)), position(rnd.uniform(0, 10)))
+                again["lat"], again["lon"] = moved["lat"], moved["lon"]
+            elif again["type"] == "way" and rnd.random() < 0.5:
+                if rnd.random() < 0.5:
+                    again["nodes"] = again["nodes"][::-1][: rnd.randint(1, len(again["nodes"]))]
+                else:
+                    again["tags"] = {"highway": rnd.choice(highways[:-1])}
+            chunks[rnd.randrange(1, len(chunks))].append(again)
+    return [response(*chunk) for chunk in chunks]
 
 
 @pytest.mark.parametrize("seed", range(150))

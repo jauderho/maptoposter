@@ -298,12 +298,31 @@ def test_prepare_from_streets_matches_legacy_graph(monkeypatch: pytest.MonkeyPat
     built = cmp.prepare_render_data(POINT, DIST, layers)
     for f in cache_dir.iterdir():
         f.unlink()
-    cmp.cache_set(GRAPH_KEY, ox.load_graphml(GRAPH_FIXTURE))
+    graph: nx.MultiDiGraph = ox.load_graphml(GRAPH_FIXTURE)
+    cmp.cache_set(GRAPH_KEY, graph)
     legacy = cmp.prepare_render_data(POINT, DIST, layers)
 
     assert built["crs"] == legacy["crs"]
     assert len(built["segments"]) == len(legacy["segments"])
     assert all((a == b).all() for a, b in zip(built["segments"], legacy["segments"]))
+
+    # Road classes: equal, except that a merged edge with mixed highway values
+    # (a list in osmnx) gets the class of its best value, ties by value.
+    edges = list(graph.edges(data=True))
+    rank: dict[int, int] = {}
+    for u, v, _d in edges:
+        rank.setdefault(u, len(rank))
+        rank.setdefault(v, len(rank))
+    edges.sort(key=lambda e: rank[e[0]])  # draw order, as _project_road_segments
+    highways = [d.get("highway", "unclassified") for _u, _v, d in edges]
+    expected = [
+        cmp._classify_highway(min(h, key=lambda x: (cmp._highway_rank(x), x)) if isinstance(h, list) else h) for h in highways
+    ]
+    assert any(isinstance(h, list) for h in highways), "the fixture must have mixed-value edges"
+    assert built["classes"] == expected
+    assert [c for c, h in zip(legacy["classes"], highways) if not isinstance(h, list)] == [
+        c for c, h in zip(built["classes"], highways) if not isinstance(h, list)
+    ]
 
 
 @pytest.mark.parametrize(
