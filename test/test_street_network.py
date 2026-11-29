@@ -209,9 +209,11 @@ def test_oneway_variants(tags: dict[str, str]) -> None:
 
 def test_bidirectional_settings_make_builder_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
     assert sn.builder_unavailable_reason() is None
+    bidirectional = ox.settings.bidirectional_network_types
     monkeypatch.setattr(ox.settings, "bidirectional_network_types", ["walk", "all"])
     assert "bidirectional" in (sn.builder_unavailable_reason() or "")
-    monkeypatch.undo()
+    # Not monkeypatch.undo(): that would also undo conftest's _open_version_gate.
+    monkeypatch.setattr(ox.settings, "bidirectional_network_types", bidirectional)
     monkeypatch.setattr(ox.settings, "all_oneway", True)
     assert "all-oneway" in (sn.builder_unavailable_reason() or "")
 
@@ -518,6 +520,7 @@ def test_big_city_parity(city: str) -> None:
     print(f"{city}: {len(g.edges)} edges, {assert_parity(g, run_builder([loads()], point, dist))} with mixed highway values")
 
 
+@pytest.mark.real_version_gate
 def test_installed_versions_are_in_the_verified_series() -> None:
     """Fails on a new osmnx or networkx minor: once the parity tests above pass
     on it, widen street_network.VERIFIED_OSMNX / VERIFIED_NETWORKX."""
@@ -526,6 +529,7 @@ def test_installed_versions_are_in_the_verified_series() -> None:
     assert sn.builder_unavailable_reason() is None
 
 
+@pytest.mark.real_version_gate
 @pytest.mark.parametrize(
     ("package", "installed", "usable"),
     [

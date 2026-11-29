@@ -53,6 +53,31 @@ def _offline(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathF
     yield
 
 
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line("markers", "real_version_gate: keep street_network's verified version series as shipped")
+
+
+@pytest.fixture(autouse=True)
+def _open_version_gate(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Let the street builder run on the installed osmnx/networkx, whatever their series.
+
+    Tests of the builder path then still run on a new minor release. Only
+    tests marked real_version_gate see the shipped series:
+    test_installed_versions_are_in_the_verified_series is the one test that
+    must fail on a new minor (widen the series once the parity tests pass).
+    """
+    if request.node.get_closest_marker("real_version_gate") is None:
+        import importlib.metadata
+
+        import street_network
+
+        for package in list(street_network.VERIFIED_SERIES):
+            series = street_network._series(importlib.metadata.version(package))
+            if series is not None:
+                monkeypatch.setitem(street_network.VERIFIED_SERIES, package, series)
+    yield
+
+
 @pytest.fixture(autouse=True)
 def _stdout_logging() -> Iterator[None]:
     """Route the program's log records to stdout, as the __main__ block does.
