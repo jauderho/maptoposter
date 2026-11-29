@@ -13,7 +13,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import osmnx as ox
@@ -120,10 +120,38 @@ def runtime(clock: FakeClock) -> of.Runtime:
     return of.Runtime(monotonic=clock.monotonic, sleep=clock.sleep, wall=lambda: WALL)
 
 
+def _status_page(line: str) -> str:
+    """An Overpass /status page; osmnx reads its 5th line."""
+    return f"Connected as: 1\nCurrent time: 2026-11-28T12:00:00Z\nAnnounced endpoint: none\nRate limit: 2\n{line}\n"
+
+
+@dataclass
+class FakeGet:
+    """requests.get stand-in for /status checks: script(url) gives the reply; calls are recorded."""
+
+    script: Callable[[str], str | BaseException]
+    calls: list[tuple[str, object]] = field(default_factory=list)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def __call__(self, url: str, headers: dict[str, str], timeout: object, **_kwargs: object) -> requests.Response:
+        with self.lock:
+            self.calls.append((url, timeout))
+        reply = self.script(url)
+        if isinstance(reply, BaseException):
+            raise reply
+        return _response(200, reply.encode(), url=url)
+
+
+def _install_status(monkeypatch: pytest.MonkeyPatch, script: Callable[[str], str | BaseException]) -> FakeGet:
+    fake = FakeGet(script)
+    monkeypatch.setattr(requests, "get", fake)
+    return fake
+
+
 @pytest.fixture(autouse=True)
 def _osmnx_offline(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No /status request and no DNS lookup; no token from the developer's shell."""
-    monkeypatch.setattr(_overpass, "_get_overpass_pause", lambda _base, **_kw: 0.0)
+    """Free /status slots and no DNS lookup; no token from the developer's shell."""
+    _install_status(monkeypatch, lambda _url: _status_page("2 slots available now."))
     monkeypatch.setattr(_http, "_config_dns", lambda _url: None)
     monkeypatch.delenv(of.TOKEN_ENV, raising=False)
     of.set_primary_url(None)
@@ -579,29 +607,89 @@ def test_circuit_breaker_skips_a_failed_endpoint_until_the_cooldown_ends(
     assert fake.urls()[3:] == [PRIMARY]
 
 
-def test_status_check_failure_and_long_slot_wait_on_a_mirror(
-    monkeypatch: pytest.MonkeyPatch, fallback: of.OverpassFallback, clock: FakeClock
-) -> None:
-    def pause(base: str, **_kw: object) -> float:
-        if base == "https://overpass-api.de/api":
-            raise requests.ConnectTimeout("status")
-        return of.MAX_FALLBACK_PAUSE_S + 1  # dresel: no free slot soon
+def _slot_in(seconds: int) -> str:
+    when = (WALL + timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return _status_page(f"Slot available after: {when}, in {seconds} seconds.")
 
-    monkeypatch.setattr(_overpass, "_get_overpass_pause", pause)
+
+@pytest.mark.parametrize(
+    "error",
+    [requests.ConnectionError("refused"), requests.ConnectTimeout("connect timeout"), requests.ReadTimeout("read timeout")],
+    ids=["refused", "connect-timeout", "read-timeout"],
+)
+def test_unreachable_status_page_is_a_hard_failure_at_once(
+    monkeypatch: pytest.MonkeyPatch, fallback: of.OverpassFallback, clock: FakeClock, error: BaseException
+) -> None:
+    status = _install_status(monkeypatch, lambda url: error if url.startswith("https://overpass-api.de/") else _status_page("4 slots available now."))
     fake = _install_post(monkeypatch, lambda _u, _q: _response(200, NODE_RESULT))
     assert _overpass._overpass_request(_data()) == NODE_RESULT
-    assert fake.urls() == [COFFEE], "primary status timed out, dresel slot too far away"
-    assert clock.sleeps == []
+    assert fake.urls() == [DRESEL_EU], "no POST to the primary"
+    assert clock.sleeps == [], "no 60 s default pause"
+    assert fallback.runtime.cooling_down(fallback.config.primary())
+    assert status.calls[0] == ("https://overpass-api.de/api/status", (of.STATUS_CONNECT_TIMEOUT_S, ox.settings.requests_timeout))
+    _overpass._overpass_request(_data(value="garden"))
+    assert [u for u, _t in status.calls].count("https://overpass-api.de/api/status") == 1, "breaker: no second status check"
 
 
-def test_primary_waits_for_its_status_slot_like_osmnx(
-    monkeypatch: pytest.MonkeyPatch, fallback: of.OverpassFallback, clock: FakeClock
-) -> None:
-    monkeypatch.setattr(_overpass, "_get_overpass_pause", lambda _base, **_kw: 90.0)
+def test_reachable_status_page_slot_wait_is_kept(monkeypatch: pytest.MonkeyPatch, fallback: of.OverpassFallback, clock: FakeClock) -> None:
+    _install_status(monkeypatch, lambda _url: _slot_in(20))
     fake = _install_post(monkeypatch, lambda _u, _q: _response(200, NODE_RESULT))
     _overpass._overpass_request(_data())
     assert fake.urls() == [PRIMARY]
+    assert clock.sleeps == [20.0]
+
+
+def test_primary_waits_for_a_long_slot_like_osmnx_but_a_mirror_does_not(
+    monkeypatch: pytest.MonkeyPatch, fallback: of.OverpassFallback, clock: FakeClock
+) -> None:
+    _install_status(monkeypatch, lambda _url: _slot_in(90))
+    fake = _install_post(monkeypatch, lambda url, _q: _response(503, b"") if url == PRIMARY else _response(200, NODE_RESULT))
+    assert _overpass._overpass_request(_data()) == NODE_RESULT
+    assert fake.urls() == [PRIMARY, COFFEE], "dresel's slot is more than 30 s away"
     assert clock.sleeps == [90.0]
+
+
+def test_busy_status_page_rechecks_after_5_s(monkeypatch: pytest.MonkeyPatch, fallback: of.OverpassFallback, clock: FakeClock) -> None:
+    pages = iter([_status_page("Currently running queries (pid, space limit, time limit, start time):"), _status_page("1 slots available now.")])
+    _install_status(monkeypatch, lambda _url: next(pages))
+    _install_post(monkeypatch, lambda _u, _q: _response(200, NODE_RESULT))
+    _overpass._overpass_request(_data())
+    assert clock.sleeps == [5.0]
+
+
+def test_unparsable_status_page_keeps_osmnx_default_pause() -> None:
+    assert of.status_pause_seconds("garbage", WALL) == 60.0
+    assert of.status_pause_seconds(_status_page("Something else"), WALL) == 60.0
+    assert of.status_pause_seconds(_status_page("3 slots available now."), WALL) == 0.0
+    assert of.status_pause_seconds(_slot_in(0), WALL) == 1.0, "osmnx waits at least 1 s for a named slot"
+    assert of.status_pause_seconds(_status_page("Currently running queries"), WALL) is None
+
+
+def test_concurrent_requests_do_not_each_pay_a_tripped_endpoint(monkeypatch: pytest.MonkeyPatch, clock: FakeClock) -> None:
+    """Requests queued on a semaphore see the breaker after they get the slot: no status check, no POST."""
+    runtime = of.Runtime(monotonic=clock.monotonic, sleep=clock.sleep, wall=lambda: WALL)
+    config = _config(token=None)
+    _install_status(monkeypatch, lambda url: requests.ConnectionError("refused") if "overpass-api.de" in url else _status_page("2 slots available now."))
+    started = threading.Semaphore(0)
+    release = threading.Event()
+
+    def script(url: str, _q: str) -> Reply:
+        assert url == COFFEE
+        started.release()
+        release.wait(5)
+        return requests.ConnectionError("reset")
+
+    fake = _install_post(monkeypatch, script)
+    with of.installed(config, runtime), ThreadPoolExecutor(max_workers=6) as pool:
+        futures = [pool.submit(_overpass._overpass_request, _data(HONOLULU, value=f"v{i}")) for i in range(6)]
+        for _ in range(of.COFFEE_MAX_CONCURRENT):
+            assert started.acquire(timeout=5)
+        time.sleep(0.05)  # the other three now wait on coffee's semaphore
+        release.set()
+        for f in futures:
+            with pytest.raises(of.OverpassUnavailableError):
+                f.result()
+    assert fake.urls() == [COFFEE] * of.COFFEE_MAX_CONCURRENT
 
 
 # --- Limits ---
