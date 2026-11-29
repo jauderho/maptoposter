@@ -33,6 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Updated `.gitignore` with poster outputs, Python build artifacts, IDE files, and OS-specific files
 - Removed unused `pytz`, `six` and `scipy` pins; no dependency requires them on Python 3.15
 - CI uses `actions/checkout@v7` and `actions/setup-python@v7`
+- Dependencies use version ranges instead of exact pins, so minor and patch releases install automatically
+  - Packages at 1.0 or later: `>=X.Y.Z,<X+1` (for example `matplotlib>=3.11.2,<4`)
+  - 0.x packages: patch releases only, `>=0.Y.Z,<0.(Y+1)` (for example `pyogrio>=0.13.0,<0.14`)
+  - `uv.lock` still pins exact versions for reproducible local installs
 
 ---
 
