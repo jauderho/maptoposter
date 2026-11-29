@@ -143,12 +143,13 @@ def test_verbose_emits_debug_lines_and_default_does_not(env: _Env, capsys: pytes
     assert env.run(*args, "--verbose") == 0
     verbose_out = capsys.readouterr().out
     for expected in (
-        "cache hit: coords_venice_italy",
+        "cache hit: coords",
         "Coordinate source: cache",
         "Distance: requested 2000 m, compensated fetch radius",
         "Layers config hash:",
-        "cache miss: graph_",
-        "cache miss: prepared_v3_",
+        "cache miss: graph",
+        "cache miss: prepared_v3",
+        "cache miss: feature layer",
         "Fetch stage took",
         "Prepare stage took",
         "CRS: EPSG:",
@@ -156,6 +157,9 @@ def test_verbose_emits_debug_lines_and_default_does_not(env: _Env, capsys: pytes
         "Render stage took",
     ):
         assert expected in verbose_out, expected
+    cache_lines = [ln for ln in verbose_out.splitlines() if "cache hit" in ln or "cache miss" in ln]
+    assert cache_lines
+    assert not any(str(POINT[0]) in ln or str(POINT[1]) in ln for ln in cache_lines)
 
     assert env.run(*args) == 0
     quiet_out = capsys.readouterr().out

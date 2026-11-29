@@ -401,6 +401,20 @@ def _prepared_key(point: tuple[float, float], dist: float, layers_hash: str, oce
     return f"{PREPARED_CACHE_VERSION}_{point[0]}_{point[1]}_{dist}_{layers_hash}" + ("_ocean" if ocean else "")
 
 
+def _cache_kind(key: str) -> str:
+    """
+    Kind of a cache key, for log lines.
+
+    Returns a fixed label, not part of the key: keys contain the map
+    coordinates, which must not go to the log in clear text (CodeQL
+    py/clear-text-logging-sensitive-data).
+    """
+    for kind in ("coords", "graph", PREPARED_CACHE_VERSION):
+        if key.startswith(f"{kind}_"):
+            return kind
+    return "feature layer"
+
+
 def cache_get(key: str) -> object:
     """
     Retrieve a cached object by key.
@@ -417,11 +431,11 @@ def cache_get(key: str) -> object:
     try:
         path = _cache_path(key)
         if not Path(path).exists():
-            logger.debug("cache miss: %s", key)
+            logger.debug("cache miss: %s", _cache_kind(key))
             return None
         with Path(path).open("rb") as f:
             value = pickle.load(f)
-        logger.debug("cache hit: %s", key)
+        logger.debug("cache hit: %s", _cache_kind(key))
         return value
     except Exception as e:
         raise CacheError(f"Cache read failed: {e}") from e
