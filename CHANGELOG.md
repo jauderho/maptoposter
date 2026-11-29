@@ -31,6 +31,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Updated `.gitignore` with poster outputs, Python build artifacts, IDE files, and OS-specific files
+- **Faster street network build** - `street_network.py` builds the road network directly from the Overpass response, without a networkx graph
+  - Same roads, draw order and coordinates as `osmnx.graph_from_point`; the download still goes through osmnx (settings, rate limit, response cache)
+  - First poster for Tokyo (`-d 18000`) from cached data: 34.3 s → 5.2 s CPU, peak memory 1.7 GB → 1.1 GB
+  - Posters are now reproducible: a road with mixed `highway` tags after simplification gets its highest road class, where osmnx picked one at random per process
+  - New raw cache `streets_v1_*`; existing `graph_*` caches are still used, with no new download
+  - Falls back to `osmnx.graph_from_point` with a warning if the installed osmnx lacks the private API it uses
+  - A partial Overpass response (with a `remark`) is now an error and is not cached
 
 ---
 

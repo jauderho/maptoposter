@@ -368,7 +368,8 @@ Warm runs (cached prepared bundle) skip stages 1-2 entirely — they never even 
 | Function | Purpose | Modify when... |
 |----------|---------|----------------|
 | `get_coordinates()` | City → lat/lon via Nominatim | Switching geocoding provider |
-| `fetch_layers()` | Concurrent OSM downloads (graph + every configured layer) | Changing how data is fetched/cached |
+| `fetch_layers()` | Concurrent OSM downloads (street network + every configured layer) | Changing how data is fetched/cached |
+| `street_network.py` | Builds the road network from the Overpass response, as `ox.graph_from_point(..., network_type='all')` would, without networkx | Changing which roads are kept (other network types need `ox.graph_from_point`) |
 | `prepare_render_data()` | Projection, road classification, polygon/line extraction; builds the cached bundle | Adding data that rendering needs |
 | `render_poster()` | Pure matplotlib rendering from the bundle | Changing visual output |
 | `_classify_highway()` | Road class label by OSM highway tag | Changing road hierarchy |
