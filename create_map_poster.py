@@ -21,7 +21,9 @@ Rendering pipeline (for performance):
                                (keyed in part by a hash of layers.json) so warm runs skip
                                networkx/osmnx/geopandas work entirely.
   3. render_poster()        - pure matplotlib rendering (LineCollection for roads/line
-                               layers, PathCollection for polygon layers), parameterized
+                               layers, PathCollection for polygon layers; with
+                               --road-render combined, one PathCollection per road
+                               class), parameterized
                                by an explicit theme dict (no mutable global state), safe
                                to run in worker processes for --all-themes.
 
@@ -53,6 +55,10 @@ Switches (short forms in parentheses):
   --font-family NAME          Google Fonts family (default: local Roboto).
   --ocean                     Fill open sea using the OSM water-polygons dataset
                               (large one-time download into the cache directory).
+  --road-render MODE          Road drawing: separate (default; one path per road
+                              segment, in edge order) or combined (one compound
+                              path per road class, minor classes first; faster,
+                              small anti-aliasing differences at overlaps).
   --list-themes               List available themes and exit.
   --verbose (-v)              Log DEBUG detail: coordinate source, compensated distance,
                               layers hash, cache hits/misses, CRS, feature counts,
@@ -88,7 +94,7 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_compl
 from datetime import datetime
 from pathlib import Path
 from collections.abc import Callable, Mapping
-from typing import TYPE_CHECKING, Any, NotRequired, ReadOnly, TypedDict, cast, override
+from typing import TYPE_CHECKING, Any, Literal, NotRequired, ReadOnly, TypedDict, cast, override
 
 # Heavy third-party modules: PEP 810 lazy imports. Each name is imported on its
 # first use, never at module import. Warm-path rule: the warm path (cached
@@ -352,6 +358,16 @@ _BASE_ROAD_WIDTHS: frozendict[str, float] = frozendict({
     "residential": 0.4,
     "default": 0.4,
 })
+
+# --road-render modes. "separate": one LineCollection with one path per edge,
+# in edge order (classes interleaved). "combined": one compound path per road
+# class (see _combined_road_paths); faster, but not pixel-identical.
+type RoadRender = Literal["separate", "combined"]
+ROAD_RENDER_MODES: tuple[RoadRender, ...] = ("separate", "combined")
+# Class draw order of "combined" mode: minor roads first, major roads on top.
+# "default" goes under "residential" (same width; residential is the more
+# specific class).
+_COMBINED_ROAD_ORDER: tuple[str, ...] = ("default", "residential", "tertiary", "secondary", "primary", "motorway")
 
 FONTS = load_fonts()
 
@@ -1402,6 +1418,89 @@ def _save_png_rgb(fig: Figure, output_file: str, facecolor: str, bbox: Bbox, dpi
     image.save(output_file, format="png", dpi=(dpi, dpi), pnginfo=info, compress_level=PNG_COMPRESS_LEVEL)
 
 
+def _combined_road_paths(segments: list[np.ndarray], classes: list[str]) -> list[tuple[str, MplPath]]:
+    """
+    Build one compound path per road class, for --road-render combined.
+
+    Each segment becomes one MOVETO followed by LINETOs. Segments keep their
+    edge order inside a class. Classes come in _COMBINED_ROAD_ORDER; classes
+    with no vertices are left out. Segments with fewer than two points draw
+    nothing (as in a LineCollection). NaN vertices are kept: Agg breaks the
+    line at them, as it does for the per-edge paths. Built with numpy only (no
+    per-segment Path objects).
+
+    Args:
+        segments: Nx2 coordinate arrays (PreparedData["segments"]).
+        classes: Road class of each segment (PreparedData["classes"]).
+
+    Returns:
+        (road class, compound path) pairs in draw order.
+    """
+    if not segments:
+        return []
+    lengths = np.fromiter(map(len, segments), dtype=np.intp, count=len(segments))
+    vertices = np.concatenate(segments).reshape(-1, 2)
+    codes = np.full(len(vertices), MplPath.LINETO, dtype=MplPath.code_type)
+    starts = np.cumsum(lengths) - lengths
+    codes[starts[lengths > 0]] = MplPath.MOVETO
+    order = {road_class: i for i, road_class in enumerate(_COMBINED_ROAD_ORDER)}
+    segment_class = np.fromiter(map(order.__getitem__, classes), dtype=np.int8, count=len(classes))
+    vertex_class = np.repeat(segment_class, lengths)
+    paths: list[tuple[str, MplPath]] = []
+    for i, road_class in enumerate(_COMBINED_ROAD_ORDER):
+        mask = vertex_class == i
+        if mask.any():
+            paths.append((road_class, MplPath(vertices[mask], codes[mask])))
+    return paths
+
+
+def _add_road_artists(
+    ax: Axes, prepared: PreparedData, theme: Theme, scale_factor: float, road_render: RoadRender
+) -> None:
+    """
+    Add the road layer at zorder 1.
+
+    "separate": one LineCollection, one path per edge in edge order.
+    "combined": one PathCollection per road class (one compound path each),
+    drawn in _COMBINED_ROAD_ORDER. Same colors, widths and default
+    cap/join style and antialiasing as the LineCollection. Pixels differ only
+    where segments overlap (Agg rasterizes the class once, so overlaps blend
+    once) and where the class draw order changes which road is on top.
+
+    A PathCollection, not a PathPatch: Agg's draw_path simplifies paths of 128
+    or more vertices (path.simplify_threshold) and moves road pixels;
+    draw_path_collection does not simplify, as for the LineCollection.
+    agg.path.chunksize does not apply to collections.
+    """
+    road_colors_by_class = _theme_road_colors(theme)
+    if road_render == "combined":
+        for road_class, path in _combined_road_paths(prepared["segments"], prepared["classes"]):
+            ax.add_collection(
+                PathCollection(
+                    [path],
+                    facecolors="none",
+                    edgecolors=road_colors_by_class[road_class],
+                    linewidths=_BASE_ROAD_WIDTHS[road_class] * scale_factor,
+                    # A PathCollection defaults to patch.antialiased, a LineCollection to lines.antialiased.
+                    antialiaseds=matplotlib.rcParams["lines.antialiased"],
+                    zorder=1,
+                ),
+                autolim=False,
+            )
+        return
+
+    edge_colors = [road_colors_by_class[c] for c in prepared["classes"]]
+    edge_widths = prepared["base_widths"] * scale_factor
+
+    line_collection = LineCollection(
+        prepared["segments"],
+        colors=edge_colors,
+        linewidths=edge_widths,
+        zorder=1,
+    )
+    ax.add_collection(line_collection, autolim=False)
+
+
 def render_poster(
     prepared: PreparedData,
     theme: Theme,
@@ -1419,6 +1518,7 @@ def render_poster(
     display_city: str | None = None,
     display_country: str | None = None,
     fonts: dict[str, str] | None = None,
+    road_render: RoadRender = "separate",
 ) -> None:
     """
     Render a complete map poster (roads, polygon/line layers, typography) from
@@ -1446,6 +1546,7 @@ def render_poster(
         display_city: Optional explicit display name for city (i18n).
         display_country: Optional explicit display name for country (i18n).
         fonts: Optional font paths dict; falls back to module-level FONTS.
+        road_render: "separate" (default) or "combined"; see _add_road_artists.
     """
     # Handle display names for i18n support
     # Priority: display_city/display_country > name_label/country_label > city/country
@@ -1497,18 +1598,8 @@ def render_poster(
     # Used both for text sizing and for road/line-layer linewidth scaling (issue #125).
     scale_factor = min(height, width) / 12.0
 
-    # Layer 2: Roads with hierarchy coloring, as a single LineCollection
-    road_colors_by_class = _theme_road_colors(theme)
-    edge_colors = [road_colors_by_class[c] for c in prepared["classes"]]
-    edge_widths = prepared["base_widths"] * scale_factor
-
-    line_collection = LineCollection(
-        prepared["segments"],
-        colors=edge_colors,
-        linewidths=edge_widths,
-        zorder=1,
-    )
-    ax.add_collection(line_collection, autolim=False)
+    # Layer 2: Roads with hierarchy coloring
+    _add_road_artists(ax, prepared, theme, scale_factor, road_render)
 
     # Layer 2b: configurable line layers (e.g. rail), each as its own
     # LineCollection at its configured zorder. If the theme defines the layer's
@@ -1752,6 +1843,7 @@ def _render_worker(
     display_city: str | None,
     display_country: str | None,
     fonts: dict[str, str] | None,
+    road_render: RoadRender,
 ) -> str:
     """
     Module-level worker for ProcessPoolExecutor (--all-themes).
@@ -1791,6 +1883,7 @@ def _render_worker(
         display_city=display_city,
         display_country=display_country,
         fonts=fonts,
+        road_render=road_render,
     )
     return output_file
 
@@ -1831,6 +1924,7 @@ def _dry_run_report(
     logger.info("Themes (%d): %s", len(themes_to_generate), ", ".join(themes_to_generate))
     logger.info("Poster: %sx%s in, %s, radius %s m (fetch radius %.1f m)", args.width, args.height, args.format, args.distance, compensated_dist)
     logger.info("Layers config hash: %s", layers_hash)
+    logger.info("Road render: %s", args.road_render)
     if args.font_family:
         logger.info("Font: Google Font '%s' would be loaded (downloaded into %s if not cached)", args.font_family, font_management.FONTS_CACHE_DIR)
 
@@ -2042,6 +2136,15 @@ Examples:
         ),
     )
     parser.add_argument(
+        "--road-render",
+        choices=ROAD_RENDER_MODES,
+        default="separate",
+        help=(
+            "Road drawing: separate (default; one path per road segment) or combined "
+            "(one compound path per road class, minor classes first; faster, not pixel-identical)"
+        ),
+    )
+    parser.add_argument(
         "--display-city",
         "-dc",
         type=str,
@@ -2226,6 +2329,7 @@ Examples:
                     display_city=args.display_city,
                     display_country=args.display_country,
                     fonts=custom_fonts,
+                    road_render=args.road_render,
                 )
                 logger.info("✓ Rendered %s", output_file)
         elif args.all_themes:
@@ -2256,6 +2360,7 @@ Examples:
                             args.display_city,
                             args.display_country,
                             custom_fonts,
+                            args.road_render,
                         )
                     )
 
@@ -2286,6 +2391,7 @@ Examples:
                 display_city=args.display_city,
                 display_country=args.display_country,
                 fonts=custom_fonts,
+                road_render=args.road_render,
             )
 
         print("\n" + "=" * 50)
