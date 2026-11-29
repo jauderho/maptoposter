@@ -684,3 +684,19 @@ def test_parse_overpass_url() -> None:
 def test_label_hides_user_info() -> None:
     assert of._label("https://user:pw@example.test:8443/api/") == "example.test:8443/api"
 
+
+def test_fetch_layers_installs_the_fallback_for_its_pool(monkeypatch: pytest.MonkeyPatch) -> None:
+    import create_map_poster as cmp
+
+    seen: list[object] = []
+
+    def fake_fetch(*_args: object) -> None:
+        seen.append(getattr(_overpass._overpass_request, "__self__", None))
+
+    monkeypatch.setattr(cmp, "fetch_streets", fake_fetch)
+    monkeypatch.setattr(cmp, "fetch_features", fake_fetch)
+    original = _overpass._overpass_request
+    cmp.fetch_layers((52.52, 13.40), 1000.0, cmp.DEFAULT_LAYERS_CONFIG)
+    assert seen and all(isinstance(fb, of.OverpassFallback) for fb in seen)
+    assert len({id(fb) for fb in seen}) == 1, "one runtime (limits, breaker) per run"
+    assert _overpass._overpass_request is original
