@@ -1457,7 +1457,11 @@ def _save_png_rgb(fig: Figure, output_file: str, facecolor: str, bbox: Bbox, dpi
     image = Image.frombuffer("RGBA", (width, height), raw, "raw", "RGBA", 0, 1).convert("RGB")
     info = PngImagePlugin.PngInfo()
     info.add_text("Software", f"Matplotlib version{matplotlib.__version__}, https://matplotlib.org/")
-    image.save(output_file, format="png", dpi=(dpi, dpi), pnginfo=info, compress_level=PNG_COMPRESS_LEVEL)
+    # With a format argument, Pillow also imports its BMP, GIF, JPEG and PPM
+    # plugins (Image.preinit). Without one, it imports only the plugin of the
+    # file extension. Give the format only if the extension is not .png.
+    fmt = None if Path(output_file).suffix.lower() == ".png" else "png"
+    image.save(output_file, format=fmt, dpi=(dpi, dpi), pnginfo=info, compress_level=PNG_COMPRESS_LEVEL)
 
 
 def _flat_roads(segments: list[np.ndarray], classes: list[str]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

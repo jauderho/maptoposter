@@ -353,6 +353,19 @@ def test_save_png_rgb_matches_matplotlib_rgba_png(tmp_path: Path) -> None:
     assert np.array_equal(rgb, rgba[..., :3])
 
 
+@pytest.mark.parametrize("name", ["poster.png", "POSTER.PNG", "poster.out", "poster"])
+def test_save_png_rgb_writes_png_for_any_file_name(tmp_path: Path, name: str) -> None:
+    fig = Figure(figsize=(1, 1), facecolor="#123456")
+    fig.add_subplot().plot([0, 1], [0, 1])
+    fig.set_dpi(300)
+    bbox = fig.get_tightbbox().padded(0.05)
+    cmp._save_png_rgb(fig, str(tmp_path / name), "#123456", bbox, 300)
+
+    with Image.open(tmp_path / name) as im:
+        assert im.format == "PNG"
+        assert im.mode == "RGB"
+
+
 @pytest.mark.parametrize(("bg", "mode"), [("#123456", "RGB"), ("#12345680", "RGBA")])
 def test_render_poster_png_drops_alpha_only_for_opaque_background(tmp_path: Path, bg: str, mode: str) -> None:
     prepared = cast(cmp.PreparedData, {
