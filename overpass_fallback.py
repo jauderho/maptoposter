@@ -56,20 +56,24 @@ setting per request would race between threads. Instead, installed()
 replaces osmnx's _overpass._overpass_request once, in the main thread before
 the pool starts, with OverpassFallback.request, which takes the endpoint as an
 argument and never writes osmnx settings. osmnx still builds every query and
-parses every result, so query strings, the response JSON (requests'
-response.json(), as osmnx) and the GeoDataFrame/graph code paths are osmnx's
-own. Per-endpoint semaphores, the per-minute limiter and the breaker are
-shared through a lock.
+parses every result, so query strings and the GeoDataFrame/graph code paths
+are osmnx's own. The response JSON is decoded with msgspec (UTF-8 only; a
+body it rejects is not a complete result). Per-endpoint semaphores, the
+per-minute limiter and the breaker are shared through a lock.
 
-Caching: the response cache key is osmnx's: the GET-style URL of the primary
-endpoint plus the query. Data from a fallback endpoint is cached under that
-same key, so a later run reads it like primary data, and existing caches stay
-valid. Mirrors can lag the primary by about a day (dresel updates nightly).
+Caching: the response cache key, file and rules are osmnx's: the GET-style
+URL of the primary endpoint plus the query, in settings.cache_folder, only if
+settings.use_cache, never a remark. Data from a fallback endpoint is cached
+under that same key, so a later run reads it like primary data, and existing
+caches stay valid. Mirrors can lag the primary by about a day (dresel updates
+nightly). Cache files are read and written with msgspec; a file msgspec
+cannot decode is read with json, as osmnx reads it. A written file is compact
+UTF-8 JSON, not byte-identical to osmnx's json.dumps, and osmnx reads it.
 
 Primary-only behaviour is unchanged while the primary works: the same cache
 lookup, osmnx's DNS pinning (_config_dns) and /status slot wait, the same POST
 (URL, form data, headers, settings.requests_timeout, settings.requests_kwargs)
-and the same cache write. Fallback endpoints skip _config_dns, which pins one
+and the same cache file (compact, see Caching). Fallback endpoints skip _config_dns, which pins one
 host process-wide, so that the primary's pin is not replaced.
 
 Usage (library):
@@ -87,6 +91,7 @@ it (--overpass-url, --verbose, --dryrun). Importing it has no side effects.
 import email.utils
 import importlib.metadata
 import inspect
+import json
 import logging
 import math
 import os
@@ -104,10 +109,12 @@ from urllib.parse import urlsplit
 
 import street_network
 
+lazy import msgspec
 lazy import requests
 lazy from osmnx import _http as ox_http
 lazy from osmnx import _overpass as ox_overpass
 lazy from osmnx import settings as ox_settings
+lazy from osmnx import utils as ox_utils
 
 logger = logging.getLogger(__name__)
 
@@ -697,6 +704,49 @@ def _html_error_summary(text: str) -> str:
     return f"runtime error: {match.group(1).strip()}" if match else "a body that is not JSON"
 
 
+def _retrieve_from_cache(url: str) -> object:
+    """
+    osmnx 2.2.x _http._retrieve_from_cache(url), decoded with msgspec.
+
+    The same file, settings.use_cache check and log line. A file msgspec
+    cannot decode (for example NaN, or a UTF-8 BOM) is read again with json,
+    as osmnx reads it, and any error of that read is raised, as in osmnx.
+    """
+    if not ox_settings.use_cache:
+        return None
+    cache_filepath = ox_http._check_cache(url)
+    if cache_filepath is None:
+        return None
+    response_json: object
+    try:
+        response_json = msgspec.json.decode(cache_filepath.read_bytes())
+    except ValueError:  # msgspec.DecodeError, or UnicodeDecodeError for bytes that are not UTF-8
+        logger.debug("msgspec cannot decode cache file %r; reading it with json", str(cache_filepath))
+        response_json = json.loads(cache_filepath.read_text(encoding="utf-8"))
+    ox_utils.log(f"Retrieved response from cache file {str(cache_filepath)!r}", logging.INFO)
+    return response_json
+
+
+def _save_to_cache(url: str, response_json: OverpassJson) -> None:
+    """
+    osmnx 2.2.x _http._save_to_cache(url, response_json, True), encoded with msgspec.
+
+    The same file, settings.use_cache and remark checks, and log lines. The
+    file is compact UTF-8 JSON (no spaces after separators, non-ASCII text
+    not escaped), so it is smaller than and not byte-identical to osmnx's
+    json.dumps output; osmnx's _retrieve_from_cache reads it to the same data.
+    """
+    if not ox_settings.use_cache:
+        return
+    if "remark" in response_json:
+        ox_utils.log(f"Did not save to cache because response contains remark: {response_json['remark']!r}", logging.WARNING)
+        return
+    cache_filepath = ox_http._resolve_cache_filepath(url)
+    cache_filepath.parent.mkdir(parents=True, exist_ok=True)
+    cache_filepath.write_bytes(msgspec.json.encode(response_json))
+    ox_utils.log(f"Saved response to cache file {str(cache_filepath)!r}", logging.INFO)
+
+
 class OverpassFallback:
     """Replacement for osmnx's _overpass._overpass_request that tries endpoints in order."""
 
@@ -717,7 +767,7 @@ class OverpassFallback:
         """
         url = self.config.primary_url.rstrip("/") + "/interpreter"
         prepared_url = str(requests.Request("GET", url, params=data).prepare().url)
-        cached = ox_http._retrieve_from_cache(prepared_url)
+        cached = _retrieve_from_cache(prepared_url)
         if isinstance(cached, dict):
             return cached
 
@@ -732,7 +782,7 @@ class OverpassFallback:
                 continue
             outcome = self._try_endpoint(endpoint, data)
             if not isinstance(outcome, _Failure):
-                ox_http._save_to_cache(prepared_url, outcome, True)
+                _save_to_cache(prepared_url, outcome)
                 return outcome
             failures.append(f"{endpoint.label}: {outcome.reason}")
             if remark_response is None:
@@ -845,7 +895,7 @@ class OverpassFallback:
             return self._result(endpoint, response)
 
     def _result(self, endpoint: Endpoint, response: requests.Response) -> OverpassJson | _Failure:
-        """The response's Overpass JSON (as osmnx parses it), or why it is not a complete result."""
+        """The response's Overpass JSON (decoded with msgspec), or why it is not a complete result."""
         status = response.status_code
         if status >= 500 or status in _BREAKER_STATUSES:
             self.runtime.trip(endpoint, 0.0)
@@ -853,8 +903,8 @@ class OverpassFallback:
         if not response.ok:
             return _Failure(f"HTTP {status}")
         try:
-            body: object = response.json()
-        except ValueError:  # requests' JSONDecodeError
+            body: object = msgspec.json.decode(response.content)
+        except ValueError:  # msgspec.DecodeError, or UnicodeDecodeError for bytes that are not UTF-8
             return _Failure(self._reason(_html_error_summary(response.text)))
         if not isinstance(body, dict):
             return _Failure("a JSON body that is not an object")
@@ -886,8 +936,8 @@ def unavailable_reason() -> str | None:
     if params != ["data"]:
         return f"osmnx._overpass._overpass_request has parameters {params}"
     needed = (
-        (ox_http, "_retrieve_from_cache"),
-        (ox_http, "_save_to_cache"),
+        (ox_http, "_check_cache"),
+        (ox_http, "_resolve_cache_filepath"),
         (ox_http, "_get_http_headers"),
         (ox_http, "_config_dns"),
     )

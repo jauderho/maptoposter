@@ -4,9 +4,11 @@ requests.post, osmnx's /status check and its DNS pinning are replaced by fakes;
 the conftest blocks sockets as a safety net.
 """
 
+import hashlib
 import importlib.metadata
 import json
 import logging
+import os
 import threading
 import time
 from collections import OrderedDict
@@ -799,3 +801,131 @@ def test_fetch_layers_installs_the_fallback_for_its_pool(monkeypatch: pytest.Mon
     assert seen and all(isinstance(fb, of.OverpassFallback) for fb in seen)
     assert len({id(fb) for fb in seen}) == 1, "one runtime (limits, breaker) per run"
     assert _overpass._overpass_request is original
+
+
+# --- msgspec JSON decode and cache ---
+
+SMALL_JSON = Path(__file__).parent / "fixtures" / "overpass_small.json"
+LARGE_JSON_ENV = "MAPTOPOSTER_LARGE_OVERPASS_JSON"
+"""Path of a large real Overpass response (not committed); its test is skipped without it."""
+LARGE_JSON_DEFAULT = "/tmp/mtp_msgspec/streets_large.json"
+
+
+def _json_files() -> list[object]:
+    large = Path(os.environ.get(LARGE_JSON_ENV, LARGE_JSON_DEFAULT))
+    skip = pytest.mark.skipif(not large.is_file(), reason=f"no large Overpass JSON at {large} (set {LARGE_JSON_ENV})")
+    return [pytest.param(SMALL_JSON, id="small"), pytest.param(large, id="large", marks=skip)]
+
+
+def _sha256_of_dumps(value: object) -> str:
+    return hashlib.sha256(json.dumps(value).encode()).hexdigest()
+
+
+@pytest.mark.parametrize("path", _json_files())
+def test_decoded_body_equals_requests_json(path: Path, fallback: of.OverpassFallback) -> None:
+    response = _response(200, path.read_bytes())
+    expected = response.json()
+    got = fallback._result(fallback.config.primary(), response)
+    assert not isinstance(got, of._Failure)
+    assert got == expected
+    assert _sha256_of_dumps(got) == _sha256_of_dumps(expected), "same values, types and key order"
+
+
+@pytest.mark.parametrize("path", _json_files())
+def test_cache_round_trip_with_osmnx(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ox.settings, "use_cache", True)
+    monkeypatch.setattr(ox.settings, "cache_folder", str(Path(ox.settings.cache_folder) / "new" / "folder"))
+    original = json.loads(path.read_text(encoding="utf-8"))
+    ours, theirs = "https://example.test/ours", "https://example.test/theirs"
+
+    of._save_to_cache(ours, original)
+    assert _http._check_cache(ours) == _http._resolve_cache_filepath(ours), "the file osmnx reads"
+    assert _http._retrieve_from_cache(ours) == original
+
+    _http._save_to_cache(theirs, original, True)
+    got = of._retrieve_from_cache(theirs)
+    assert got == original
+    assert _sha256_of_dumps(got) == _sha256_of_dumps(original)
+
+
+def test_request_reads_and_writes_the_osmnx_cache(monkeypatch: pytest.MonkeyPatch, fallback: of.OverpassFallback) -> None:
+    monkeypatch.setattr(ox.settings, "use_cache", True)
+    fake = _install_post(monkeypatch, lambda _u, _q: _response(200, NODE_RESULT))
+    data = _data()
+    assert _overpass._overpass_request(data) == NODE_RESULT
+    assert _http._retrieve_from_cache(_cache_key(data)) == NODE_RESULT
+    assert _overpass._overpass_request(data) == NODE_RESULT
+    assert fake.urls() == [PRIMARY], "the second request is a cache hit"
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        (b'{"version": 0.6, "elements": [', "a body that is not JSON"),
+        (b"", "a body that is not JSON"),
+        (b"<html><body>runtime error: open64: 0 Success /osm3s_osm_base Dispatcher_Client::request_read_and_idx::duplicate_query</body></html>",
+         "runtime error: open64: 0 Success /osm3s_osm_base Dispatcher_Client::request_read_and_idx::duplicate_query"),
+        (b"[1, 2]", "a JSON body that is not an object"),
+        # requests' response.json() accepted these two; msgspec does not (new, documented).
+        (b'{"elements": [], "name": "\xff"}', "a body that is not JSON"),
+        (b'{"elements": [], "x": NaN}', "a body that is not JSON"),
+    ],
+    ids=["truncated", "empty", "html", "array", "not-utf8", "nan"],
+)
+def test_bad_bodies_keep_their_failure_reasons(body: bytes, reason: str, fallback: of.OverpassFallback) -> None:
+    got = fallback._result(fallback.config.primary(), _response(200, body))
+    assert got == of._Failure(reason)
+    assert not fallback.runtime.cooling_down(fallback.config.primary())
+
+
+def _osmnx_and_our_read(url: str) -> tuple[object, object]:
+    """(osmnx's result or exception type, ours) for the cache file of url."""
+    results: list[object] = []
+    for read in (_http._retrieve_from_cache, of._retrieve_from_cache):
+        try:
+            results.append(read(url))
+        except Exception as e:  # the exception type is the result
+            results.append(type(e))
+    return results[0], results[1]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b'{"elements": [', b"", b"\xef\xbb\xbf{}", b'{"elements": [], "x": "\xff"}', b'{"elements": [], "x": NaN}', b'{"x": 1e400}'],
+    ids=["truncated", "empty", "bom", "not-utf8", "nan", "overflow"],
+)
+def test_odd_cache_file_behaves_as_osmnx(content: bytes, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ox.settings, "use_cache", True)
+    url = "https://example.test/odd"
+    path = _http._resolve_cache_filepath(url)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    osmnx_result, ours = _osmnx_and_our_read(url)
+    assert repr(ours) == repr(osmnx_result)  # repr: NaN != NaN
+
+
+def test_corrupt_cache_file_fails_the_request_as_in_osmnx(monkeypatch: pytest.MonkeyPatch, fallback: of.OverpassFallback) -> None:
+    monkeypatch.setattr(ox.settings, "use_cache", True)
+    fake = _install_post(monkeypatch, lambda _u, _q: _response(200, NODE_RESULT))
+    data = _data()
+    path = _http._resolve_cache_filepath(_cache_key(data))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b'{"elements": [')
+    with pytest.raises(json.JSONDecodeError):
+        _overpass._overpass_request(data)
+    assert fake.urls() == []
+
+
+def test_no_cache_reads_or_writes_without_use_cache(monkeypatch: pytest.MonkeyPatch, fallback: of.OverpassFallback) -> None:
+    monkeypatch.setattr(ox.settings, "use_cache", True)
+    data = _data()
+    _http._save_to_cache(_cache_key(data), {"elements": [{"type": "node", "id": 7, "lat": 0.0, "lon": 0.0}]}, True)
+    before = sorted(Path(ox.settings.cache_folder).rglob("*"))
+    monkeypatch.setattr(ox.settings, "use_cache", False)
+    fake = _install_post(monkeypatch, lambda _u, _q: _response(200, NODE_RESULT))
+
+    assert of._retrieve_from_cache(_cache_key(data)) is None
+    assert _overpass._overpass_request(data) == NODE_RESULT, "the cached file is not read"
+    of._save_to_cache("https://example.test/none", NODE_RESULT)
+    assert fake.urls() == [PRIMARY]
+    assert sorted(Path(ox.settings.cache_folder).rglob("*")) == before
