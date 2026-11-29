@@ -418,7 +418,7 @@ def _cache_kind(key: str) -> str:
     coordinates, which must not go to the log in clear text (CodeQL
     py/clear-text-logging-sensitive-data).
     """
-    for kind in ("coords", "graph", PREPARED_CACHE_VERSION):
+    for kind in ("coords", "graph", STREETS_CACHE_VERSION, PREPARED_CACHE_VERSION):
         if key.startswith(f"{kind}_"):
             return kind
     return "feature layer"
@@ -788,7 +788,7 @@ def fetch_streets(point: tuple[float, float], dist: float) -> Streets | None:
         logger.info("✓ Using cached street network")
         return cached
     if cached is not None:
-        logger.warning("⚠ Ignoring cache entry %s: not a street network", streets_key)
+        logger.warning("⚠ Ignoring the cached street network: not a StreetNetwork")
     graph_key = _graph_key(point, dist)
     legacy = cache_get(graph_key)
     if legacy is not None:
@@ -1809,7 +1809,7 @@ def _dry_run_report(
         # fetch_streets reads either key; a legacy graph pickle needs no download.
         streets_keys = (_streets_key(point, compensated_dist), _graph_key(point, compensated_dist))
         cached_streets = [k for k in streets_keys if _cache_state(k) == "cached"]
-        logger.debug("Street network cache: %s", cached_streets[0] if cached_streets else "missing (" + ", ".join(streets_keys) + ")")
+        logger.debug("Street network cache: %s", _cache_kind(cached_streets[0]) if cached_streets else "missing")
         raw = {"street network": "cached" if cached_streets else "missing"}
         for layer in [*layers_config["polygon_layers"], *layers_config["line_layers"]]:
             raw[layer["name"]] = _cache_state(_features_key(point, compensated_dist, layer["tags"], layer["name"]))
