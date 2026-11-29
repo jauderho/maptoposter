@@ -42,6 +42,7 @@ This module has no CLI and no side effects of its own; download_overpass_network
 uses osmnx's HTTP layer (settings, rate limit, response cache).
 """
 
+import importlib.metadata
 import inspect
 import itertools
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -80,6 +81,11 @@ _REVERSED_VALUES: Final = frozenset({"-1", "reverse", "T"})
 
 # graph_from_polygon buffers the query polygon by this many meters (in UTM).
 _QUERY_BUFFER_M: Final = 500
+
+VERIFIED_VERSIONS: Final[dict[str, str]] = {"osmnx": "2.2.0", "networkx": "3.7"}
+"""Exact versions whose rules the builder copies (simplify, _add_paths, truncate,
+largest_component, networkx subgraph and BFS set order). Parity is verified only
+for these; any other version uses ox.graph_from_point."""
 
 # osmnx settings that change the graph the builder copies.
 _REQUIRED_SETTINGS: Final = ("all_oneway", "bidirectional_network_types", "default_crs", "useful_tags_way", "cache_only_mode")
@@ -170,11 +176,19 @@ def builder_unavailable_reason() -> str | None:
     """
     Why the builder cannot be used with the installed osmnx, or None if it can.
 
-    The builder reproduces osmnx 2.2.0 under its default settings and downloads
-    through osmnx's private _overpass._download_overpass_network. A missing or
-    changed private function, or a non-default setting that changes the graph,
-    means the caller must use ox.graph_from_point instead.
+    The builder reproduces osmnx 2.2.0 / networkx 3.7 (VERIFIED_VERSIONS) under
+    osmnx's default settings and downloads through osmnx's private
+    _overpass._download_overpass_network. Another package version, a missing or
+    changed private function, or a missing or non-default setting that changes
+    the graph means the caller must use ox.graph_from_point instead.
     """
+    for package, verified in VERIFIED_VERSIONS.items():
+        try:
+            installed = importlib.metadata.version(package)
+        except importlib.metadata.PackageNotFoundError:
+            return f"{package} is not installed as a distribution"
+        if installed != verified:
+            return f"{package} {installed} is installed; the builder is verified only against {package} {verified}"
     try:
         download = getattr(ox_overpass, "_download_overpass_network", None)
     except ImportError:

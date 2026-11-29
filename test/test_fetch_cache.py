@@ -319,3 +319,16 @@ def test_missing_osmnx_setting_falls_back_to_graph_from_point(
     assert setting in (street_network.builder_unavailable_reason() or "")
     assert cmp.fetch_streets(POINT, DIST) is graph
     assert "builder unavailable" in capsys.readouterr().out
+
+
+def test_unverified_osmnx_version_falls_back_to_graph_from_point(
+    monkeypatch: pytest.MonkeyPatch, cache_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    graph: nx.MultiDiGraph = ox.load_graphml(GRAPH_FIXTURE)
+    download = install_fake_download(monkeypatch)
+    monkeypatch.setattr(ox, "graph_from_point", lambda point, **_kwargs: graph)
+    monkeypatch.setitem(street_network.VERIFIED_VERSIONS, "osmnx", "9.9.9")
+
+    assert cmp.fetch_streets(POINT, DIST) is graph
+    assert download.calls == 0
+    assert capsys.readouterr().out.count("builder unavailable") == 1

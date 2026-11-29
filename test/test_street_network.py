@@ -437,3 +437,16 @@ def test_big_city_parity(city: str) -> None:
     loads: Callable[[], Json] = lambda: json.loads(raw)  # noqa: E731
     g = run_osmnx([loads()], point, dist)
     print(f"{city}: {len(g.edges)} edges, {assert_parity(g, run_builder([loads()], point, dist))} with mixed highway values")
+
+
+def test_builder_is_gated_on_verified_versions(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib.metadata
+
+    assert importlib.metadata.version("osmnx") == sn.VERIFIED_VERSIONS["osmnx"]
+    assert importlib.metadata.version("networkx") == sn.VERIFIED_VERSIONS["networkx"]
+    assert sn.builder_unavailable_reason() is None
+    for package in ("osmnx", "networkx"):
+        monkeypatch.setitem(sn.VERIFIED_VERSIONS, package, "0.0.1")
+        reason = sn.builder_unavailable_reason() or ""
+        assert package in reason and "0.0.1" in reason
+        monkeypatch.undo()
