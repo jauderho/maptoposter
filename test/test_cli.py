@@ -226,7 +226,7 @@ def test_dryrun_counts_a_legacy_graph_pickle_as_cached_streets(env: _Env, capsys
     assert env.snapshot() == before
 
 
-@pytest.mark.parametrize(("extra", "expected"), [((), "separate"), (("--road-render", "combined"), "combined")])
+@pytest.mark.parametrize(("extra", "expected"), [((), "combined"), (("--road-render", "separate"), "separate")])
 def test_dryrun_reports_road_render(
     env: _Env, capsys: pytest.CaptureFixture[str], extra: tuple[str, ...], expected: str
 ) -> None:
@@ -258,7 +258,7 @@ def test_road_render_combined_cli_render(env: _Env, capsys: pytest.CaptureFixtur
     assert posters["separate"] != posters["combined"]
 
 
-@pytest.mark.parametrize(("extra", "expected"), [((), "keep"), (("--road-twins", "drop"), "drop")])
+@pytest.mark.parametrize(("extra", "expected"), [((), "drop"), (("--road-twins", "keep"), "keep")])
 def test_dryrun_reports_road_twins(
     env: _Env, capsys: pytest.CaptureFixture[str], extra: tuple[str, ...], expected: str
 ) -> None:
@@ -276,7 +276,7 @@ def test_road_twins_rejects_unknown_mode(env: _Env, capsys: pytest.CaptureFixtur
 
 
 def test_road_twins_drop_cli_render(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
-    """The flag reaches render_poster: drop and keep give different posters; keep is the default."""
+    """The flag reaches render_poster: drop and keep give different posters; drop is the default."""
     env.cache_coordinates()
     env.fake_osm()
     args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "-W", "1", "-H", "1")
@@ -287,5 +287,5 @@ def test_road_twins_drop_cli_render(env: _Env, capsys: pytest.CaptureFixture[str
         posters[name] = poster.read_bytes()
         poster.unlink()
     capsys.readouterr()
-    assert posters["default"] == posters["keep"]
+    assert posters["default"] == posters["drop"]
     assert posters["drop"] != posters["keep"]

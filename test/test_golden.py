@@ -6,8 +6,9 @@ the network disabled, once with the legacy osmnx graph (graph.graphml.gz) and
 once with the StreetNetwork that street_network builds from the Overpass
 response (streets_overpass.json.gz), and requires the PNG to match
 test/fixtures/golden/venice_<theme>.png (pixel-identical, except the
-tolerance below). The same run with --road-render combined must match
-venice_<theme>_combined.png. Any refactor that changes rendered
+tolerance below) with --road-render separate --road-twins keep (the output
+of earlier versions), and venice_<theme>_default.png with the default road
+options (combined, drop). Any refactor that changes rendered
 output fails here.
 
 On failure the actual PNG and a diff image (scripts/compare_images.py
@@ -107,12 +108,16 @@ def _built_streets() -> street_network.StreetNetwork:
     return street_network.build_street_network([load_venice_overpass()], buffered, polygon, cmp._highway_rank)
 
 
-@pytest.mark.parametrize("road_render", cmp.ROAD_RENDER_MODES)
+# Golden file suffix -> road options (None: render_poster defaults).
+ROAD_OPTIONS: dict[str, tuple[cmp.RoadRender, cmp.RoadTwins] | None] = {"": ("separate", "keep"), "_default": None}
+
+
+@pytest.mark.parametrize("suffix", ROAD_OPTIONS, ids=["separate-keep", "default"])
 @pytest.mark.parametrize("make_streets", [_legacy_graph, _built_streets], ids=["legacy-graph", "builder"])
 def test_venice_golden(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, make_streets: Callable[[], cmp.Streets], road_render: cmp.RoadRender
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, make_streets: Callable[[], cmp.Streets], suffix: str
 ) -> None:
-    """The legacy graph pickle path and the street-network builder path both give the golden PNG of each road render mode."""
+    """The legacy graph pickle path and the street-network builder path both give the golden PNG of each road option set."""
     monkeypatch.setattr(socket, "getaddrinfo", _no_network)
     streets = make_streets()
     features = _load_features()
@@ -133,12 +138,15 @@ def test_venice_golden(
 
     layers = cmp.load_layers_config()
     prepared = cmp.prepare_render_data(POINT, DIST, layers)
-    suffix = "" if road_render == "separate" else f"_{road_render}"
     actual = tmp_path / f"venice_{THEME}{suffix}.png"
-    cmp.render_poster(
-        prepared, cmp.load_theme(THEME), POINT, DIST, str(actual), "png", layers,
-        width=WIDTH, height=HEIGHT, city="Venice", country="Italy", road_render=road_render,
-    )
+    args = (prepared, cmp.load_theme(THEME), POINT, DIST, str(actual), "png", layers)
+    options = ROAD_OPTIONS[suffix]
+    if options is None:
+        cmp.render_poster(*args, width=WIDTH, height=HEIGHT, city="Venice", country="Italy")
+    else:
+        cmp.render_poster(
+            *args, width=WIDTH, height=HEIGHT, city="Venice", country="Italy", road_render=options[0], road_twins=options[1]
+        )
 
     golden = GOLDEN_DIR / actual.name
     if os.environ.get("UPDATE_GOLDEN") == "1" and make_streets is _legacy_graph:

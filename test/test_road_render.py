@@ -230,26 +230,28 @@ def test_render_poster_combined_is_deterministic(tmp_path: Path) -> None:
     assert outputs[0] != outputs[2], "roads were drawn"
 
 
-def test_render_poster_default_is_separate(tmp_path: Path) -> None:
+def test_render_poster_defaults_are_combined_and_drop(tmp_path: Path) -> None:
     x, y = Transformer.from_crs("EPSG:4326", "EPSG:32633", always_xy=True).transform(12.3, 45.0)
-    # Two crossing edges of one class around the map center.
+    # A two-way street (both directions) crossing a oneway street, around the map center.
+    street = _seg((x - 100, y - 100), (x + 100, y + 100))
     prepared = _prepared(
-        [_seg((x - 100, y - 100), (x + 100, y + 100)), _seg((x - 100, y + 100), (x + 100, y - 100))], ["primary", "primary"]
+        [street, _seg((x - 100, y + 100), (x + 100, y - 100)), street[::-1].copy()], ["residential"] * 3
     )
     theme = cmp.load_theme("noir")
 
-    def render(road_render: cmp.RoadRender | None) -> bytes:
-        out = tmp_path / f"{road_render}.png"
+    def render(options: tuple[cmp.RoadRender, cmp.RoadTwins] | None) -> bytes:
+        out = tmp_path / f"{options}.png"
         args = (prepared, theme, (45.0, 12.3), 500.0, str(out), "png", cmp.DEFAULT_LAYERS_CONFIG)
-        if road_render is None:
+        if options is None:
             cmp.render_poster(*args, width=2, height=2)
         else:
-            cmp.render_poster(*args, width=2, height=2, road_render=road_render)
+            cmp.render_poster(*args, width=2, height=2, road_render=options[0], road_twins=options[1])
         return out.read_bytes()
 
-    files = {"default": render(None), "separate": render("separate"), "combined": render("combined")}
-    assert files["default"] == files["separate"]
-    assert files["combined"] != files["separate"]
+    default = render(None)
+    assert default == render(("combined", "drop"))
+    for other in (("separate", "keep"), ("separate", "drop"), ("combined", "keep")):
+        assert default != render(other), other
 
 
 def test_render_worker_passes_road_options(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -400,12 +402,11 @@ def test_render_poster_road_twins(tmp_path: Path) -> None:
         return out.read_bytes()
 
     two_way = [street, oneway, street[::-1].copy()]
-    default = render("default", two_way, None)
-    assert default == render("keep", two_way, "keep")
     dropped = render("drop", two_way, "drop")
-    assert dropped != default
+    assert dropped == render("default", two_way, None)
+    assert dropped != render("keep", two_way, "keep")
     assert dropped == render("drop_again", two_way, "drop")
-    assert dropped == render("no_twins", [street, oneway], "keep")
+    assert dropped == render("no_twins", [street, oneway], "drop")
 
 
 # --- prepared_v4 bundle ---

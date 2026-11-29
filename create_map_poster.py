@@ -21,10 +21,10 @@ Rendering pipeline (for performance):
                                arrays), cached as a single "prepared_v4" bundle
                                (keyed in part by a hash of layers.json) so warm runs skip
                                networkx/osmnx/geopandas work entirely.
-  3. render_poster()        - pure matplotlib rendering (LineCollection for roads/line
-                               layers, PathCollection for polygon layers; with
-                               --road-render combined, one PathCollection per road
-                               class), parameterized
+  3. render_poster()        - pure matplotlib rendering (one PathCollection per road
+                               class, or one LineCollection for roads with
+                               --road-render separate; LineCollection for line layers,
+                               PathCollection for polygon layers), parameterized
                                by an explicit theme dict (no mutable global state), safe
                                to run in worker processes for --all-themes.
 
@@ -56,13 +56,14 @@ Switches (short forms in parentheses):
   --font-family NAME          Google Fonts family (default: local Roboto).
   --ocean                     Fill open sea using the OSM water-polygons dataset
                               (large one-time download into the cache directory).
-  --road-render MODE          Road drawing: separate (default; one path per road
-                              segment, in edge order) or combined (one compound
-                              path per road class, minor classes first; faster,
-                              small anti-aliasing differences at overlaps).
-  --road-twins MODE           Reverse twin road edges: keep (default; a two-way
-                              street is drawn once per direction) or drop (draw
-                              each two-way street once; output changes).
+  --road-render MODE          Road drawing: combined (default; one compound path per
+                              road class, minor classes first) or separate (one path
+                              per road edge, in edge order; slower).
+  --road-twins MODE           Reverse twin road edges: drop (default; draw each two-way
+                              street once, with wider thin roads to keep the same
+                              weight) or keep (draw a two-way street once per
+                              direction). --road-render separate --road-twins keep
+                              gives the output of earlier versions.
   --list-themes               List available themes and exit.
   --verbose (-v)              Log DEBUG detail: coordinate source, compensated distance,
                               layers hash, cache hits/misses, CRS, feature counts,
@@ -1682,8 +1683,8 @@ def render_poster(
     display_city: str | None = None,
     display_country: str | None = None,
     fonts: dict[str, str] | None = None,
-    road_render: RoadRender = "separate",
-    road_twins: RoadTwins = "keep",
+    road_render: RoadRender = "combined",
+    road_twins: RoadTwins = "drop",
 ) -> None:
     """
     Render a complete map poster (roads, polygon/line layers, typography) from
@@ -1711,8 +1712,8 @@ def render_poster(
         display_city: Optional explicit display name for city (i18n).
         display_country: Optional explicit display name for country (i18n).
         fonts: Optional font paths dict; falls back to module-level FONTS.
-        road_render: "separate" (default) or "combined"; see _add_road_artists.
-        road_twins: "keep" (default) or "drop"; see _road_twin_flags.
+        road_render: "combined" (default) or "separate"; see _add_road_artists.
+        road_twins: "drop" (default) or "keep"; see _road_twin_flags.
     """
     # Handle display names for i18n support
     # Priority: display_city/display_country > name_label/country_label > city/country
@@ -2307,19 +2308,20 @@ Examples:
     parser.add_argument(
         "--road-render",
         choices=ROAD_RENDER_MODES,
-        default="separate",
+        default="combined",
         help=(
-            "Road drawing: separate (default; one path per road segment) or combined "
-            "(one compound path per road class, minor classes first; faster, not pixel-identical)"
+            "Road drawing: combined (default; one compound path per road class, minor classes first) "
+            "or separate (one path per road edge, in edge order; slower)"
         ),
     )
     parser.add_argument(
         "--road-twins",
         choices=ROAD_TWIN_MODES,
-        default="keep",
+        default="drop",
         help=(
-            "Reverse twin road edges: keep (default; two-way streets are drawn once per direction) "
-            "or drop (draw each two-way street once; output changes)"
+            "Reverse twin road edges: drop (default; draw each two-way street once, thin roads wider) "
+            "or keep (draw two-way streets once per direction). "
+            "--road-render separate --road-twins keep gives the output of earlier versions"
         ),
     )
     parser.add_argument(
