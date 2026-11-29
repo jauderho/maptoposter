@@ -808,12 +808,15 @@ def test_fetch_layers_installs_the_fallback_for_its_pool(monkeypatch: pytest.Mon
 SMALL_JSON = Path(__file__).parent / "fixtures" / "overpass_small.json"
 LARGE_JSON_ENV = "MAPTOPOSTER_LARGE_OVERPASS_JSON"
 """Path of a large real Overpass response (not committed); its test is skipped without it."""
-LARGE_JSON_DEFAULT = "/tmp/mtp_msgspec/streets_large.json"
 
 
 def _json_files() -> list[object]:
-    large = Path(os.environ.get(LARGE_JSON_ENV, LARGE_JSON_DEFAULT))
-    skip = pytest.mark.skipif(not large.is_file(), reason=f"no large Overpass JSON at {large} (set {LARGE_JSON_ENV})")
+    value = os.environ.get(LARGE_JSON_ENV, "")
+    large = Path(value)
+    if not value:
+        skip = pytest.mark.skip(reason=f"{LARGE_JSON_ENV} is not set")
+    else:
+        skip = pytest.mark.skipif(not large.is_file(), reason=f"{LARGE_JSON_ENV}={value} is not a file")
     return [pytest.param(SMALL_JSON, id="small"), pytest.param(large, id="large", marks=skip)]
 
 
