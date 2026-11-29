@@ -83,6 +83,8 @@ python create_map_poster.py --city <city> --country <country> [options]
 | **OPTIONAL:** `--height` | `-H` | Image height in inches | 16 (max: 20) |
 | **OPTIONAL:** `--format` | `-f` | Output format: `png`, `svg`, or `pdf` | png |
 | **OPTIONAL:** `--ocean` | | Fill open sea/ocean areas (downloads a ~800MB dataset to `cache/` on first use) | off |
+| **OPTIONAL:** `--road-render` | | Road drawing: `combined` (one path per road class) or `separate` (one path per road edge). See [Road Rendering](#road-rendering) | combined |
+| **OPTIONAL:** `--road-twins` | | Two-way streets: `drop` (draw each street once, thin roads slightly wider) or `keep` (draw once per direction). See [Road Rendering](#road-rendering) | drop |
 | **OPTIONAL:** `--verbose` | `-v` | Log DEBUG detail: coordinate source, cache hits/misses, CRS, feature counts, per-stage timings | off |
 | **OPTIONAL:** `--dryrun` | | Validate arguments and report which cache entries exist and what would be fetched or written, then exit. No network access, cache writes, or poster writes | off |
 
@@ -197,6 +199,9 @@ python create_map_poster.py --list-themes
 
 # Generate posters for every theme
 python create_map_poster.py -c "Tokyo" -C "Japan" --all-themes
+
+# Road drawing of earlier versions (slower; see Road Rendering)
+python create_map_poster.py -c "Tokyo" -C "Japan" -t noir --road-render separate --road-twins keep
 ```
 
 ### Distance Guide
@@ -232,7 +237,20 @@ python create_map_poster.py -c "San Francisco" -C "USA" -t blueprint -d 8000 --o
 
 On first use this downloads a ~800MB global dataset into `cache/` (kept for future runs). The ocean is colored with the theme's `ocean` key, falling back to `water`.
 
-## Themes
+## Road Rendering
+
+Two options control how roads are drawn. The defaults are the fast ones.
+
+| Option | Value | What it does |
+|--------|-------|--------------|
+| `--road-render` | `combined` (default) | Draws all roads of one class (motorway, primary, ..., residential) as one path. Minor classes are drawn first, so major roads are on top. |
+| | `separate` | Draws one path per road edge, in street-network order. Slower: on Tokyo (`-d 18000`) the render step takes about 2.2 s CPU with `--road-render separate --road-twins keep`, against about 0.9 s with the defaults. |
+| `--road-twins` | `drop` (default) | The street network has one edge per direction of a two-way street. `drop` draws each two-way street once. Thin roads are drawn wider (residential x1.18, tertiary/secondary x1.04, primary/motorway x1.00), so the roads have the same visual weight as with `keep`. |
+| | `keep` | Draws a two-way street once per direction. Its anti-aliased edges blend twice, so it looks slightly heavier. |
+
+`--road-render separate --road-twins keep` gives the same output as earlier versions.
+The default poster is not pixel-identical to it: edges blend once where roads meet or cross, and major roads are always on top of minor roads.
+
 
 17 themes available in `themes/` directory:
 
@@ -386,7 +404,7 @@ Warm runs (cached prepared bundle) skip stages 1-2 entirely — they never even 
 z=11    Text labels (city, country, coords)
 z=10    Gradient fades (top & bottom)
 z=1.05  Rail lines (+0.01 for the optional core stroke)
-z=1     Roads (single LineCollection)
+z=1     Roads (one path per road class; --road-render separate: one LineCollection)
 z=0.8   Parks          ┐
 z=0.75  Grass          │ polygon layers; z-order set
 z=0.65  Forest         │ per layer in layers.json

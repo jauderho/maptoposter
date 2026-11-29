@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Coordinate override** - `--latitude` and `--longitude` arguments to override the geocoded center point (existing from upstream PR #106, clarifies [#100](https://github.com/originalankur/maptoposter/issues/100))
   - Still requires `--city` and `--country` for display name
   - Useful for precise location control
+- **Road rendering options** - `--road-render {combined,separate}` and `--road-twins {drop,keep}` (see README, Road Rendering)
+  - Default `combined` + `drop`: one path per road class, each two-way street drawn once, thin roads slightly wider to keep the same visual weight
+  - Tokyo (`-d 18000`) render step: about 2.2 s → 0.9 s CPU; warm re-render in total 3.6 s → 1.8 s CPU (with `prepared_v4`)
+  - `--road-render separate --road-twins keep` gives the output of earlier versions
 
 ### Fixed
 - **Z-order bug** - Roads now render above parks and water features (fixes [#39](https://github.com/originalankur/maptoposter/issues/39), relates to [PR #42](https://github.com/originalankur/maptoposter/pull/42))
