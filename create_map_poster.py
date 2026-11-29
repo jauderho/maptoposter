@@ -138,6 +138,7 @@ if TYPE_CHECKING:
     # networkx and geopandas at module import time.
     from geopandas import GeoDataFrame
     from networkx import MultiDiGraph
+    from pyproj import CRS
 
 
 logger = logging.getLogger(__name__)
@@ -208,6 +209,7 @@ LAYERS_CONFIG_FILE = "layers.json"
 FILE_ENCODING = "utf-8"
 
 PREPARED_CACHE_VERSION = "prepared_v3"
+# Bump whenever a street_network.StreetNetwork field changes.
 STREETS_CACHE_VERSION = "streets_v1"
 
 # --ocean support: OSM's natural=water/bay/strait Overpass tags don't cover the
@@ -1120,7 +1122,7 @@ _UTM_NORTH_LIMIT = 84
 _UTM_LIMIT_MARGIN = 1e-6
 
 
-def _street_crs(lon: np.ndarray, lat: np.ndarray) -> Any:
+def _street_crs(lon: np.ndarray, lat: np.ndarray) -> CRS:
     """
     CRS that ox.projection.project_gdf picks for these node points, as in
     _project_road_segments.
@@ -1135,10 +1137,11 @@ def _street_crs(lon: np.ndarray, lat: np.ndarray) -> Any:
     if _UTM_SOUTH_LIMIT + _UTM_LIMIT_MARGIN < lat_min and lat_max < _UTM_NORTH_LIMIT - _UTM_LIMIT_MARGIN:
         lon, lat = np.array([lon.min(), lon.max()]), np.array([lat_min, lat_max])
     node_gdf = gpd.GeoDataFrame(geometry=gpd.points_from_xy(lon, lat), crs=street_network.SOURCE_CRS)
-    return ox.projection.project_gdf(node_gdf).crs
+    crs: CRS = ox.projection.project_gdf(node_gdf).crs  # geopandas has no type hints
+    return crs
 
 
-def _project_street_network(net: street_network.StreetNetwork) -> tuple[list[np.ndarray], list[str], Any]:
+def _project_street_network(net: street_network.StreetNetwork) -> tuple[list[np.ndarray], list[str], CRS]:
     """
     Project a StreetNetwork and classify its edges by highway tag.
 

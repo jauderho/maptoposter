@@ -947,15 +947,11 @@ def _assemble(g: _Graph, paths: _Paths, highway_codes: dict[str, int]) -> Street
     )
 
 
-def _default_rank(_value: str) -> int:
-    return 0
-
-
 def build_street_network(
     responses: Iterable[OverpassResponse],
     buffered: Polygon,
     polygon: Polygon,
-    highway_rank: Callable[[str], int] = _default_rank,
+    highway_rank: Callable[[str], int],
 ) -> StreetNetwork:
     """
     Build the simplified street network from Overpass response(s).
