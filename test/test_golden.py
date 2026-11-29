@@ -6,7 +6,8 @@ the network disabled, once with the legacy osmnx graph (graph.graphml.gz) and
 once with the StreetNetwork that street_network builds from the Overpass
 response (streets_overpass.json.gz), and requires the PNG to match
 test/fixtures/golden/venice_<theme>.png (pixel-identical, except the
-tolerance below). Any refactor that changes rendered
+tolerance below). The same run with --road-render combined must match
+venice_<theme>_combined.png. Any refactor that changes rendered
 output fails here.
 
 On failure the actual PNG and a diff image (scripts/compare_images.py
@@ -106,11 +107,12 @@ def _built_streets() -> street_network.StreetNetwork:
     return street_network.build_street_network([load_venice_overpass()], buffered, polygon, cmp._highway_rank)
 
 
+@pytest.mark.parametrize("road_render", cmp.ROAD_RENDER_MODES)
 @pytest.mark.parametrize("make_streets", [_legacy_graph, _built_streets], ids=["legacy-graph", "builder"])
 def test_venice_golden(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, make_streets: Callable[[], cmp.Streets]
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, make_streets: Callable[[], cmp.Streets], road_render: cmp.RoadRender
 ) -> None:
-    """The legacy graph pickle path and the street-network builder path both give the golden PNG."""
+    """The legacy graph pickle path and the street-network builder path both give the golden PNG of each road render mode."""
     monkeypatch.setattr(socket, "getaddrinfo", _no_network)
     streets = make_streets()
     features = _load_features()
@@ -131,10 +133,11 @@ def test_venice_golden(
 
     layers = cmp.load_layers_config()
     prepared = cmp.prepare_render_data(POINT, DIST, layers)
-    actual = tmp_path / f"venice_{THEME}.png"
+    suffix = "" if road_render == "separate" else f"_{road_render}"
+    actual = tmp_path / f"venice_{THEME}{suffix}.png"
     cmp.render_poster(
         prepared, cmp.load_theme(THEME), POINT, DIST, str(actual), "png", layers,
-        width=WIDTH, height=HEIGHT, city="Venice", country="Italy",
+        width=WIDTH, height=HEIGHT, city="Venice", country="Italy", road_render=road_render,
     )
 
     golden = GOLDEN_DIR / actual.name
@@ -166,7 +169,7 @@ def test_venice_golden(
             f"inside fade bands={max_in} (allowed {FADE_MAX_DIFF}); "
             f"pixels differing outside bands={n_out}"
         )
-    diff = tmp_path / f"venice_{THEME}_diff.png"
+    diff = tmp_path / f"venice_{THEME}{suffix}_diff.png"
     if result.size_a == result.size_b:
         write_diff_image(golden, actual, diff)
     pytest.fail(
