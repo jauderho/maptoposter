@@ -26,12 +26,55 @@ Rendering pipeline (for performance):
 Heavy/optional dependencies (osmnx, networkx, geopy, shapely, geopandas) are PEP 810
 lazy imports (declared at module level, imported on first use), so the warm path
 (cached prepared bundle -> render_poster) never pays their import cost.
+
+Usage:
+  python create_map_poster.py --city <city> --country <country> [options]
+  python create_map_poster.py --list-themes
+  python create_map_poster.py                 (no arguments: print usage examples)
+
+Switches (short forms in parentheses):
+  --city (-c) NAME            City name. Required unless --list-themes is given.
+  --country (-C) NAME         Country name. Required unless --list-themes is given.
+  --latitude (-lat) VALUE     Override the center latitude (skips geocoding).
+  --longitude (-long) VALUE   Override the center longitude (skips geocoding).
+                              Both --latitude and --longitude are needed for the override.
+  --country-label TEXT        Override the country text printed on the poster.
+  --display-city (-dc) TEXT   Display name for the city (i18n).
+  --display-country (-dC) TEXT
+                              Display name for the country (i18n).
+  --theme (-t) NAME           Theme from themes/ (default: terracotta).
+  --all-themes                Render one poster per theme, in parallel.
+  --distance (-d) METERS      Map radius in meters (default: 18000).
+  --width (-W) INCHES         Poster width in inches (default: 12, max 20).
+  --height (-H) INCHES        Poster height in inches (default: 16, max 20).
+  --format (-f) FMT           Output format: png (default), svg or pdf.
+  --font-family NAME          Google Fonts family (default: local Roboto).
+  --ocean                     Fill open sea using the OSM water-polygons dataset
+                              (large one-time download into the cache directory).
+  --list-themes               List available themes and exit.
+  --verbose (-v)              Log DEBUG detail: coordinate source, compensated distance,
+                              layers hash, cache hits/misses, CRS, feature counts,
+                              per-stage timings, output paths.
+  --dryrun                    Validate arguments, resolve themes and output names, report
+                              which cache entries exist and what would be fetched or
+                              written, then exit 0. No network access, no cache writes,
+                              no poster writes.
+  --help (-h)                 Show the argparse help and exit.
+
+Environment:
+  CACHE_DIR                   Cache directory (default: ./cache).
+
+Output:
+  Progress goes to stdout through the logging module (plain "%(message)s" format,
+  configured only when run as a script). Posters are written to posters/ as
+  <city>_<theme>_<timestamp>.<format>. Exit status is 0 on success and 1 on error.
 """
 
 import argparse
 import hashlib
 import io
 import json
+import logging
 import math
 import os
 import pickle
@@ -43,7 +86,7 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_compl
 from datetime import datetime
 from pathlib import Path
 from collections.abc import Callable, Mapping
-from typing import TYPE_CHECKING, Any, NotRequired, ReadOnly, TypedDict, cast
+from typing import TYPE_CHECKING, Any, NotRequired, ReadOnly, TypedDict, cast, override
 
 # Heavy third-party modules: PEP 810 lazy imports. Each name is imported on its
 # first use, never at module import. Warm-path rule: the warm path (cached
@@ -83,6 +126,7 @@ from matplotlib.transforms import Bbox  # noqa: E402
 from PIL import Image, PngImagePlugin  # noqa: E402
 from tqdm import tqdm  # noqa: E402
 
+import font_management  # noqa: E402
 from font_management import load_fonts  # noqa: E402
 
 if TYPE_CHECKING:
@@ -93,13 +137,65 @@ if TYPE_CHECKING:
     from networkx import MultiDiGraph
 
 
+logger = logging.getLogger(__name__)
+
+_LOG_HANDLER_NAME = "maptoposter-stdout"
+
+
+class _StdoutHandler(logging.Handler):
+    """
+    Log handler that writes the bare message to the *current* sys.stdout.
+
+    sys.stdout is looked up on every emit (not captured at construction), so it
+    keeps working when a caller (pytest capsys, contextlib.redirect_stdout)
+    swaps sys.stdout after logging was configured.
+    """
+
+    @override
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            sys.stdout.write(self.format(record) + "\n")
+            sys.stdout.flush()
+        except Exception:
+            self.handleError(record)
+
+
+def configure_logging(verbose: bool = False) -> None:
+    """
+    Send this program's log records (this module's and font_management's) to stdout.
+
+    Call only from an entry point (the __main__ block, a worker-process
+    initializer, a test fixture); importing this module never configures logging.
+    Attaches one "%(message)s" handler to the two program loggers only, never to
+    the root logger, so third-party libraries (matplotlib, urllib3, osmnx) stay
+    quiet even with verbose=True. Idempotent: replaces a previous handler.
+
+    Args:
+        verbose: DEBUG level when True, INFO otherwise.
+    """
+    for log in (logger, font_management.logger):
+        # Match by name, not isinstance: re-running this file as __main__ (runpy)
+        # defines a new _StdoutHandler class each time.
+        for old in [h for h in log.handlers if h.get_name() == _LOG_HANDLER_NAME]:
+            log.removeHandler(old)
+        handler = _StdoutHandler()
+        handler.set_name(_LOG_HANDLER_NAME)
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        log.addHandler(handler)
+        log.setLevel(logging.DEBUG if verbose else logging.INFO)
+
+
+def _init_worker_logging(verbose: bool) -> None:
+    """ProcessPoolExecutor initializer: spawned workers do not inherit logging config."""
+    configure_logging(verbose)
+
+
 class CacheError(Exception):
     """Raised when a cache operation fails."""
 
 
 CACHE_DIR_PATH = os.environ.get("CACHE_DIR", "cache")
 CACHE_DIR = Path(CACHE_DIR_PATH)
-CACHE_DIR.mkdir(exist_ok=True)
 
 THEMES_DIR = "themes"
 FONTS_DIR = "fonts"
@@ -285,6 +381,40 @@ def _cache_path(key: str) -> str:
     return str(Path(CACHE_DIR) / f"{safe}.pkl")
 
 
+def _coords_key(city: str, country: str) -> str:
+    """Cache key of a geocoded (city, country) center point."""
+    return f"coords_{city.lower()}_{country.lower()}"
+
+
+def _graph_key(point: tuple[float, float], dist: float) -> str:
+    """Cache key of the raw street graph for (point, compensated dist)."""
+    return f"graph_{point[0]}_{point[1]}_{dist}"
+
+
+def _features_key(point: tuple[float, float], dist: float, tags: OsmTags, name: str) -> str:
+    """Cache key of one raw feature layer (derived from the tag dict keys)."""
+    return f"{name}_{point[0]}_{point[1]}_{dist}_{'_'.join(tags.keys())}"
+
+
+def _prepared_key(point: tuple[float, float], dist: float, layers_hash: str, ocean: bool) -> str:
+    """Cache key of the prepared render bundle."""
+    return f"{PREPARED_CACHE_VERSION}_{point[0]}_{point[1]}_{dist}_{layers_hash}" + ("_ocean" if ocean else "")
+
+
+def _cache_kind(key: str) -> str:
+    """
+    Kind of a cache key, for log lines.
+
+    Returns a fixed label, not part of the key: keys contain the map
+    coordinates, which must not go to the log in clear text (CodeQL
+    py/clear-text-logging-sensitive-data).
+    """
+    for kind in ("coords", "graph", PREPARED_CACHE_VERSION):
+        if key.startswith(f"{kind}_"):
+            return kind
+    return "feature layer"
+
+
 def cache_get(key: str) -> object:
     """
     Retrieve a cached object by key.
@@ -301,9 +431,12 @@ def cache_get(key: str) -> object:
     try:
         path = _cache_path(key)
         if not Path(path).exists():
+            logger.debug("cache miss: %s", _cache_kind(key))
             return None
         with Path(path).open("rb") as f:
-            return pickle.load(f)
+            value = pickle.load(f)
+        logger.debug("cache hit: %s", _cache_kind(key))
+        return value
     except Exception as e:
         raise CacheError(f"Cache read failed: {e}") from e
 
@@ -365,18 +498,22 @@ def is_latin_script(text: str) -> bool:
     return (latin_count / total_alpha) > 0.8
 
 
+def _output_path(city: str, theme_name: str, output_format: str) -> str:
+    """Poster path for city/theme/format with the current timestamp. Creates nothing."""
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    city_slug = city.lower().replace(" ", "_")
+    ext = output_format.lower()
+    filename = f"{city_slug}_{theme_name}_{timestamp}.{ext}"
+    return str(Path(POSTERS_DIR) / filename)
+
+
 def generate_output_filename(city: str, theme_name: str, output_format: str) -> str:
     """
     Generate unique output filename with city, theme, and datetime.
     """
     if not Path(POSTERS_DIR).exists():
         Path(POSTERS_DIR).mkdir(parents=True, exist_ok=True)
-
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    city_slug = city.lower().replace(" ", "_")
-    ext = output_format.lower()
-    filename = f"{city_slug}_{theme_name}_{timestamp}.{ext}"
-    return str(Path(POSTERS_DIR) / filename)
+    return _output_path(city, theme_name, output_format)
 
 
 def get_available_themes() -> list[str]:
@@ -402,7 +539,7 @@ def load_theme(theme_name: str = "terracotta") -> Theme:
     theme_file = str(Path(THEMES_DIR) / f"{theme_name}.json")
 
     if not Path(theme_file).exists():
-        print(f"⚠ Theme file '{theme_file}' not found. Using default terracotta theme.")
+        logger.warning("⚠ Theme file '%s' not found. Using default terracotta theme.", theme_file)
         # Fallback to embedded terracotta theme
         return {
             "name": "Terracotta",
@@ -422,9 +559,9 @@ def load_theme(theme_name: str = "terracotta") -> Theme:
 
     with Path(theme_file).open(encoding=FILE_ENCODING) as f:
         theme = cast("Theme", json.load(f))
-        print(f"✓ Loaded theme: {theme.get('name', theme_name)}")
+        logger.info("✓ Loaded theme: %s", theme.get("name", theme_name))
         if "description" in theme:
-            print(f"  {theme['description']}")
+            logger.info("  %s", theme["description"])
         return theme
 
 
@@ -436,7 +573,7 @@ def load_layers_config() -> LayersConfig:
     load_theme's embedded terracotta fallback) if the file is missing.
     """
     if not Path(LAYERS_CONFIG_FILE).exists():
-        print(f"⚠ Layers file '{LAYERS_CONFIG_FILE}' not found. Using default layer configuration.")
+        logger.warning("⚠ Layers file '%s' not found. Using default layer configuration.", LAYERS_CONFIG_FILE)
         return DEFAULT_LAYERS_CONFIG
 
     with Path(LAYERS_CONFIG_FILE).open(encoding=FILE_ENCODING) as f:
@@ -536,13 +673,15 @@ def get_coordinates(city: str, country: str) -> tuple[float, float]:
     Fetches coordinates for a given city and country using geopy.
     Includes rate limiting to be respectful to the geocoding service.
     """
-    coords = f"coords_{city.lower()}_{country.lower()}"
+    coords = _coords_key(city, country)
     cached = cache_get(coords)
     if cached:
-        print(f"✓ Using cached coordinates for {city}, {country}")
+        logger.info("✓ Using cached coordinates for %s, %s", city, country)
+        logger.debug("Coordinate source: cache (%s) -> %s", coords, cached)
         return cast("tuple[float, float]", cached)
 
-    print("Looking up coordinates...")
+    logger.info("Looking up coordinates...")
+    logger.debug("Coordinate source: Nominatim geocoder (cache key %s)", coords)
     geolocator = Nominatim(user_agent="city_map_poster", timeout=10)
 
     # Add a small delay to respect Nominatim's usage policy
@@ -557,14 +696,14 @@ def get_coordinates(city: str, country: str) -> tuple[float, float]:
         # Use getattr to safely access address (helps static analyzers)
         addr = getattr(location, "address", None)
         if addr:
-            print(f"✓ Found: {addr}")
+            logger.info("✓ Found: %s", addr)
         else:
-            print("✓ Found location (address not available)")
-        print(f"✓ Coordinates: {location.latitude}, {location.longitude}")
+            logger.info("✓ Found location (address not available)")
+        logger.info("✓ Coordinates: %s, %s", location.latitude, location.longitude)
         try:
             cache_set(coords, (location.latitude, location.longitude))
         except CacheError as e:
-            print(e)
+            logger.warning("%s", e)
         return (location.latitude, location.longitude)
 
     raise ValueError(f"Could not find coordinates for {city}, {country}")
@@ -624,11 +763,10 @@ def fetch_graph(point: tuple[float, float], dist: float) -> MultiDiGraph | None:
     Returns:
         MultiDiGraph of street network, or None if fetch fails
     """
-    lat, lon = point
-    graph = f"graph_{lat}_{lon}_{dist}"
+    graph = _graph_key(point, dist)
     cached = cache_get(graph)
     if cached is not None:
-        print("✓ Using cached street network")
+        logger.info("✓ Using cached street network")
         return cast("MultiDiGraph", cached)
 
     try:
@@ -638,10 +776,10 @@ def fetch_graph(point: tuple[float, float], dist: float) -> MultiDiGraph | None:
         try:
             cache_set(graph, g)
         except CacheError as e:
-            print(e)
+            logger.warning("%s", e)
         return g
     except Exception as e:
-        print(f"OSMnx error while fetching graph: {e}")
+        logger.error("OSMnx error while fetching graph: %s", e)
         return None
 
 
@@ -662,12 +800,10 @@ def fetch_features(point: tuple[float, float], dist: float, tags: OsmTags, name:
         GeoDataFrame of features (empty if the area has none; cached like any
         other result), or None if the fetch fails (not cached, so it retries)
     """
-    lat, lon = point
-    tag_str = "_".join(tags.keys())
-    features = f"{name}_{lat}_{lon}_{dist}_{tag_str}"
+    features = _features_key(point, dist, tags, name)
     cached = cache_get(features)
     if cached is not None:
-        print(f"✓ Using cached {name}")
+        logger.info("✓ Using cached %s", name)
         return cast("GeoDataFrame", cached)
 
     try:
@@ -677,25 +813,25 @@ def fetch_features(point: tuple[float, float], dist: float, tags: OsmTags, name:
         try:
             cache_set(features, data)
         except CacheError as e:
-            print(e)
+            logger.warning("%s", e)
         return data
     except InsufficientResponseError as e:
         # osmnx also raises this for a malformed Overpass response (non-JSON or
         # non-dict body), which is a real failure. Only its "No matching
         # features" message means the area has no features for these tags.
         if not str(e).startswith("No matching features"):
-            print(f"OSMnx error while fetching features: {e}")
+            logger.error("OSMnx error while fetching features: %s", e)
             return None
         time.sleep(0.3)
         empty = gpd.GeoDataFrame(geometry=[], crs="EPSG:4326")
-        print(f"✓ No {name} features in this area")
+        logger.info("✓ No %s features in this area", name)
         try:
             cache_set(features, empty)
         except CacheError as cache_err:
-            print(cache_err)
+            logger.warning("%s", cache_err)
         return empty
     except Exception as e:
-        print(f"OSMnx error while fetching features: {e}")
+        logger.error("OSMnx error while fetching features: %s", e)
         return None
 
 
@@ -920,6 +1056,8 @@ def _ensure_water_polygons_zip() -> Path:
     if zip_path.exists():
         return zip_path
 
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
     free_bytes = shutil.disk_usage(CACHE_DIR).free
     if free_bytes < MIN_FREE_BYTES_FOR_OCEAN_DOWNLOAD:
         raise RuntimeError(
@@ -928,10 +1066,11 @@ def _ensure_water_polygons_zip() -> Path:
             f"{MIN_FREE_BYTES_FOR_OCEAN_DOWNLOAD / 1_073_741_824:.0f}GiB."
         )
 
-    print(
+    logger.warning(
         "⚠ --ocean needs the global OSM water-polygons dataset (~800MB zipped, "
         "https://osmdata.openstreetmap.de/data/water-polygons.html).\n"
-        f"  Downloading once to '{zip_path}' (kept in cache for future runs)..."
+        "  Downloading once to '%s' (kept in cache for future runs)...",
+        zip_path,
     )
 
     part_path = zip_path.with_name(zip_path.name + ".part")
@@ -994,7 +1133,7 @@ def _fetch_ocean_gdf(point: tuple[float, float], dist: float) -> GeoDataFrame | 
     minx, miny, maxx, maxy = _ocean_bbox(point, dist)
     shp_uri = f"zip://{zip_path.resolve()}!/{WATER_POLYGONS_INTERNAL_SHP}"
 
-    print("Reading ocean/sea polygons for the requested area...")
+    logger.info("Reading ocean/sea polygons for the requested area...")
     gdf = pyogrio.read_dataframe(shp_uri, bbox=(minx, miny, maxx, maxy))
     if gdf is None or gdf.empty:
         return None
@@ -1042,21 +1181,23 @@ def prepare_render_data(
         configured layer, matplotlib Path lists (polygons) or Nx2 coordinate
         arrays (lines).
     """
-    lat, lon = point
     layers_hash = _layers_config_hash(layers_config)
-    key = f"{PREPARED_CACHE_VERSION}_{lat}_{lon}_{dist}_{layers_hash}" + ("_ocean" if ocean else "")
+    key = _prepared_key(point, dist, layers_hash, ocean)
     cached = cache_get(key)
     if cached is not None:
-        print("✓ Using cached prepared render data")
+        logger.info("✓ Using cached prepared render data")
         return cast(PreparedData, cached)
 
+    fetch_start = time.perf_counter()
     fetched = fetch_layers(point, dist, layers_config)
+    logger.debug("Fetch stage took %.2fs", time.perf_counter() - fetch_start)
     g = fetched["graph"]
     if g is None:
         raise RuntimeError("Failed to retrieve street network data.")
-    print("✓ All data retrieved successfully!")
+    logger.info("✓ All data retrieved successfully!")
 
-    print("Preparing render data (projecting + classifying roads)...")
+    logger.info("Preparing render data (projecting + classifying roads)...")
+    prepare_start = time.perf_counter()
     segments, classes, crs = _project_road_segments(g)
 
     base_widths = np.array([_BASE_ROAD_WIDTHS[c] for c in classes], dtype=float)
@@ -1089,16 +1230,17 @@ def prepare_render_data(
         layer["name"] for layer in layers_config["polygon_layers"] if fetched["polygons"].get(layer["name"]) is None
     ] + [layer["name"] for layer in layers_config["line_layers"] if fetched["lines"].get(layer["name"]) is None]
     if failed:
-        print(
-            f"⚠ Could not fetch: {', '.join(failed)}. The poster will not include them; "
-            "prepared data not cached so the next run retries."
+        logger.warning(
+            "⚠ Could not fetch: %s. The poster will not include them; prepared data not cached so the next run retries.",
+            ", ".join(failed),
         )
         return bundle
 
+    logger.debug("Prepare stage took %.2fs", time.perf_counter() - prepare_start)
     try:
         cache_set(key, bundle)
     except CacheError as e:
-        print(e)
+        logger.warning("%s", e)
 
     return bundle
 
@@ -1181,7 +1323,9 @@ def render_poster(
     display_city = display_city or name_label or city
     display_country = display_country or country_label or country
 
-    print(f"Rendering '{theme.get('name', 'theme')}' poster for {city}, {country}...")
+    render_start = time.perf_counter()
+    logger.info("Rendering '%s' poster for %s, %s...", theme.get("name", "theme"), city, country)
+    logger.debug("Render: format=%s size=%sx%s in output=%s", output_format, width, height, output_file)
 
     fig, ax = plt.subplots(figsize=(width, height), facecolor=theme["bg"])
     ax.set_facecolor(theme["bg"])
@@ -1415,7 +1559,7 @@ def render_poster(
     )
 
     # 5. Save
-    print(f"Saving to {output_file}...")
+    logger.info("Saving to %s...", output_file)
 
     fmt = output_format.lower()
 
@@ -1452,7 +1596,8 @@ def render_poster(
         )
 
     plt.close(fig)
-    print(f"✓ Done! Poster saved as {output_file}")
+    logger.info("✓ Done! Poster saved as %s", output_file)
+    logger.debug("Render stage took %.2fs", time.perf_counter() - render_start)
 
 
 # Per-worker-process memo of the prepared bundle, keyed by prepared_key. A
@@ -1521,6 +1666,76 @@ def _render_worker(
     return output_file
 
 
+def _log_prepared_summary(prepared: PreparedData) -> None:
+    """DEBUG: CRS and segment/polygon/line counts of a prepared bundle."""
+    crs = prepared["crs"]
+    logger.debug("CRS: %s", crs.to_string() if hasattr(crs, "to_string") else crs)
+    logger.debug("Road segments: %d", len(prepared["segments"]))
+    for name, paths in prepared["polygons"].items():
+        logger.debug("Polygon layer %s: %d", name, len(paths or []))
+    for name, line_segments in prepared["lines"].items():
+        logger.debug("Line layer %s: %d", name, len(line_segments or []))
+
+
+def _cache_state(key: str) -> str:
+    """'cached' or 'missing' for a cache key, by file existence only (nothing is read)."""
+    return "cached" if Path(_cache_path(key)).exists() else "missing"
+
+
+def _dry_run_report(
+    args: argparse.Namespace,
+    themes_to_generate: list[str],
+    layers_config: LayersConfig,
+    point: tuple[float, float] | None,
+    compensated_dist: float,
+) -> None:
+    """
+    Log what a real run would do, without network access or any writes.
+
+    Only file-existence checks on the cache are made (plus reading the small
+    cached coordinates entry). `point` is None when the coordinates are neither
+    given on the command line nor cached, i.e. a real run would geocode them.
+    """
+    layers_hash = _layers_config_hash(layers_config)
+    logger.info("\nDry run: no network access, cache writes or poster writes.")
+    logger.info("Cache directory: %s", CACHE_DIR)
+    logger.info("Themes (%d): %s", len(themes_to_generate), ", ".join(themes_to_generate))
+    logger.info("Poster: %sx%s in, %s, radius %s m (fetch radius %.1f m)", args.width, args.height, args.format, args.distance, compensated_dist)
+    logger.info("Layers config hash: %s", layers_hash)
+    if args.font_family:
+        logger.info("Font: Google Font '%s' would be loaded (downloaded into %s if not cached)", args.font_family, font_management.FONTS_CACHE_DIR)
+
+    if point is None:
+        logger.info("Coordinates: not cached for %s, %s; they would be geocoded (network)", args.city, args.country)
+        logger.info("Graph, layers and prepared bundle: cache state unknown until coordinates are known")
+    else:
+        logger.info("Coordinates: %s, %s", point[0], point[1])
+        prepared_key = _prepared_key(point, compensated_dist, layers_hash, args.ocean)
+        prepared_state = _cache_state(prepared_key)
+        logger.info("Prepared bundle: %s (%s)", prepared_state, prepared_key)
+        graph_key = _graph_key(point, compensated_dist)
+        raw = {"street network": _cache_state(graph_key)}
+        for layer in [*layers_config["polygon_layers"], *layers_config["line_layers"]]:
+            raw[layer["name"]] = _cache_state(_features_key(point, compensated_dist, layer["tags"], layer["name"]))
+        logger.info("Raw data: %s", ", ".join(f"{name} {state}" for name, state in raw.items()))
+        if prepared_state == "cached":
+            logger.info("Would load the prepared bundle; no fetch needed.")
+        else:
+            missing = [name for name, state in raw.items() if state == "missing"]
+            if missing:
+                logger.info("Would fetch (network): %s", ", ".join(missing))
+            else:
+                logger.info("Would rebuild the prepared bundle from cached raw data (no network).")
+            logger.info("Would write cache: prepared bundle%s", ", " + ", ".join(missing) if missing else "")
+        if args.ocean:
+            zip_state = "cached" if (CACHE_DIR / WATER_POLYGONS_ZIP_NAME).exists() else "missing (would download ~800MB)"
+            logger.info("Ocean water-polygons dataset: %s", zip_state)
+
+    logger.info("Would write %d poster(s):", len(themes_to_generate))
+    for theme_name in themes_to_generate:
+        logger.info("  %s", _output_path(args.city, theme_name, args.format))
+
+
 def print_examples() -> None:
     """Print usage examples."""
     print("""
@@ -1569,6 +1784,8 @@ Options:
   --all-themes      Generate posters for all themes
   --distance, -d    Map radius in meters (default: 18000)
   --list-themes     List all available themes
+  --verbose, -v     Log DEBUG detail (cache hits, timings, CRS, counts)
+  --dryrun          Show what would be fetched/written, then exit (no network, no writes)
 
 Distance guide:
   4000-6000m   Small/dense cities (Venice, Amsterdam old center)
@@ -1609,6 +1826,8 @@ def list_themes() -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
         description="Generate beautiful map posters for any city",
+        color=True,
+        suggest_on_error=True,
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
@@ -1715,7 +1934,20 @@ Examples:
         help="Output format for the poster (default: png)",
     )
 
+    parser.add_argument(
+        "--verbose",
+        "-v",
+        action="store_true",
+        help="Log DEBUG detail: cache hits/misses, CRS, counts, per-stage timings",
+    )
+    parser.add_argument(
+        "--dryrun",
+        action="store_true",
+        help="Validate arguments and report what would be fetched/written, then exit (no network, no writes)",
+    )
+
     args = parser.parse_args()
+    configure_logging(args.verbose)
 
     # If no arguments provided, show examples
     if len(sys.argv) == 1:
@@ -1729,33 +1961,29 @@ Examples:
 
     # Validate required arguments
     if not args.city or not args.country:
-        print("Error: --city and --country are required.\n")
+        logger.error("Error: --city and --country are required.\n")
         print_examples()
         sys.exit(1)
 
     # Enforce maximum dimensions
     if args.width > 20:
-        print(
-            f"⚠ Width {args.width} exceeds the maximum allowed limit of 20. It's enforced as max limit 20."
-        )
+        logger.warning("⚠ Width %s exceeds the maximum allowed limit of 20. It's enforced as max limit 20.", args.width)
         args.width = 20.0
     if args.height > 20:
-        print(
-            f"⚠ Height {args.height} exceeds the maximum allowed limit of 20. It's enforced as max limit 20."
-        )
+        logger.warning("⚠ Height %s exceeds the maximum allowed limit of 20. It's enforced as max limit 20.", args.height)
         args.height = 20.0
 
     available_themes = get_available_themes()
     if not available_themes:
-        print("No themes found in 'themes/' directory.")
+        logger.error("No themes found in 'themes/' directory.")
         sys.exit(1)
 
     if args.all_themes:
         themes_to_generate = available_themes
     else:
         if args.theme not in available_themes:
-            print(f"Error: Theme '{args.theme}' not found.")
-            print(f"Available themes: {', '.join(available_themes)}")
+            logger.error("Error: Theme '%s' not found.", args.theme)
+            logger.error("Available themes: %s", ", ".join(available_themes))
             sys.exit(1)
         themes_to_generate = [args.theme]
 
@@ -1763,38 +1991,62 @@ Examples:
     print("City Map Poster Generator")
     print("=" * 50)
 
-    # Load custom fonts if specified
+    # Load custom fonts if specified (skipped by --dryrun: it may download)
     custom_fonts = None
-    if args.font_family:
+    if args.font_family and not args.dryrun:
         custom_fonts = load_fonts(args.font_family)
         if not custom_fonts:
-            print(f"⚠ Failed to load '{args.font_family}', falling back to Roboto")
+            logger.warning("⚠ Failed to load '%s', falling back to Roboto", args.font_family)
 
     # Get coordinates and generate poster
     try:
+        compensated_dist = args.distance * (max(args.height, args.width) / min(args.height, args.width)) / 4
+
+        if args.dryrun:
+            dry_point: tuple[float, float] | None = None
+            if args.latitude and args.longitude:
+                dry_point = (parse(args.latitude), parse(args.longitude))
+            else:
+                # Read-only peek at the geocode cache; never geocodes.
+                dry_cached = cache_get(_coords_key(args.city, args.country))
+                if dry_cached:
+                    dry_point = cast("tuple[float, float]", dry_cached)
+            _dry_run_report(args, themes_to_generate, load_layers_config(), dry_point, compensated_dist)
+            print("\n" + "=" * 50)
+            print("✓ Dry run complete (nothing fetched or written)")
+            print("=" * 50)
+            sys.exit(0)
+
         if args.latitude and args.longitude:
             lat = parse(args.latitude)
             lon = parse(args.longitude)
             coords = (lat, lon)
-            print(f"✓ Coordinates: {', '.join([str(i) for i in coords])}")
+            logger.info("✓ Coordinates: %s", ", ".join(str(i) for i in coords))
+            logger.debug("Coordinate source: --latitude/--longitude")
         else:
             coords = get_coordinates(args.city, args.country)
 
-        print(f"\nGenerating map for {args.city}, {args.country}...")
+        logger.info("\nGenerating map for %s, %s...", args.city, args.country)
 
         # Compensate the fetch radius so cropping to the poster aspect ratio still
         # covers the full requested viewport (same formula/keys as before, so
         # existing raw caches remain valid).
-        compensated_dist = args.distance * (max(args.height, args.width) / min(args.height, args.width)) / 4
+        logger.debug("Distance: requested %s m, compensated fetch radius %s m", args.distance, compensated_dist)
 
         layers_config = load_layers_config()
         layers_hash = _layers_config_hash(layers_config)
-
-        prepared = prepare_render_data(coords, compensated_dist, layers_config, ocean=args.ocean)
-        prepared_key = (
-            f"{PREPARED_CACHE_VERSION}_{coords[0]}_{coords[1]}_{compensated_dist}_{layers_hash}"
-            + ("_ocean" if args.ocean else "")
+        logger.debug(
+            "Layers config hash: %s (%d polygon layers, %d line layers)",
+            layers_hash,
+            len(layers_config["polygon_layers"]),
+            len(layers_config["line_layers"]),
         )
+
+        prepared_start = time.perf_counter()
+        prepared = prepare_render_data(coords, compensated_dist, layers_config, ocean=args.ocean)
+        logger.debug("Fetch + prepare total: %.2fs", time.perf_counter() - prepared_start)
+        _log_prepared_summary(prepared)
+        prepared_key = _prepared_key(coords, compensated_dist, layers_hash, args.ocean)
 
         # Ocean is not an Overpass-fetched layer, so it's never added to
         # layers.json/DEFAULT_LAYERS_CONFIG (that would create a bogus fetch_layers
@@ -1823,7 +2075,7 @@ Examples:
             # Workers load the bundle from the cache file, which is not written
             # when a layer fetch failed (or the cache write failed). Render from
             # the in-memory bundle in this process instead.
-            print(f"Rendering {len(themes_to_generate)} themes sequentially (prepared data not cached)...")
+            logger.info("Rendering %d themes sequentially (prepared data not cached)...", len(themes_to_generate))
             for theme_name in themes_to_generate:
                 output_file = generate_output_filename(args.city, theme_name, args.format)
                 render_poster(
@@ -1843,14 +2095,14 @@ Examples:
                     display_country=args.display_country,
                     fonts=custom_fonts,
                 )
-                print(f"✓ Rendered {output_file}")
+                logger.info("✓ Rendered %s", output_file)
         elif args.all_themes:
-            print(f"Rendering {len(themes_to_generate)} themes in parallel...")
+            logger.info("Rendering %d themes in parallel...", len(themes_to_generate))
             # Load every theme JSON once in the parent process and pass the dict
             # itself to each worker, instead of a theme name each worker would
             # have to re-read from disk.
             theme_objs = {theme_name: load_theme(theme_name) for theme_name in themes_to_generate}
-            with ProcessPoolExecutor() as executor:
+            with ProcessPoolExecutor(initializer=_init_worker_logging, initargs=(args.verbose,)) as executor:
                 futures = []
                 for theme_name in themes_to_generate:
                     output_file = generate_output_filename(args.city, theme_name, args.format)
@@ -1882,7 +2134,7 @@ Examples:
                     unit="theme",
                 ):
                     result_file = future.result()
-                    print(f"✓ Rendered {result_file}")
+                    logger.info("✓ Rendered %s", result_file)
         else:
             theme = load_theme(args.theme)
             output_file = generate_output_filename(args.city, args.theme, args.format)
@@ -1909,6 +2161,6 @@ Examples:
         print("=" * 50)
 
     except Exception as e:
-        print(f"\n✗ Error: {e}")
+        logger.error("\n✗ Error: %s", e)
         traceback.print_exc()
         sys.exit(1)

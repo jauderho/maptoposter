@@ -3,10 +3,13 @@ Font Management Module
 Handles font loading, Google Fonts integration, and caching.
 """
 
+import logging
 import re
 from pathlib import Path
 
 import requests
+
+logger = logging.getLogger(__name__)
 
 FONTS_DIR = "fonts"
 FONTS_CACHE_DIR = Path(FONTS_DIR) / "cache"
@@ -23,6 +26,7 @@ def download_google_font(font_family: str, weights: list[int] | None = None) -> 
     """
     if weights is None:
         weights = [300, 400, 700]
+    logger.debug("Google Font request: family=%r weights=%s cache_dir=%s", font_family, weights, FONTS_CACHE_DIR)
 
     # Create fonts cache directory
     FONTS_CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -85,8 +89,8 @@ def download_google_font(font_family: str, weights: list[int] | None = None) -> 
                     weight_url_map.keys(), key=lambda x: abs(x - weight)
                 )
                 weight_url = weight_url_map[closest_weight]
-                print(
-                    f"  Using weight {closest_weight} for {weight_key} (requested {weight} not available)"
+                logger.info(
+                    "  Using weight %s for %s (requested %s not available)", closest_weight, weight_key, weight
                 )
 
             if weight_url:
@@ -98,16 +102,16 @@ def download_google_font(font_family: str, weights: list[int] | None = None) -> 
                 font_path = FONTS_CACHE_DIR / font_filename
 
                 if not font_path.exists():
-                    print(f"  Downloading {font_family} {weight_key} ({weight})...")
+                    logger.info("  Downloading %s %s (%s)...", font_family, weight_key, weight)
                     try:
                         font_response = requests.get(weight_url, timeout=10)
                         font_response.raise_for_status()
                         font_path.write_bytes(font_response.content)
                     except Exception as e:
-                        print(f"  ⚠ Failed to download {weight_key}: {e}")
+                        logger.warning("  ⚠ Failed to download %s: %s", weight_key, e)
                         continue
                 else:
-                    print(f"  Using cached {font_family} {weight_key}")
+                    logger.info("  Using cached %s %s", font_family, weight_key)
 
                 font_files[weight_key] = str(font_path)
 
@@ -115,20 +119,20 @@ def download_google_font(font_family: str, weights: list[int] | None = None) -> 
         if "regular" not in font_files and font_files:
             # Use first available as regular
             font_files["regular"] = list(font_files.values())[0]
-            print(f"  Using {list(font_files.keys())[0]} weight as regular")
+            logger.info("  Using %s weight as regular", next(iter(font_files)))
 
         # If we don't have all three weights, duplicate available ones
         if "bold" not in font_files and "regular" in font_files:
             font_files["bold"] = font_files["regular"]
-            print("  Using regular weight as bold")
+            logger.info("  Using regular weight as bold")
         if "light" not in font_files and "regular" in font_files:
             font_files["light"] = font_files["regular"]
-            print("  Using regular weight as light")
+            logger.info("  Using regular weight as light")
 
         return font_files if font_files else None
 
     except Exception as e:
-        print(f"⚠ Error downloading Google Font '{font_family}': {e}")
+        logger.warning("⚠ Error downloading Google Font '%s': %s", font_family, e)
         return None
 
 
@@ -144,13 +148,13 @@ def load_fonts(font_family: str | None = None) -> dict[str, str] | None:
     """
     # If custom font family specified, try to download from Google Fonts
     if font_family and font_family.lower() != "roboto":
-        print(f"Loading Google Font: {font_family}")
+        logger.info("Loading Google Font: %s", font_family)
         fonts = download_google_font(font_family)
         if fonts:
-            print(f"✓ Font '{font_family}' loaded successfully")
+            logger.info("✓ Font '%s' loaded successfully", font_family)
             return fonts
 
-        print(f"⚠ Failed to load '{font_family}', falling back to local Roboto")
+        logger.warning("⚠ Failed to load '%s', falling back to local Roboto", font_family)
 
     # Default: Load local Roboto fonts
     fonts = {
@@ -162,7 +166,7 @@ def load_fonts(font_family: str | None = None) -> dict[str, str] | None:
     # Verify fonts exist
     for _weight, path in fonts.items():
         if not Path(path).exists():
-            print(f"⚠ Font not found: {path}")
+            logger.warning("⚠ Font not found: %s", path)
             return None
 
     return fonts

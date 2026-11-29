@@ -83,6 +83,8 @@ python create_map_poster.py --city <city> --country <country> [options]
 | **OPTIONAL:** `--height` | `-H` | Image height in inches | 16 (max: 20) |
 | **OPTIONAL:** `--format` | `-f` | Output format: `png`, `svg`, or `pdf` | png |
 | **OPTIONAL:** `--ocean` | | Fill open sea/ocean areas (downloads a ~800MB dataset to `cache/` on first use) | off |
+| **OPTIONAL:** `--verbose` | `-v` | Log DEBUG detail: coordinate source, cache hits/misses, CRS, feature counts, per-stage timings | off |
+| **OPTIONAL:** `--dryrun` | | Validate arguments and report which cache entries exist and what would be fetched or written, then exit. No network access, cache writes, or poster writes | off |
 
 ### Multilingual Support - i18n
 
