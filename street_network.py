@@ -275,6 +275,21 @@ class _Graph:
             self.ehw, self.egeom = self.ehw[ok], self.egeom[ok]
 
 
+def _distinct(a: Int64Array) -> Int64Array:
+    """Sorted distinct values. Same as np.unique(a), whose hash-based path is slower here."""
+    a = np.sort(a)
+    keep = np.ones(len(a), dtype=np.bool_)
+    keep[1:] = a[1:] != a[:-1]
+    return a[keep]
+
+
+def _first_positions(values: Int64Array, n: int) -> Int64Array:
+    """Index of the first occurrence of each value 0..n-1 in values (len(values) if absent)."""
+    first = np.full(n, len(values), dtype=np.int64)
+    np.minimum.at(first, values, np.arange(len(values), dtype=np.int64))
+    return first
+
+
 def _dedupe_last_value(ids: Int64Array) -> tuple[Int64Array, Int64Array]:
     """
     Dict-update semantics for repeated ids: (order, value_index).
@@ -282,10 +297,10 @@ def _dedupe_last_value(ids: Int64Array) -> tuple[Int64Array, Int64Array]:
     order lists the distinct ids by first occurrence; value_index[k] is the
     position of the last occurrence of ids[order[k]] (the value a dict keeps).
     """
-    uniq, first = np.unique(ids, return_index=True)
-    if len(uniq) == len(ids):
+    if len(_distinct(ids)) == len(ids):
         order = np.arange(len(ids), dtype=np.int64)
         return order, order
+    _, first = np.unique(ids, return_index=True)
     _, last_rev = np.unique(ids[::-1], return_index=True)
     last = len(ids) - 1 - last_rev
     by_first = np.argsort(first, kind="stable")
@@ -308,9 +323,8 @@ def _parse(responses: Iterable[OverpassResponse], highway_codes: dict[str, int])
             node_ids.append(np.fromiter(map(get_id, nodes), dtype=np.int64, count=len(nodes)))
             node_lon.append(np.fromiter(map(get_lon, nodes), dtype=np.float64, count=len(nodes)))
             node_lat.append(np.fromiter(map(get_lat, nodes), dtype=np.float64, count=len(nodes)))
-            for e in elements:
-                if e["type"] == "way":
-                    ways[e["id"]] = e
+            way_elements = [e for e in elements if e["type"] == "way"]
+            ways.update(zip(map(get_id, way_elements), way_elements))  # same as ways[id] = e in order
     except (KeyError, TypeError, ValueError) as e:
         raise OverpassResponseError(f"malformed Overpass element: {e!r}") from e
 
@@ -337,21 +351,22 @@ def _parse(responses: Iterable[OverpassResponse], highway_codes: dict[str, int])
     )
 
 
-def _way_tags(way: Mapping[str, object], highway_codes: dict[str, int]) -> tuple[int, bool, bool]:
-    """(highway code, oneway, reversed) of a way, as graph._add_paths decides them."""
-    tags = way.get("tags")
-    if not isinstance(tags, Mapping):
-        return _NO_HIGHWAY, False, False
-    highway = tags.get("highway")
-    if highway is None:
-        code = _NO_HIGHWAY
-    elif isinstance(highway, str):
-        code = highway_codes.setdefault(highway, len(highway_codes))
-    else:
-        raise OverpassResponseError(f"way {way.get('id')} has a non-string highway tag {highway!r}")
-    oneway = tags.get("oneway")
-    is_oneway = oneway in _ONEWAY_VALUES or tags.get("junction") == "roundabout"
-    return code, is_oneway, is_oneway and oneway in _REVERSED_VALUES
+def _way_tags(ways: list[Mapping[str, object]], highway_codes: dict[str, int]) -> tuple[Int32Array, BoolArray, BoolArray]:
+    """(highway code, oneway, reversed) of each way, as graph._add_paths decides them."""
+    no_tags: Mapping[str, object] = {}
+    tags = [w.get("tags", no_tags) for w in ways]
+    if not all(isinstance(t, Mapping) for t in tags):
+        raise OverpassResponseError("an Overpass way has tags that are not a JSON object")
+    tag_maps = cast("list[Mapping[str, object]]", tags)
+    highways = [t.get("highway") for t in tag_maps]
+    if not all(h is None or isinstance(h, str) for h in highways):
+        bad = next(i for i, h in enumerate(highways) if not (h is None or isinstance(h, str)))
+        raise OverpassResponseError(f"way {ways[bad].get('id')} has a non-string highway tag {highways[bad]!r}")
+    codes = [_NO_HIGHWAY if h is None else highway_codes.setdefault(cast("str", h), len(highway_codes)) for h in highways]
+    oneways = [t.get("oneway") for t in tag_maps]
+    is_oneway = [o in _ONEWAY_VALUES or t.get("junction") == "roundabout" for o, t in zip(oneways, tag_maps)]
+    is_reversed = [one and o in _REVERSED_VALUES for one, o in zip(is_oneway, oneways)]
+    return np.array(codes, dtype=np.int32), np.array(is_oneway, dtype=np.bool_), np.array(is_reversed, dtype=np.bool_)
 
 
 def _way_edges(
@@ -365,12 +380,8 @@ def _way_edges(
     (two-way ways only) the reversed pairs.
     """
     n_ways = len(ways)
-    hw_code = np.empty(n_ways, dtype=np.int32)
-    oneway = np.empty(n_ways, dtype=np.bool_)
-    reverse = np.empty(n_ways, dtype=np.bool_)
     try:
-        for i, way in enumerate(ways):
-            hw_code[i], oneway[i], reverse[i] = _way_tags(way, highway_codes)
+        hw_code, oneway, reverse = _way_tags(ways, highway_codes)
         node_lists = [cast("list[int]", w["nodes"]) for w in ways]
         lengths = np.fromiter(map(len, node_lists), dtype=np.int64, count=n_ways)
         refs = np.fromiter(itertools.chain.from_iterable(node_lists), dtype=np.int64, count=int(lengths.sum()))
@@ -567,11 +578,13 @@ def _largest_component(g: _Graph) -> None:
         return
     # networkx yields components in order of their first node; max() keeps
     # the first of equal sizes.
-    comp, first, sizes = np.unique(labels, return_index=True, return_counts=True)
-    by_first = np.argsort(first, kind="stable")
-    best = by_first[int(np.argmax(sizes[by_first]))]
-    members = np.zeros(len(g.ids), dtype=np.bool_)
-    members[g.nodes[labels == comp[best]]] = True
+    n = len(g.ids)
+    sizes = np.bincount(labels, minlength=n)
+    first = _first_positions(labels, n)
+    first[sizes < sizes.max()] = len(labels)
+    best = int(np.argmin(first))
+    members = np.zeros(n, dtype=np.bool_)
+    members[g.nodes[labels == best]] = True
     if 2 * int(sizes[best]) < len(g.nodes):
         new_order = _set_order_component(g, int(g.nodes[first[best]]), members)
         g.keep_nodes(members)
@@ -603,7 +616,7 @@ def _node_stats(g: _Graph) -> _NodeStats:
     self_loop = np.zeros(n, dtype=np.bool_)
     self_loop[g.eu[g.eu == g.ev]] = True
     # Distinct (node, neighbor) pairs over both edge directions.
-    nb_key = np.unique(np.concatenate((g.eu * n + g.ev, g.ev * n + g.eu)))
+    nb_key = _distinct(np.concatenate((g.eu * n + g.ev, g.ev * n + g.eu)))
     node_of, nb = nb_key // n, nb_key % n
     nb_count = np.bincount(node_of, minlength=n)
     degree = out_deg + in_deg
@@ -625,14 +638,104 @@ class _Paths:
     offsets: Int64Array
 
 
-def _choose_highway(codes: list[int], priority: list[int]) -> int:
-    """Highway code of a merged edge: its single value, -1 if none, else the best priority."""
-    values = {c for c in codes if c != _NO_HIGHWAY}
-    if not values:
-        return _NO_HIGHWAY
-    if len(values) == 1:
-        return values.pop()
-    return min(values, key=priority.__getitem__)
+def _merged_highways(hop_codes: Int32Array, hop_offsets: Int64Array, priority: list[int]) -> Int32Array:
+    """
+    Highway code of each merged edge from the codes of its hops (path k has
+    hops hop_codes[hop_offsets[k]:hop_offsets[k + 1]], at least one).
+
+    osmnx keeps the single value, drops a missing value (-1), and makes a list
+    of mixed values; the builder takes the best-priority value of a mix. In
+    all three cases that is the valid code with the lowest priority.
+    """
+    if len(hop_offsets) <= 1:
+        return np.empty(0, dtype=np.int32)
+    missing = len(priority)
+    prio = np.array([*priority, missing], dtype=np.int64)  # code -1 -> missing
+    code_of = np.empty(missing + 1, dtype=np.int32)
+    code_of[prio] = [*range(missing), _NO_HIGHWAY]
+    best = np.minimum.reduceat(prio[hop_codes], hop_offsets[:-1])
+    return code_of[best]
+
+
+def _walk_paths(
+    endpoint: BoolArray,
+    nb: Int64Array,
+    has: BoolArray,
+    hw: Int32Array,
+    su: Int64Array,
+    sv: Int64Array,
+    shw: Int32Array,
+    ep_rank: Int64Array,
+) -> tuple[Int64Array, Int64Array, Int32Array]:
+    """
+    All paths of simplification._get_paths_to_simplify, as (flat nodes, offsets, hop codes).
+
+    A path starts at an endpoint e and its successor s (not an endpoint), for
+    every such pair in walk order: e by ep_rank (set iteration order), then
+    successor order (su, sv sorted that way; shw: highway code of e -> s).
+
+    nb[d, x], has[d, x], hw[d, x] (d = 0, 1) are the two neighbors of each
+    non-endpoint node x, whether the edge x -> nb[d, x] exists, and its first
+    edge's highway code.
+
+    _build_path's walk is local: at a non-endpoint node the only candidate is
+    the neighbor it did not come from. Only the start e can be met again, and
+    it is an endpoint, which ends the path in both of _build_path's branches
+    (append it, or close the loop with it). So with state (x, d) = "at x,
+    going to nb[d, x]", each state has at most one next state and one
+    predecessor: every path is a separate chain of states. A state ends its
+    path when the edge is missing (no node appended: a dead end, or [e, s] at
+    the first step) or when the next node is an endpoint (appended).
+
+    The chains are ranked with pointer doubling instead of a step-by-step
+    Python walk: log2(longest path) rounds of numpy gathers.
+    """
+    n = endpoint.shape[0]
+    states = np.arange(2 * n, dtype=np.int64)
+    x, d = states // 2, states % 2
+    ok = has[d, x]
+    q = np.where(ok, nb[d, x], 0)
+    q_is_end = endpoint[q]
+    tail = ok & q_is_end  # the path ends by appending q
+    # Next state (q, side): leave q through the neighbor that is not x.
+    nxt = np.where(ok & ~q_is_end, 2 * q + (nb[0, q] == x), -1)
+
+    walk_start = np.flatnonzero(~endpoint[sv])
+    walk_start = walk_start[np.argsort(ep_rank[su[walk_start]], kind="stable")]
+    e, s = su[walk_start], sv[walk_start]
+    start = 2 * s + (nb[0, s] == e)
+
+    # far[i]: the state min(2^k, distance to the last state) steps after i;
+    # dist[i]: that many steps. The last state of a path points to itself.
+    far = np.where(nxt >= 0, nxt, states)
+    dist = (nxt >= 0).astype(np.int64)
+    while len(start) and (nxt[far[start]] >= 0).any():
+        dist = dist + dist[far]
+        far = far[far]
+    last = far[start]
+
+    n_walks = len(start)
+    length = dist[start] + 2 + tail[last]  # e, the chain's nodes, maybe the end node
+    offsets = np.zeros(n_walks + 1, dtype=np.int64)
+    np.cumsum(length, out=offsets[1:])
+    flat = np.empty(int(offsets[-1]), dtype=np.int64)
+    hops = np.empty(int(offsets[-1]) - n_walks, dtype=np.int32)
+    hop_offsets = offsets[:-1] - np.arange(n_walks, dtype=np.int64)
+    flat[offsets[:-1]] = e
+    hops[hop_offsets] = shw[walk_start]
+
+    # Every state on a path: its walk, and its position after e.
+    walk_of_last = np.full(2 * n, -1, dtype=np.int64)
+    walk_of_last[last] = np.arange(n_walks, dtype=np.int64)
+    on_path = np.flatnonzero((nxt[far] < 0) & (walk_of_last[far] >= 0))
+    w = walk_of_last[far[on_path]]
+    pos = dist[start[w]] - dist[on_path] + 1
+    flat[offsets[w] + pos] = x[on_path]
+    has_hop = (nxt[on_path] >= 0) | tail[on_path]
+    hops[(hop_offsets[w] + pos)[has_hop]] = hw[d[on_path], x[on_path]][has_hop]
+    ends_with_node = np.flatnonzero(tail[last])
+    flat[offsets[ends_with_node + 1] - 1] = q[last[ends_with_node]]
+    return flat, offsets, hops
 
 
 def _simplify(g: _Graph, priority: list[int]) -> _Paths:
@@ -640,12 +743,10 @@ def _simplify(g: _Graph, priority: list[int]) -> _Paths:
     simplification.simplify_graph(g) with remove_rings=True, for the highway
     attribute and the path geometry only.
 
-    Paths are walked exactly as _get_paths_to_simplify/_build_path walk them:
-    endpoints in set iteration order, each endpoint's successors in adjacency
-    order. A non-endpoint node has exactly two neighbors, so at each step the
-    only candidate is the neighbor the walk did not come from; the walk stops
-    at an endpoint, closes a loop back to its start, or ends where osmnx logs
-    "Unexpected simplify pattern".
+    The paths are those _get_paths_to_simplify/_build_path build, in the same
+    order: endpoints in set iteration order, each endpoint's successors in
+    adjacency order (see _walk_paths). The merged edges are added after all
+    paths are built, then the interior nodes are removed, as osmnx does.
     """
     n = len(g.ids)
     stats = _node_stats(g)
@@ -675,71 +776,41 @@ def _simplify(g: _Graph, priority: list[int]) -> _Paths:
     sel = endpoint[pu]
     order = np.lexsort((ptime[sel], pu[sel]))
     su, sv, shw = pu[sel][order], pv[sel][order], phw[sel][order]
-    succ_start = np.searchsorted(su, np.arange(n + 1, dtype=np.int64)).tolist()
-    succ_v, succ_hw = sv.tolist(), shw.tolist()
 
-    ids = g.ids.tolist()
-    ep_nodes = g.nodes[endpoint[g.nodes]].tolist()
-    index_of = {ids[i]: i for i in ep_nodes}
-    endpoints = {ids[i] for i in ep_nodes}  # same set, same insertion order as osmnx
+    # Endpoints in the iteration order of osmnx's {n for n in G.nodes if ...}:
+    # set() of the ids in node order inserts them one by one in the same order,
+    # so it is the same set (int hashes: no hash seed).
+    ep_nodes = g.nodes[endpoint[g.nodes]]
+    ep_ids = g.ids[ep_nodes]
+    endpoints = set(ep_ids.tolist())
+    by_id = np.argsort(ep_ids)
+    set_order = ep_nodes[by_id[np.searchsorted(ep_ids[by_id], np.fromiter(endpoints, dtype=np.int64, count=len(endpoints)))]]
+    ep_rank = np.zeros(n, dtype=np.int64)
+    ep_rank[set_order] = np.arange(len(set_order), dtype=np.int64)
 
-    is_ep = endpoint.tolist()
-    nb_a, nb_b = stats.nb_a.tolist(), stats.nb_b.tolist()
-    has_a_l, has_b_l, hw_a_l, hw_b_l = has_a.tolist(), has_b.tolist(), hw_a.tolist(), hw_b.tolist()
-
-    flat: list[int] = []
-    offsets = [0]
-    new_u: list[int] = []
-    new_v: list[int] = []
-    new_hw: list[int] = []
-    interior: list[int] = []
-    for ep_id in endpoints:
-        e = index_of[ep_id]
-        for j in range(succ_start[e], succ_start[e + 1]):
-            s = succ_v[j]
-            if is_ep[s]:
-                continue
-            path = [e, s]
-            codes = [succ_hw[j]]
-            prev, cur = e, s
-            while True:
-                if nb_a[cur] == prev:
-                    q, ok, h = nb_b[cur], has_b_l[cur], hw_b_l[cur]
-                else:
-                    q, ok, h = nb_a[cur], has_a_l[cur], hw_a_l[cur]
-                if not ok:
-                    break  # no successor left: a dead end (or [e, s] at the first step)
-                if q == e:
-                    if cur != s:  # _build_path closes the loop; its first step never does
-                        path.append(e)
-                        codes.append(h)
-                    break
-                path.append(q)
-                codes.append(h)
-                if is_ep[q]:
-                    break
-                prev, cur = cur, q
-            flat.extend(path)
-            offsets.append(len(flat))
-            new_u.append(e)
-            new_v.append(path[-1])
-            new_hw.append(_choose_highway(codes, priority))
-            interior.extend(path[1:-1])
+    flat_a, offsets_a, hops = _walk_paths(
+        endpoint, np.stack((stats.nb_a, stats.nb_b)), np.stack((has_a, has_b)), np.stack((hw_a, hw_b)), su, sv, shw, ep_rank
+    )
+    n_new = len(offsets_a) - 1
+    # Path k has len - 1 hops, so its hops start at offsets[k] - k.
+    hop_offsets = offsets_a - np.arange(n_new + 1, dtype=np.int64)
 
     # Add the merged edges after every path is built, then drop the interior nodes.
-    n_new = len(new_u)
+    ends = np.zeros(len(flat_a), dtype=np.bool_)
+    ends[offsets_a[:-1]] = True
+    ends[offsets_a[1:] - 1] = True
     base = int(g.et.max()) + 1 if len(g.et) else 0
-    g.eu = np.concatenate((g.eu, np.array(new_u, dtype=np.int64)))
-    g.ev = np.concatenate((g.ev, np.array(new_v, dtype=np.int64)))
+    g.eu = np.concatenate((g.eu, flat_a[offsets_a[:-1]]))
+    g.ev = np.concatenate((g.ev, flat_a[offsets_a[1:] - 1]))
     g.et = np.concatenate((g.et, np.arange(base, base + n_new, dtype=np.int64)))
-    g.ehw = np.concatenate((g.ehw, np.array(new_hw, dtype=np.int32)))
+    g.ehw = np.concatenate((g.ehw, _merged_highways(hops, hop_offsets, priority)))
     g.egeom = np.concatenate((g.egeom, np.arange(n_new, dtype=np.int64)))
     keep = np.ones(n, dtype=np.bool_)
-    keep[np.array(interior, dtype=np.int64)] = False
+    keep[flat_a[~ends]] = False
     g.keep_nodes(keep)
 
     _remove_rings(g)
-    return _Paths(flat=np.array(flat, dtype=np.int64), offsets=np.array(offsets, dtype=np.int64))
+    return _Paths(flat=flat_a, offsets=offsets_a)
 
 
 def _remove_rings(g: _Graph) -> None:
@@ -773,9 +844,7 @@ def _draw_order(g: _Graph) -> Int64Array:
     graph_order = np.lexsort((g.et, pair_time, pos[g.eu]))
     ends = np.empty(2 * len(graph_order), dtype=np.int64)
     ends[0::2], ends[1::2] = g.eu[graph_order], g.ev[graph_order]
-    rank = np.zeros(n, dtype=np.int64)
-    uniq, first = np.unique(ends, return_index=True)
-    rank[uniq] = first
+    rank = _first_positions(ends, n)
     return graph_order[np.argsort(rank[g.eu[graph_order]], kind="stable")]
 
 
@@ -802,7 +871,7 @@ def _assemble(g: _Graph, paths: _Paths, highway_codes: dict[str, int]) -> Street
 
     row = np.full(n, -1, dtype=np.int64)
     row[g.nodes] = np.arange(len(g.nodes), dtype=np.int64)
-    extra = np.unique(edge_nodes[row[edge_nodes] < 0])
+    extra = _distinct(edge_nodes[row[edge_nodes] < 0])
     row[extra] = np.arange(len(g.nodes), len(g.nodes) + len(extra), dtype=np.int64)
     coord_nodes = np.concatenate((g.nodes, extra))
 
