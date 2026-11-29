@@ -36,8 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - First poster for Tokyo (`-d 18000`) from cached data: 34.3 s → 5.2 s CPU, peak memory 1.7 GB → 1.1 GB
   - Posters are now reproducible: a road with mixed `highway` tags after simplification gets its highest road class, where osmnx picked one at random per process
   - New raw cache `streets_v1_*`; existing `graph_*` caches are still used, with no new download
-  - Falls back to `osmnx.graph_from_point` with a warning if the installed osmnx lacks the private API it uses
-  - A partial Overpass response (with a `remark`) is now an error and is not cached
+  - Falls back to `osmnx.graph_from_point` with a warning if osmnx is not 2.2.0 or networkx is not 3.7, if osmnx lacks a private function or setting that the builder uses, or if the builder fails with an internal error
+  - A partial Overpass response (with a `remark`) is now an error and is not cached; so is an element with a wrongly typed id, coordinate or node list
+  - An unreadable street network cache file is ignored with a warning and fetched again
 
 ---
 
