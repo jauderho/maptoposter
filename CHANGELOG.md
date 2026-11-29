@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Updated `.gitignore` with poster outputs, Python build artifacts, IDE files, and OS-specific files
 - Removed unused `pytz`, `six` and `scipy` pins; no dependency requires them on Python 3.15
+- CI uses `actions/checkout@v7` and `actions/setup-python@v7`
 
 ---
 
