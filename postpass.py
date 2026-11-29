@@ -41,9 +41,15 @@ node list is matched after dropping consecutive duplicate node refs. A ring
 from postpass_polygon may be reversed; its direction is taken from the
 coordinates of nodes it shares with other ways. A ring that shares only its
 start node (or nothing) keeps Postpass's direction: its unshared nodes may
-then get each other's coordinates, but the drawn segments are the same. A way
-whose node count still does not match its geometry (two distinct consecutive
-nodes at one location) makes the response unusable (PostpassError).
+then get each other's coordinates, but the drawn segments are the same.
+
+Distinct consecutive nodes at one location are common in real data, and
+osm2pgsql keeps one point for them, so a way can have fewer points than
+nodes. Its nodes are aligned to its points: nodes known from other ways are
+anchors, and what stays open follows a fixed rule (a run of nodes at one
+location collapses onto the earlier point). Only zero-length pieces move, so
+the drawn segments are the same. The response is unusable (PostpassError)
+only if a way has more points than nodes, or no alignment fits the anchors.
 
 Feature layers: one combined query per area for every layer of layers.json
 (an OR of their tag rules over postpass_point, postpass_line and
@@ -416,18 +422,74 @@ def _parse_way(feature: Mapping[str, object]) -> _Way:
     return _Way(way_id, cast("list[int]", nodes), cast("dict[str, str]", tags), ring is True, _line_coords(feature.get("geometry"), way_id))
 
 
-def _place(way: _Way, known: dict[int, Coord]) -> None:
-    """Add the coordinates of way's nodes to known; a ring may be reversed against its node order."""
+def _point_ranges(nodes: list[int], points: list[Coord], known: Mapping[int, Coord]) -> tuple[list[int], list[int]] | None:
+    """
+    (earliest, latest) point index of each node over all valid alignments, or None if there is none.
+
+    osm2pgsql drops a point equal to the one before it, so the points are the
+    node locations with consecutive repeats collapsed: node i sits on point
+    f(i), f starts at 0, ends at the last point and steps by 0 or 1. A node
+    with a known location (an anchor) must sit on a point at that location,
+    and a node id that occurs twice must sit on equal points.
+    """
+    n, m = len(nodes), len(points)
+    if m == 0 or m > n:
+        return None
+
+    def fits(i: int, j: int) -> bool:
+        anchor = known.get(nodes[i])
+        return anchor is None or anchor == points[j]
+
+    # finishes[i]: points j such that node i on j can be completed to the last node.
+    finishes: list[set[int]] = [set() for _ in range(n)]
+    if fits(n - 1, m - 1):
+        finishes[n - 1].add(m - 1)
+    for i in range(n - 2, -1, -1):
+        for j in range(max(0, m - (n - i)), min(i, m - 1) + 1):
+            if fits(i, j) and (j in finishes[i + 1] or j + 1 in finishes[i + 1]):
+                finishes[i].add(j)
+    if 0 not in finishes[0]:
+        return None
+    earliest, latest = [0], [0]
+    for i in range(1, n):
+        stay = earliest[-1]
+        earliest.append(stay if stay in finishes[i] else stay + 1)
+        step = latest[-1] + 1
+        latest.append(step if step in finishes[i] else step - 1)
+    for order in (earliest, latest):
+        seen: dict[int, Coord] = {}
+        if any(seen.setdefault(node, points[j]) != points[j] for node, j in zip(nodes, order)):
+            return None
+    return earliest, latest
+
+
+def _place(way: _Way, known: dict[int, Coord], chosen: dict[int, Coord]) -> None:
+    """
+    Locate way's nodes on its points (a ring may run against its node order).
+
+    Nodes whose location is the same in every valid alignment go to known
+    (anchors for later ways); the others go to chosen. Rule for those: the
+    earliest alignment, so a run of nodes at one location collapses onto the
+    earlier point. The drawn segments are the same either way: only
+    zero-length pieces move.
+
+    Raises:
+        PostpassError: more points than nodes, or no alignment fits the anchors.
+    """
     nodes = _dedupe_consecutive(way.nodes)
-    if len(nodes) != len(way.coords):
-        raise PostpassError(f"way {way.id}: {len(nodes)} nodes but {len(way.coords)} points (nodes at one location?)")
+    if len(way.coords) > len(nodes):
+        raise PostpassError(f"way {way.id}: {len(nodes)} nodes but {len(way.coords)} points")
     candidates = [way.coords, way.coords[::-1]] if way.ring else [way.coords]
-    for coords in candidates:
-        if all(known.get(n, c) == c for n, c in zip(nodes, coords)):
-            for n, c in zip(nodes, coords):
-                known.setdefault(n, c)
-            return
-    raise PostpassError(f"way {way.id}: its points do not match the nodes it shares with other ways")
+    fits = [(coords, r) for coords in candidates if (r := _point_ranges(nodes, coords, known)) is not None]
+    if not fits:
+        raise PostpassError(f"way {way.id}: its points do not match the nodes it shares with other ways")
+    if len(way.coords) < len(nodes):
+        logger.debug("Postpass way %d: some nodes share a point; aligned by the earliest-point rule", way.id)
+    coords, (earliest, _) = fits[0]
+    for i, node in enumerate(nodes):
+        here = coords[earliest[i]]
+        certain = all(c[e[i]] == here and c[late[i]] == here for c, (e, late) in fits)
+        (known if certain else chosen).setdefault(node, here)
 
 
 def overpass_elements(features: Sequence[Mapping[str, object]]) -> OverpassResponse:
@@ -435,19 +497,24 @@ def overpass_elements(features: Sequence[Mapping[str, object]]) -> OverpassRespo
     Overpass-style street response from Postpass street rows (streets_sql).
 
     Nodes sorted by id, then ways sorted by id: the order Overpass gives
-    "(way...;>;);out;". Lines are placed first, so a ring's direction is
-    decided by nodes it shares with them.
+    "(way...;>;);out;". Lines whose point count matches their nodes are placed
+    first, so their nodes anchor the alignment of other lines and the
+    direction of rings (_place).
 
     Raises:
         PostpassError: malformed rows, or node coordinates that cannot be
             matched.
     """
-    ways = sorted((_parse_way(f) for f in features), key=lambda w: (w.ring, w.id))
+    ways = [_parse_way(f) for f in features]
+    # Exact lines first: their nodes are certain and anchor the rest.
+    ways.sort(key=lambda w: (w.ring, len(w.coords) < len(_dedupe_consecutive(w.nodes)), w.id))
     known: dict[int, Coord] = {}
+    chosen: dict[int, Coord] = {}
     for way in ways:
-        _place(way, known)
+        _place(way, known, chosen)
+    located = {**chosen, **known}
     by_id = {w.id: w for w in ways}
-    elements: list[dict[str, object]] = [{"type": "node", "id": n, "lat": known[n][1], "lon": known[n][0]} for n in sorted(known)]
+    elements: list[dict[str, object]] = [{"type": "node", "id": n, "lat": located[n][1], "lon": located[n][0]} for n in sorted(located)]
     elements += [{"type": "way", "id": i, "nodes": by_id[i].nodes, "tags": by_id[i].tags} for i in sorted(by_id)]
     return {"version": 0.6, "generator": "maptoposter from Postpass", "elements": elements}
 

@@ -247,9 +247,90 @@ def test_ring_attached_only_at_its_start_keeps_postpass_order_with_the_same_segm
     assert segments == {frozenset((forward[i], forward[i + 1])) for i in range(3)}
 
 
+P0, P1, P2, Q = (12.0, 45.0), (12.001, 45.0), (12.002, 45.0), (12.001, 45.001)
+
+
+def _line(way_id: int, nodes: list[int], coords: list[tuple[float, float]]) -> Json:
+    return _feature(way_id, nodes, {"highway": "residential"}, coords, False)
+
+
+def _located(rows: list[Json]) -> dict[int, tuple[float, float]]:
+    return {e["id"]: (e["lon"], e["lat"]) for e in _elements(postpass.overpass_elements(rows)) if e["type"] == "node"}
+
+
+def _segments(points: list[tuple[float, float]]) -> set[frozenset[tuple[float, float]]]:
+    return {frozenset(pair) for pair in zip(points, points[1:]) if pair[0] != pair[1]}
+
+
+def test_coincident_unshared_nodes_collapse_onto_the_earlier_point(caplog: pytest.LogCaptureFixture) -> None:
+    # True locations: 1 at P0, 2 and 3 at P1, 4 at P2; osm2pgsql keeps 3 points.
+    with caplog.at_level("DEBUG", logger=postpass.logger.name):
+        located = _located([_line(10, [1, 2, 3, 4], [P0, P1, P2])])
+    assert located == {1: P0, 2: P0, 3: P1, 4: P2}, "the documented rule"
+    assert _segments([located[n] for n in (1, 2, 3, 4)]) == _segments([P0, P1, P1, P2]), "same drawn segments"
+    assert [r.getMessage() for r in caplog.records] == ["Postpass way 10: some nodes share a point; aligned by the earliest-point rule"]
+
+
+def test_coincident_nodes_shared_before_are_anchored() -> None:
+    located = _located([_line(10, [1, 2, 3, 4], [P0, P1, P2]), _line(20, [2, 9], [P1, Q])])
+    assert located == {1: P0, 2: P1, 3: P1, 4: P2, 9: Q}
+
+
+def test_coincident_nodes_shared_after_are_anchored() -> None:
+    located = _located([_line(10, [1, 2, 3, 4], [P0, P1, P2]), _line(20, [3, 9], [P1, Q])])
+    assert located[3] == P1 and located[4] == P2
+    assert located[2] == P0, "2 may sit with 1 or with 3: the rule takes the earlier point"
+
+
+def test_three_coincident_nodes_in_a_row() -> None:
+    assert _located([_line(10, [1, 2, 3, 4, 5], [P0, P1, P2])]) == {1: P0, 2: P0, 3: P0, 4: P1, 5: P2}
+    anchored = _located([_line(10, [1, 2, 3, 4, 5], [P0, P1, P2]), _line(20, [2, 8], [P1, Q]), _line(30, [4, 9], [P1, (12.001, 44.999)])])
+    assert [anchored[n] for n in (1, 2, 3, 4, 5)] == [P0, P1, P1, P1, P2]
+
+
+def test_way_of_two_nodes_at_one_location() -> None:
+    assert _located([_line(10, [1, 2], [P1])]) == {1: P1, 2: P1}
+
+
+def test_a_node_known_elsewhere_must_fit_one_of_the_points() -> None:
+    with pytest.raises(postpass.PostpassError, match="do not match"):
+        postpass.overpass_elements([_line(10, [1, 2, 3, 4], [P0, P1, P2]), _line(20, [2, 9], [Q, (12.0, 46.0)])])
+    with pytest.raises(postpass.PostpassError, match="do not match"):
+        postpass.overpass_elements([_line(10, [1, 2, 1], [P0, P1])]), "node 1 twice, on two different points"
+
+
+def test_builder_output_matches_overpass_with_coincident_nodes() -> None:
+    lon0, lat0, d = 12.0, 45.0, 0.0004
+    coords = {
+        1: (lon0 - 2 * d, lat0), 2: (lon0 - d, lat0), 3: (lon0 - d, lat0), 4: (lon0, lat0), 5: (lon0 + d, lat0),
+        6: (lon0 - d, lat0 + d), 7: (lon0 - d, lat0 + 2 * d),
+        8: (lon0 + d, lat0 - d), 9: (lon0 + d, lat0 - d), 10: (lon0 + 2 * d, lat0 - d),
+    }  # 2 and 3 coincide, 8 and 9 coincide
+    # Other ways start at the earlier node of each coincident pair, so the alignment is certain.
+    ways = {100: [1, 2, 3, 4, 5], 200: [2, 6, 7], 300: [5, 8, 9], 400: [8, 10]}
+    tags = {"highway": "residential"}
+    overpass: Json = {
+        "elements": [{"type": "node", "id": n, "lat": coords[n][1], "lon": coords[n][0]} for n in sorted(coords)]
+        + [{"type": "way", "id": w, "nodes": nodes, "tags": tags} for w, nodes in sorted(ways.items())]
+    }
+    rows = []
+    for w, nodes in ways.items():
+        points = [coords[n] for n in nodes]
+        rows.append(_feature(w, nodes, tags, [p for i, p in enumerate(points) if i == 0 or p != points[i - 1]], False))
+    converted = postpass.overpass_elements(rows)
+    assert _elements(converted) == overpass["elements"]
+    polygon, buffered = sn.query_polygons((lat0, lon0), 100.0)
+    want = sn.build_street_network([overpass], buffered, polygon, cmp._highway_rank)
+    got = sn.build_street_network([converted], buffered, polygon, cmp._highway_rank)
+    assert want.n_edges > 0
+    for name, value in _arrays(want).items():
+        other = _arrays(got)[name]
+        assert (np.array_equal(value, other) if isinstance(value, np.ndarray) else value == other), name
+
+
 def test_unmatchable_rows_are_errors() -> None:
-    with pytest.raises(postpass.PostpassError, match="nodes but"):
-        postpass.overpass_elements(_small([(12.002, 45.0), (12.003, 45.001), (12.002, 45.0)]))
+    with pytest.raises(postpass.PostpassError, match="2 nodes but 3 points"):
+        postpass.overpass_elements([_line(10, [1, 2], [P0, P1, P2])])
     with pytest.raises(postpass.PostpassError, match="do not match"):
         postpass.overpass_elements(_small([(12.9, 45.0), (12.003, 45.001), (12.002, 45.002), (12.9, 45.0)]))
     with pytest.raises(postpass.PostpassError, match="malformed"):
