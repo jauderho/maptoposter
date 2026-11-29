@@ -21,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Overpass fallback endpoints** - `overpass-api.de` stays the primary; failed requests go to `ovp.dresel.systems` (regional), `overpass.private.coffee` and `api.overpass.ch` (with `OVERPASS_CH_TOKEN`)
   - Per-endpoint concurrency and rate limits, `Retry-After` backoff, and a circuit breaker per run
   - `--overpass-url` sets the primary endpoint; `--dryrun` reports the endpoint order
+- **Geofabrik Postpass as an opt-in last fallback** (`--postpass`, `MAPTOPOSTER_POSTPASS=1`, `--postpass-url`)
+  - Off by default; used only after every Overpass endpoint failed
+  - One request at a time, its own User-Agent, index-first queries, results in the normal caches
+  - Street networks are built from the same node ids as Overpass data; feature layers come from one combined query per area
 
 ### Fixed
 - **Z-order bug** - Roads now render above parks and water features (fixes [#39](https://github.com/originalankur/maptoposter/issues/39), relates to [PR #42](https://github.com/originalankur/maptoposter/pull/42))
