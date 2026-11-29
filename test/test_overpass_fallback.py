@@ -189,6 +189,17 @@ def test_installed_restores_osmnx_and_the_primary_url(monkeypatch: pytest.Monkey
     assert ox.settings.overpass_url == old_url
 
 
+@pytest.mark.real_version_gate
+@pytest.mark.parametrize(("installed", "usable"), [("2.2.0", True), ("2.2.7", True), ("2.3.0", False), ("3.0", False), ("dev", False)])
+def test_fallback_gate_accepts_the_verified_osmnx_series(monkeypatch: pytest.MonkeyPatch, installed: str, usable: bool) -> None:
+    real_version = importlib.metadata.version
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: installed if name == "osmnx" else real_version(name))
+    reason = of.unavailable_reason()
+    assert (reason is None) == usable, reason
+    if not usable:
+        assert reason == f"osmnx {installed} is installed; the fallback is verified only against osmnx 2.2.x"
+
+
 def test_unverified_osmnx_leaves_osmnx_alone(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     monkeypatch.setattr(importlib.metadata, "version", lambda _name: "9.9.9")
     original = _overpass._overpass_request

@@ -94,6 +94,8 @@ from pathlib import Path
 from typing import Final
 from urllib.parse import urlsplit
 
+import street_network
+
 lazy import requests
 lazy from osmnx import _http as ox_http
 lazy from osmnx import _overpass as ox_overpass
@@ -106,11 +108,8 @@ type Bbox = tuple[float, float, float, float]
 
 type OverpassJson = dict[str, object]
 
-VERIFIED_OSMNX: Final = "2.2.0"
-"""osmnx version whose _overpass_request this module replaces."""
-
 DEFAULT_PRIMARY_URL: Final = "https://overpass-api.de/api"
-"""osmnx 2.2.0's default settings.overpass_url (used by --dryrun without importing osmnx)."""
+"""osmnx 2.2's default settings.overpass_url (used by --dryrun without importing osmnx)."""
 
 TOKEN_ENV: Final = "OVERPASS_CH_TOKEN"
 DOTENV_FILE: Final = ".env"
@@ -666,7 +665,7 @@ class OverpassFallback:
 
     def request(self, data: OrderedDict[str, str]) -> OverpassJson:
         """
-        Same contract as osmnx 2.2.0 _overpass._overpass_request(data).
+        Same contract as osmnx 2.2.x _overpass._overpass_request(data).
 
         Raises:
             OverpassUnavailableError: every endpoint failed and none answered
@@ -800,8 +799,10 @@ def unavailable_reason() -> str | None:
         installed = importlib.metadata.version("osmnx")
     except importlib.metadata.PackageNotFoundError:
         return "osmnx is not installed as a distribution"
-    if installed != VERIFIED_OSMNX:
-        return f"osmnx {installed} is installed; the fallback is verified only against osmnx {VERIFIED_OSMNX}"
+    # The same osmnx series as the street builder (whose _overpass internals both use).
+    series = street_network.VERIFIED_SERIES["osmnx"]
+    if street_network._series(installed) != series:
+        return f"osmnx {installed} is installed; the fallback is verified only against osmnx {'.'.join(map(str, series))}.x"
     request = getattr(ox_overpass, "_overpass_request", None)
     if not callable(request):
         return "osmnx._overpass._overpass_request is missing"
