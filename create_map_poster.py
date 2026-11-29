@@ -59,6 +59,9 @@ Switches (short forms in parentheses):
                               segment, in edge order) or combined (one compound
                               path per road class, minor classes first; faster,
                               small anti-aliasing differences at overlaps).
+  --road-twins MODE           Reverse twin road edges: keep (default; a two-way
+                              street is drawn once per direction) or drop (draw
+                              each two-way street once; output changes).
   --list-themes               List available themes and exit.
   --verbose (-v)              Log DEBUG detail: coordinate source, compensated distance,
                               layers hash, cache hits/misses, CRS, feature counts,
@@ -124,6 +127,7 @@ matplotlib.rcParams["path.simplify_threshold"] = 1.0
 import matplotlib.colors as mcolors  # noqa: E402
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
+from numpy.typing import NDArray  # noqa: E402
 from lat_lon_parser import parse  # noqa: E402
 from matplotlib.axes import Axes  # noqa: E402
 from matplotlib.collections import LineCollection, PathCollection  # noqa: E402
@@ -368,6 +372,11 @@ ROAD_RENDER_MODES: tuple[RoadRender, ...] = ("separate", "combined")
 # "default" goes under "residential" (same width; residential is the more
 # specific class).
 _COMBINED_ROAD_ORDER: tuple[str, ...] = ("default", "residential", "tertiary", "secondary", "primary", "motorway")
+# --road-twins modes. The street network has one edge per direction of a
+# two-way street (u->v and v->u, same coordinates reversed). "keep" draws both;
+# "drop" draws the first of each pair only (see _road_twin_keep_mask).
+type RoadTwins = Literal["keep", "drop"]
+ROAD_TWIN_MODES: tuple[RoadTwins, ...] = ("keep", "drop")
 
 FONTS = load_fonts()
 
@@ -1418,6 +1427,116 @@ def _save_png_rgb(fig: Figure, output_file: str, facecolor: str, bbox: Bbox, dpi
     image.save(output_file, format="png", dpi=(dpi, dpi), pnginfo=info, compress_level=PNG_COMPRESS_LEVEL)
 
 
+def _mix64(x: NDArray[np.uint64]) -> NDArray[np.uint64]:
+    """splitmix64 finalizer, element-wise (uint64 arithmetic wraps)."""
+    x = x ^ (x >> np.uint64(30))
+    x = x * np.uint64(0xBF58476D1CE4E5B9)
+    x = x ^ (x >> np.uint64(27))
+    x = x * np.uint64(0x94D049BB133111EB)
+    return x ^ (x >> np.uint64(31))
+
+
+# Twin pairing by orientation of the hash: 0 (forward < reverse) pairs with 1
+# and 1 with 0; 2 (a segment equal to its own reverse) pairs with another 2.
+_TWIN_ORIENTATION_PARTNER = (1, 0, 2)
+
+
+def _road_twin_keep_mask(segments: list[np.ndarray], classes: list[str]) -> NDArray[np.bool_]:
+    """
+    Mask of the road segments to draw with --road-twins drop.
+
+    A twin is a segment whose coordinates are exactly (bit for bit) the reverse
+    of an earlier segment of the same road class. Pairs are one to one: the
+    earlier segment of each pair is kept and the later one is dropped, so the
+    result depends only on edge order. Segments without an exact reversed twin
+    (oneway edges, parallel edges with other geometry, self-loops) are kept.
+    Exact duplicates in the same direction are kept.
+
+    Vectorized: a 64-bit hash of each segment, forward and reversed, groups the
+    candidates by one key of (class, length, hash pair); every pair is then
+    confirmed by an exact compare, so a hash collision can only keep a segment.
+    Only groups of more than two candidates (rare) use a Python loop.
+    """
+    n = len(segments)
+    keep = np.ones(n, dtype=bool)
+    if n < 2:
+        return keep
+    lengths = np.fromiter(map(len, segments), dtype=np.intp, count=n)
+    nonempty = np.flatnonzero(lengths)
+    if len(nonempty) < 2:
+        return keep
+    starts = np.cumsum(lengths) - lengths
+    bits = np.ascontiguousarray(np.concatenate(segments).reshape(-1, 2), dtype=np.float64).view(np.uint64)
+    seg_of_vertex = np.repeat(np.arange(n), lengths)
+    pos = (np.arange(len(bits)) - starts[seg_of_vertex]).astype(np.uint64)
+    rpos = (lengths[seg_of_vertex] - 1).astype(np.uint64) - pos
+    point = _mix64(bits[:, 0] ^ _mix64(bits[:, 1]))
+    step = np.uint64(0x9E3779B97F4A7C15)
+    fwd = np.add.reduceat(_mix64(point + pos * step), starts[nonempty])
+    rev = np.add.reduceat(_mix64(point + rpos * step), starts[nonempty])
+    class_ids = {c: i for i, c in enumerate(sorted(set(classes)))}
+    cls = np.fromiter(map(class_ids.__getitem__, classes), dtype=np.intp, count=n)[nonempty]
+    orientation = np.where(fwd < rev, 0, np.where(fwd > rev, 1, 2))
+    low, high = np.minimum(fwd, rev), np.maximum(fwd, rev)
+    length = lengths[nonempty]
+    meta = (cls.astype(np.uint64) << np.uint64(32)) | length.astype(np.uint64)
+    group_key = _mix64(low + _mix64(high + _mix64(meta)))
+    # A stable sort keeps edge order inside a group (nonempty is ascending).
+    order = np.argsort(group_key, kind="stable")
+    sorted_key = group_key[order]
+    new_group = np.ones(len(order), dtype=bool)
+    new_group[1:] = sorted_key[1:] != sorted_key[:-1]
+    group_start = np.flatnonzero(new_group)
+    group_size = np.diff(np.append(group_start, len(order)))
+
+    # Groups of two: the later segment is the twin if the orientations pair.
+    first = order[group_start[group_size == 2]]
+    second = order[group_start[group_size == 2] + 1]
+    pairs = orientation[second] == np.asarray(_TWIN_ORIENTATION_PARTNER)[orientation[first]]
+    kept_more: list[int] = []
+    dropped_more: list[int] = []
+    # Larger groups: greedy one-to-one pairing in edge order.
+    for start, size in zip(group_start[group_size > 2].tolist(), group_size[group_size > 2].tolist()):
+        unpaired: tuple[list[int], list[int], list[int]] = ([], [], [])
+        for member in order[start:start + size].tolist():
+            waiting = unpaired[_TWIN_ORIENTATION_PARTNER[orientation[member]]]
+            if waiting:
+                kept_more.append(waiting.pop(0))
+                dropped_more.append(member)
+            else:
+                unpaired[orientation[member]].append(member)
+    kept = np.concatenate([first[pairs], np.array(kept_more, dtype=np.intp)])
+    dropped = np.concatenate([second[pairs], np.array(dropped_more, dtype=np.intp)])
+    # Confirm: same class, same length and segment b is exactly segment a reversed.
+    same = (cls[kept] == cls[dropped]) & (length[kept] == length[dropped])
+    a, b = nonempty[kept][same], nonempty[dropped][same]
+    if len(b) == 0:
+        return keep
+    pair_len = lengths[b]
+    pair_start = np.cumsum(pair_len) - pair_len
+    pair_of = np.repeat(np.arange(len(b)), pair_len)
+    k = np.arange(int(pair_len.sum())) - pair_start[pair_of]
+    equal = (bits[starts[b][pair_of] + k] == bits[starts[a][pair_of] + pair_len[pair_of] - 1 - k]).all(axis=1)
+    keep[b[np.logical_and.reduceat(equal, pair_start)]] = False
+    return keep
+
+
+def _drop_road_twins(prepared: PreparedData) -> PreparedData:
+    """Copy of the bundle without the reverse twin road segments (see _road_twin_keep_mask)."""
+    start = time.perf_counter()
+    keep = _road_twin_keep_mask(prepared["segments"], prepared["classes"])
+    kept = np.flatnonzero(keep).tolist()
+    logger.debug(
+        "Road twins: dropped %d of %d segments in %.3fs", len(keep) - len(kept), len(keep), time.perf_counter() - start
+    )
+    return {
+        **prepared,
+        "segments": [prepared["segments"][i] for i in kept],
+        "classes": [prepared["classes"][i] for i in kept],
+        "base_widths": prepared["base_widths"][keep],
+    }
+
+
 def _combined_road_paths(segments: list[np.ndarray], classes: list[str]) -> list[tuple[str, MplPath]]:
     """
     Build one compound path per road class, for --road-render combined.
@@ -1519,6 +1638,7 @@ def render_poster(
     display_country: str | None = None,
     fonts: dict[str, str] | None = None,
     road_render: RoadRender = "separate",
+    road_twins: RoadTwins = "keep",
 ) -> None:
     """
     Render a complete map poster (roads, polygon/line layers, typography) from
@@ -1547,6 +1667,7 @@ def render_poster(
         display_country: Optional explicit display name for country (i18n).
         fonts: Optional font paths dict; falls back to module-level FONTS.
         road_render: "separate" (default) or "combined"; see _add_road_artists.
+        road_twins: "keep" (default) or "drop"; see _road_twin_keep_mask.
     """
     # Handle display names for i18n support
     # Priority: display_city/display_country > name_label/country_label > city/country
@@ -1599,6 +1720,8 @@ def render_poster(
     scale_factor = min(height, width) / 12.0
 
     # Layer 2: Roads with hierarchy coloring
+    if road_twins == "drop":
+        prepared = _drop_road_twins(prepared)
     _add_road_artists(ax, prepared, theme, scale_factor, road_render)
 
     # Layer 2b: configurable line layers (e.g. rail), each as its own
@@ -1844,6 +1967,7 @@ def _render_worker(
     display_country: str | None,
     fonts: dict[str, str] | None,
     road_render: RoadRender,
+    road_twins: RoadTwins,
 ) -> str:
     """
     Module-level worker for ProcessPoolExecutor (--all-themes).
@@ -1884,6 +2008,7 @@ def _render_worker(
         display_country=display_country,
         fonts=fonts,
         road_render=road_render,
+        road_twins=road_twins,
     )
     return output_file
 
@@ -1925,6 +2050,7 @@ def _dry_run_report(
     logger.info("Poster: %sx%s in, %s, radius %s m (fetch radius %.1f m)", args.width, args.height, args.format, args.distance, compensated_dist)
     logger.info("Layers config hash: %s", layers_hash)
     logger.info("Road render: %s", args.road_render)
+    logger.info("Road twins: %s", args.road_twins)
     if args.font_family:
         logger.info("Font: Google Font '%s' would be loaded (downloaded into %s if not cached)", args.font_family, font_management.FONTS_CACHE_DIR)
 
@@ -2145,6 +2271,15 @@ Examples:
         ),
     )
     parser.add_argument(
+        "--road-twins",
+        choices=ROAD_TWIN_MODES,
+        default="keep",
+        help=(
+            "Reverse twin road edges: keep (default; two-way streets are drawn once per direction) "
+            "or drop (draw each two-way street once; output changes)"
+        ),
+    )
+    parser.add_argument(
         "--display-city",
         "-dc",
         type=str,
@@ -2330,6 +2465,7 @@ Examples:
                     display_country=args.display_country,
                     fonts=custom_fonts,
                     road_render=args.road_render,
+                    road_twins=args.road_twins,
                 )
                 logger.info("✓ Rendered %s", output_file)
         elif args.all_themes:
@@ -2361,6 +2497,7 @@ Examples:
                             args.display_country,
                             custom_fonts,
                             args.road_render,
+                            args.road_twins,
                         )
                     )
 
@@ -2392,6 +2529,7 @@ Examples:
                 display_country=args.display_country,
                 fonts=custom_fonts,
                 road_render=args.road_render,
+                road_twins=args.road_twins,
             )
 
         print("\n" + "=" * 50)

@@ -256,3 +256,36 @@ def test_road_render_combined_cli_render(env: _Env, capsys: pytest.CaptureFixtur
         poster.unlink()
     capsys.readouterr()
     assert posters["separate"] != posters["combined"]
+
+
+@pytest.mark.parametrize(("extra", "expected"), [((), "keep"), (("--road-twins", "drop"), "drop")])
+def test_dryrun_reports_road_twins(
+    env: _Env, capsys: pytest.CaptureFixture[str], extra: tuple[str, ...], expected: str
+) -> None:
+    env.cache_coordinates()
+    env.forbid_network()
+
+    assert env.run("-c", "Venice", "-C", "Italy", "-t", "noir", "--dryrun", *extra) == 0
+
+    assert f"Road twins: {expected}\n" in capsys.readouterr().out
+
+
+def test_road_twins_rejects_unknown_mode(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    assert env.run("-c", "Venice", "-C", "Italy", "--road-twins", "merge", "--dryrun") == 2
+    assert "--road-twins" in capsys.readouterr().err
+
+
+def test_road_twins_drop_cli_render(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    """The flag reaches render_poster: drop and keep give different posters; keep is the default."""
+    env.cache_coordinates()
+    env.fake_osm()
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "-W", "1", "-H", "1")
+    posters: dict[str, bytes] = {}
+    for name, extra in (("default", ()), ("keep", ("--road-twins", "keep")), ("drop", ("--road-twins", "drop"))):
+        assert env.run(*args, *extra) == 0
+        (poster,) = (env.work / "posters").glob("*.png")
+        posters[name] = poster.read_bytes()
+        poster.unlink()
+    capsys.readouterr()
+    assert posters["default"] == posters["keep"]
+    assert posters["drop"] != posters["keep"]
