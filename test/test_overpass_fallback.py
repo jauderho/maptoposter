@@ -1,0 +1,686 @@
+"""Offline tests for overpass_fallback: endpoint order, regions, token handling, limits, breaker, threads.
+
+requests.post, osmnx's /status check and its DNS pinning are replaced by fakes;
+the conftest blocks sockets as a safety net.
+"""
+
+import importlib.metadata
+import json
+import logging
+import threading
+import time
+from collections import OrderedDict
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+
+import osmnx as ox
+import pytest
+import requests
+from osmnx import _http, _overpass
+from osmnx._errors import InsufficientResponseError
+from requests.structures import CaseInsensitiveDict
+
+import overpass_fallback as of
+import street_network
+
+TOKEN = "tok-SECRET-1234567890"
+PRIMARY = "https://overpass-api.de/api/interpreter"
+DRESEL_EU = "https://ovp.dresel.systems/api/interpreter"
+COFFEE = "https://overpass.private.coffee/api/interpreter"
+CH = "https://api.overpass.ch/v1/interpreter"
+
+# A small square in Berlin (lat lon pairs, as osmnx writes them).
+BERLIN = "52.500000 13.300000 52.500000 13.500000 52.600000 13.500000 52.600000 13.300000 52.500000 13.300000"
+# Honolulu: inside no dresel region.
+HONOLULU = "21.250000 -157.900000 21.250000 -157.800000 21.350000 -157.800000 21.350000 -157.900000 21.250000 -157.900000"
+
+EMPTY_RESULT: dict[str, object] = {"version": 0.6, "generator": "Overpass API", "elements": []}
+NODE_RESULT: dict[str, object] = {"version": 0.6, "elements": [{"type": "node", "id": 1, "lat": 52.5, "lon": 13.4}]}
+
+
+def _query(coords: str = BERLIN, value: str = "park") -> str:
+    return _overpass._create_overpass_features_query(coords, {"leisure": value})
+
+
+def _data(coords: str = BERLIN, value: str = "park") -> OrderedDict[str, str]:
+    return OrderedDict(data=_query(coords, value))
+
+
+def _response(status: int, body: object, headers: dict[str, str] | None = None, url: str = PRIMARY) -> requests.Response:
+    r = requests.Response()
+    r.status_code = status
+    r._content = body if isinstance(body, bytes) else json.dumps(body).encode()
+    r.headers = CaseInsensitiveDict(headers or {})
+    r.url = url
+    r.reason = "fake"
+    return r
+
+
+type Reply = requests.Response | BaseException
+type Script = Callable[[str, str], Reply]
+
+
+@dataclass
+class _Call:
+    url: str
+    query: str
+    headers: dict[str, str]
+    kwargs: dict[str, object]
+
+
+@dataclass
+class FakePost:
+    """requests.post stand-in: script(url, query) gives the reply; every call is recorded."""
+
+    script: Script
+    calls: list[_Call] = field(default_factory=list)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def __call__(self, url: str, data: dict[str, str], headers: dict[str, str], **kwargs: object) -> requests.Response:
+        with self.lock:
+            self.calls.append(_Call(url, data["data"], dict(headers), kwargs))
+        reply = self.script(url, data["data"])
+        if isinstance(reply, BaseException):
+            raise reply
+        reply.url = url
+        return reply
+
+    def urls(self) -> list[str]:
+        return [c.url for c in self.calls]
+
+
+class FakeClock:
+    """monotonic/sleep pair: sleeping advances the clock instantly."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+        self.sleeps: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+WALL = datetime(2026, 11, 28, 12, 0, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def clock() -> FakeClock:
+    return FakeClock()
+
+
+@pytest.fixture
+def runtime(clock: FakeClock) -> of.Runtime:
+    return of.Runtime(monotonic=clock.monotonic, sleep=clock.sleep, wall=lambda: WALL)
+
+
+@pytest.fixture(autouse=True)
+def _osmnx_offline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No /status request and no DNS lookup; no token from the developer's shell."""
+    monkeypatch.setattr(_overpass, "_get_overpass_pause", lambda _base, **_kw: 0.0)
+    monkeypatch.setattr(_http, "_config_dns", lambda _url: None)
+    monkeypatch.delenv(of.TOKEN_ENV, raising=False)
+    of.set_primary_url(None)
+
+
+def _install_post(monkeypatch: pytest.MonkeyPatch, script: Script) -> FakePost:
+    fake = FakePost(script)
+    monkeypatch.setattr(requests, "post", fake)
+    return fake
+
+
+def _config(token: str | None = TOKEN) -> of.FallbackConfig:
+    return of.FallbackConfig(primary_url="https://overpass-api.de/api", token=token, token_source="environment" if token else None)
+
+
+@pytest.fixture
+def fallback(runtime: of.Runtime) -> Iterator[of.OverpassFallback]:
+    with of.installed(_config(), runtime) as fb:
+        assert fb is not None
+        yield fb
+
+
+def _cache_key(data: OrderedDict[str, str], base: str = PRIMARY) -> str:
+    return str(requests.Request("GET", base, params=data).prepare().url)
+
+
+# --- Parity with osmnx ---
+
+
+def test_primary_post_matches_osmnx_and_is_cached_under_its_key(monkeypatch: pytest.MonkeyPatch, runtime: of.Runtime) -> None:
+    fake = _install_post(monkeypatch, lambda _u, _q: _response(200, NODE_RESULT))
+    data = _data()
+    monkeypatch.setattr(ox.settings, "use_cache", False)
+    expected = _overpass._overpass_request(data)  # osmnx's own function
+    monkeypatch.setattr(ox.settings, "use_cache", True)
+    with of.installed(_config(token=None), runtime):
+        got = _overpass._overpass_request(data)
+
+    assert got == expected == NODE_RESULT
+    osmnx_call, our_call = fake.calls
+    assert (our_call.url, our_call.query, our_call.headers, our_call.kwargs) == (
+        osmnx_call.url,
+        osmnx_call.query,
+        osmnx_call.headers,
+        osmnx_call.kwargs,
+    )
+    assert _http._retrieve_from_cache(_cache_key(data)) == NODE_RESULT
+
+
+def test_installed_restores_osmnx_and_the_primary_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    original = _overpass._overpass_request
+    old_url = ox.settings.overpass_url
+    of.set_primary_url("https://example.test/api")
+    try:
+        with of.installed() as fb:
+            assert fb is not None
+            assert ox.settings.overpass_url == "https://example.test/api"
+            assert fb.config.primary_url == "https://example.test/api"
+            assert _overpass._overpass_request == fb.request
+    finally:
+        of.set_primary_url(None)
+    assert _overpass._overpass_request is original
+    assert ox.settings.overpass_url == old_url
+
+
+def test_unverified_osmnx_leaves_osmnx_alone(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    monkeypatch.setattr(importlib.metadata, "version", lambda _name: "9.9.9")
+    original = _overpass._overpass_request
+    with caplog.at_level(logging.WARNING, logger=of.logger.name), of.installed() as fb:
+        assert fb is None
+        assert _overpass._overpass_request is original
+    assert "Overpass fallback unavailable (osmnx 9.9.9 is installed" in caplog.text
+
+
+# --- Order and regions ---
+
+
+def test_fallback_order_and_one_warning_per_fallback(
+    monkeypatch: pytest.MonkeyPatch, fallback: of.OverpassFallback, caplog: pytest.LogCaptureFixture
+) -> None:
+    def script(url: str, _q: str) -> Reply:
+        replies: dict[str, Reply] = {
+            PRIMARY: requests.ConnectionError("refused"),
+            DRESEL_EU: _response(503, b"<html>busy</html>"),
+            COFFEE: _response(200, b"<p><strong>Error</strong>: runtime error: open64: 0 Success /osm3s_v0.7 duplicate_query</p>"),
+            CH: _response(200, NODE_RESULT),
+        }
+        return replies[url]
+
+    fake = _install_post(monkeypatch, script)
+    data = _data()
+    with caplog.at_level(logging.DEBUG, logger=of.logger.name):
+        assert _overpass._overpass_request(data) == NODE_RESULT
+    assert fake.urls() == [PRIMARY, DRESEL_EU, COFFEE, CH]
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings == [
+        "⚠ Overpass overpass-api.de/api failed (ConnectionError); trying ovp.dresel.systems/api",
+        "⚠ Overpass ovp.dresel.systems/api failed (HTTP 503); trying overpass.private.coffee/api",
+        "⚠ Overpass overpass.private.coffee/api failed (runtime error: open64: 0 Success /osm3s_v0.7 duplicate_query); trying api.overpass.ch/v1",
+    ]
+    assert "Overpass api.overpass.ch/v1: attempt 1, HTTP 200" in caplog.text
+    # The fallback's data is cached under the primary's (osmnx's) key.
+    assert _http._retrieve_from_cache(_cache_key(data)) == NODE_RESULT
+    assert len(fake.calls) == 4
+    assert _overpass._overpass_request(data) == NODE_RESULT
+    assert len(fake.calls) == 4, "second request served from the cache"
+
+
+def test_fallback_headers_identify_the_app_and_only_overpass_ch_gets_the_token(
+    monkeypatch: pytest.MonkeyPatch, fallback: of.OverpassFallback
+) -> None:
+    fake = _install_post(monkeypatch, lambda url, _q: _response(200, NODE_RESULT) if url == CH else _response(503, b""))
+    _overpass._overpass_request(_data())
+    by_url = {c.url: c.headers for c in fake.calls}
+    assert by_url[PRIMARY]["User-Agent"] == ox.settings.http_user_agent
+    for url in (DRESEL_EU, COFFEE, CH):
+        assert by_url[url]["User-Agent"].startswith(of.USER_AGENT_PREFIX)
+    assert by_url[CH][of.OVERPASS_CH_KEY_HEADER] == TOKEN
+    assert all(of.OVERPASS_CH_KEY_HEADER not in h for u, h in by_url.items() if u != CH)
+    assert all(TOKEN not in c.url for c in fake.calls)
+
+
+def test_no_token_and_no_region_leave_primary_and_private_coffee() -> None:
+    chain = _config(token=None).endpoints(of.query_bbox(_query(HONOLULU)))
+    assert [e.interpreter_url for e in chain] == [PRIMARY, COFFEE]
+    chain = _config().endpoints(None)
+    assert [e.interpreter_url for e in chain] == [PRIMARY, COFFEE, CH]
+
+
+def test_primary_override_equal_to_a_mirror_is_not_tried_twice() -> None:
+    config = of.FallbackConfig(primary_url="https://overpass.private.coffee/api")
+    assert [e.interpreter_url for e in config.endpoints(None)] == [COFFEE]
+
+
+def _square(lat: float, lon: float, half: float = 0.1) -> of.Bbox:
+    return (lat - half, lat + half, of._normalize_lon(lon - half), of._normalize_lon(lon + half))
+
+
+@pytest.mark.parametrize(
+    ("lat", "lon", "region"),
+    [
+        (52.52, 13.40, "Europe"),  # Berlin
+        (38.72, -9.14, "Europe"),  # Lisbon
+        (35.90, 14.51, "Europe"),  # Valletta
+        (37.98, 23.73, "Europe"),  # Athens
+        (40.71, -74.01, "North America"),  # New York
+        (19.43, -99.13, "North America"),  # Mexico City
+        (25.76, -80.19, "North America"),  # Miami
+        (61.22, -149.90, "North America"),  # Anchorage
+        (14.63, -90.51, "Central America"),  # Guatemala City
+        (8.98, -79.52, "Central America"),  # Panama City
+        (23.11, -82.37, "Central America"),  # Havana
+        (4.71, -74.07, "South America"),  # Bogota
+        (-23.55, -46.63, "South America"),  # Sao Paulo
+        (-54.80, -68.30, "South America"),  # Ushuaia
+        (35.68, 139.69, "Asia"),  # Tokyo
+        (43.06, 141.35, "Asia"),  # Sapporo
+        (1.35, 103.82, "Asia"),  # Singapore
+        (32.08, 34.78, "Asia"),  # Tel Aviv
+        (25.20, 55.27, "Asia"),  # Dubai
+        (-1.29, 36.82, "Africa"),  # Nairobi
+        (36.81, 10.18, "Africa"),  # Tunis
+        (30.04, 31.24, "Africa"),  # Cairo
+        (-33.87, 151.21, "Oceania"),  # Sydney
+        (-36.85, 174.76, "Oceania"),  # Auckland
+        (-18.14, 178.44, "Oceania"),  # Suva
+        (-43.95, -176.55, "Oceania"),  # Chatham Islands (west of 180)
+    ],
+)
+def test_dresel_region_of_cities(lat: float, lon: float, region: str) -> None:
+    found = of.dresel_region(_square(lat, lon))
+    assert found is not None and found.name == region
+
+
+@pytest.mark.parametrize(
+    ("lat", "lon"),
+    [
+        (55.76, 37.62),  # Moscow: Russia is no Geofabrik continent here
+        (41.01, 28.98),  # Istanbul: east of the Europe box
+        (54.71, 20.51),  # Kaliningrad: excluded enclave
+        (43.12, 131.89),  # Vladivostok
+        (21.31, -157.86),  # Honolulu
+        (44.65, -63.57),  # Halifax: east of the North America box
+        (35.17, 33.36),  # Nicosia: Cyprus between Europe and Asia
+        (35.77, -5.80),  # Tangier: Morocco next to Spain
+        (-27.11, -109.35),  # Easter Island (Chile, Pacific)
+        (4.92, -52.33),  # Cayenne: French Guiana
+        (64.15, -21.94),  # Reykjavik
+        (0.0, -30.0),  # open Atlantic
+    ],
+)
+def test_no_dresel_region_where_the_extract_is_unclear(lat: float, lon: float) -> None:
+    assert of.dresel_region(_square(lat, lon)) is None
+
+
+def test_area_straddling_a_box_edge_gets_no_region() -> None:
+    # Europe's main box ends at 27.0 E; a city box across it is not "clearly inside".
+    assert of.dresel_region(_square(50.0, 26.95)) is None
+    assert of.dresel_region(_square(50.0, 26.85)) is not None
+    # Boundaries count as inside.
+    assert of.dresel_region((50.0, 50.1, 26.9, 27.0)) is not None
+
+
+def test_region_boxes_never_overlap_across_regions() -> None:
+    for i, a in enumerate(of.DRESEL_REGIONS):
+        for b in of.DRESEL_REGIONS[i + 1 :]:
+            for box_a in a.boxes:
+                for box_b in b.boxes:
+                    assert not of.bbox_overlaps(box_a, box_b), (a.name, box_a, b.name, box_b)
+
+
+def test_antimeridian_query_bbox_and_region() -> None:
+    # Taveuni, Fiji, across 180 degrees (osmnx may write 180.05 as is).
+    coords = "-16.900000 179.900000 -16.900000 180.050000 -16.800000 180.050000 -16.800000 179.900000 -16.900000 179.900000"
+    bbox = of.query_bbox(_query(coords))
+    assert bbox is not None
+    south, north, west, east = bbox
+    assert (south, north, west) == (-16.9, -16.8, 179.9)
+    assert east == pytest.approx(-179.95)
+    region = of.dresel_region(bbox)
+    assert region is not None and region.name == "Oceania"
+    assert of._lon_inside(179.9, -179.95, 156.0, -130.0)
+    assert not of._lon_inside(179.9, -179.95, 112.5, 154.0)
+    assert not of._lon_inside(-130.5, -129.5, 156.0, -130.0), "crosses the east edge"
+
+
+def test_query_bbox_reads_network_queries_and_rejects_garbage() -> None:
+    network_query = f'[out:json];(way["highway"](poly:{BERLIN!r});>;);out;'
+    assert of.query_bbox(network_query) == (52.5, 52.6, 13.3, 13.5)
+    assert of.query_bbox("[out:json];node(1);out;") is None
+    assert of.query_bbox("(poly:'52.5 13.3 52.6')") is None
+    assert of.query_bbox("(poly:'52.5 abc')") is None
+
+
+def test_dryrun_bbox_contains_the_osmnx_query_polygon() -> None:
+    point, dist = (52.52, 13.40), 6000.0
+    _, buffered = street_network.query_polygons(point, dist)
+    west, south, east, north = buffered.bounds
+    assert of.bbox_inside((south, north, west, east), of.bbox_around(point, dist))
+
+
+# --- Token ---
+
+
+def test_parse_dotenv_subset() -> None:
+    text = "\n".join(
+        [
+            "# comment",
+            "",
+            "PLAIN=abc",
+            "SPACED = def  # trailing comment",
+            "export EXPORTED=ghi",
+            "DOUBLE=\"with # hash\"  # comment",
+            "SINGLE='x y'",
+            "HASHED=a#b",
+            "NOEQUALS",
+            "=novalue",
+            "EMPTY=",
+            "PLAIN=last",
+            "UNCLOSED=\"abc",
+        ]
+    )
+    assert of.parse_dotenv(text) == {
+        "PLAIN": "last",
+        "SPACED": "def",
+        "EXPORTED": "ghi",
+        "DOUBLE": "with # hash",
+        "SINGLE": "x y",
+        "HASHED": "a#b",
+        "EMPTY": "",
+        "UNCLOSED": '"abc',
+    }
+
+
+def test_token_from_env_wins_over_dotenv(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_text(f'{of.TOKEN_ENV}="from-file"\n', encoding="utf-8")
+    assert of.load_token({of.TOKEN_ENV: " from-env "}, tmp_path) == ("from-env", "environment")
+    assert of.load_token({}, tmp_path) == ("from-file", ".env")
+    assert of.load_token({of.TOKEN_ENV: ""}, tmp_path) == ("from-file", ".env")
+
+
+def test_token_absent(tmp_path: Path) -> None:
+    assert of.load_token({}, tmp_path) is None
+    (tmp_path / ".env").write_text("OTHER=1\n", encoding="utf-8")
+    assert of.load_token({}, tmp_path) is None
+    config = of.FallbackConfig.from_environment("https://overpass-api.de/api", environ={}, cwd=tmp_path)
+    assert config.token is None
+    assert CH not in [e.interpreter_url for e in config.endpoints(None)]
+
+
+def test_token_never_in_logs_errors_urls_or_cache(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    runtime: of.Runtime,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (tmp_path / ".env").write_text(f"{of.TOKEN_ENV}={TOKEN}\n", encoding="utf-8")
+    config = of.FallbackConfig.from_environment("https://overpass-api.de/api", environ={}, cwd=tmp_path)
+    assert config.token == TOKEN
+    assert TOKEN not in repr(config) and TOKEN not in repr(config.endpoints(None))
+    monkeypatch.setattr(ox.settings, "log_console", True)  # osmnx prints its log lines
+
+    def script(url: str, _q: str) -> Reply:
+        if url == CH:
+            # An error whose text holds the token, as a header-validation error would.
+            return requests.ConnectionError(f"bad header value {TOKEN!r} for {url}")
+        return _response(503, f"<html>{TOKEN}</html>".encode())
+
+    caplog.set_level(logging.DEBUG)  # every logger, urllib3 and osmnx included
+    with of.installed(config, runtime):
+        _install_post(monkeypatch, lambda _u, _q: _response(200, NODE_RESULT))
+        assert _overpass._overpass_request(_data(value="garden")) == NODE_RESULT  # writes the cache
+        fake = _install_post(monkeypatch, script)
+        with pytest.raises(of.OverpassUnavailableError) as err:
+            _overpass._overpass_request(_data())
+    assert config.describe(None).endswith("skipped: ovp.dresel.systems (area unknown until coordinates are known)")
+    assert "token from .env" in config.describe(None)
+
+    assert [c.url for c in fake.calls] == [PRIMARY, DRESEL_EU, COFFEE, CH]
+    out = capsys.readouterr()
+    for text in (caplog.text, out.out, out.err, str(err.value), repr(err.value), config.describe(None)):
+        assert TOKEN not in text
+    for path in Path(ox.settings.cache_folder).rglob("*"):
+        assert TOKEN not in path.name
+        assert TOKEN not in path.read_text(encoding="utf-8")
+    assert "api.overpass.ch/v1: ConnectionError" in str(err.value)
+
+
+# --- Failure handling ---
+
+
+def test_429_with_retry_after_retries_once_on_the_same_endpoint(
+    monkeypatch: pytest.MonkeyPatch, fallback: of.OverpassFallback, clock: FakeClock
+) -> None:
+    replies = iter([_response(429, b"", {"Retry-After": "7"}), _response(200, NODE_RESULT)])
+    fake = _install_post(monkeypatch, lambda _u, _q: next(replies))
+    assert _overpass._overpass_request(_data()) == NODE_RESULT
+    assert fake.urls() == [PRIMARY, PRIMARY]
+    assert clock.sleeps == [7.0]
+
+
+def test_429_without_retry_after_waits_like_osmnx_then_falls_back(
+    monkeypatch: pytest.MonkeyPatch, fallback: of.OverpassFallback, clock: FakeClock
+) -> None:
+    fake = _install_post(monkeypatch, lambda url, _q: _response(429, b"") if url == PRIMARY else _response(200, NODE_RESULT))
+    assert _overpass._overpass_request(_data()) == NODE_RESULT
+    assert fake.urls() == [PRIMARY, PRIMARY, DRESEL_EU]
+    assert clock.sleeps == [of.DEFAULT_RETRY_WAIT_S]
+    assert fallback.runtime.cooling_down(fallback.config.primary())
+
+
+def test_long_retry_after_falls_back_at_once_and_cools_down_that_long(
+    monkeypatch: pytest.MonkeyPatch, fallback: of.OverpassFallback, clock: FakeClock
+) -> None:
+    def script(url: str, _q: str) -> Reply:
+        return _response(429, {"error": "quota_exceeded"}, {"Retry-After": "3600"}) if url == PRIMARY else _response(200, NODE_RESULT)
+
+    fake = _install_post(monkeypatch, script)
+    _overpass._overpass_request(_data())
+    assert fake.urls() == [PRIMARY, DRESEL_EU]
+    assert clock.sleeps == []
+    clock.now += of.COOLDOWN_S + 1  # past the cooldown, not past Retry-After
+    assert fallback.runtime.cooling_down(fallback.config.primary())
+    clock.now += 3600
+    assert not fallback.runtime.cooling_down(fallback.config.primary())
+
+
+def test_retry_after_formats() -> None:
+    assert of.retry_after_seconds("120", WALL) == 120.0
+    assert of.retry_after_seconds(" 1.5 ", WALL) == 1.5
+    assert of.retry_after_seconds("Sat, 28 Nov 2026 12:00:30 GMT", WALL) == 30.0
+    assert of.retry_after_seconds("Sat, 28 Nov 2026 11:00:00 GMT", WALL) == 0.0
+    for bad in (None, "", "soon", "-5", "nan"):
+        assert of.retry_after_seconds(bad, WALL) is None
+
+
+def test_html_error_body_falls_back_without_tripping(monkeypatch: pytest.MonkeyPatch, fallback: of.OverpassFallback) -> None:
+    html = b"<html><body><p><strong>Error</strong>: runtime error: Query timed out in \"query\" at line 1 after 26 seconds.</p></body></html>"
+    fake = _install_post(monkeypatch, lambda url, _q: _response(200, html) if url == PRIMARY else _response(200, NODE_RESULT))
+    assert _overpass._overpass_request(_data()) == NODE_RESULT
+    assert fake.urls() == [PRIMARY, DRESEL_EU]
+    assert not fallback.runtime.cooling_down(fallback.config.primary()), "a query-specific error is no endpoint failure"
+    _overpass._overpass_request(_data(value="garden"))
+    assert fake.urls()[2] == PRIMARY
+
+
+def test_json_remark_falls_back_and_is_returned_only_if_all_fail(monkeypatch: pytest.MonkeyPatch, fallback: of.OverpassFallback) -> None:
+    remark = {"elements": [], "remark": "runtime error: Query run out of memory using about 2048 MB of RAM."}
+    fake = _install_post(monkeypatch, lambda url, _q: _response(200, remark) if url == PRIMARY else _response(200, NODE_RESULT))
+    assert _overpass._overpass_request(_data()) == NODE_RESULT
+    assert fake.urls() == [PRIMARY, DRESEL_EU]
+
+    fake = _install_post(monkeypatch, lambda url, _q: _response(200, remark) if url == PRIMARY else _response(503, b""))
+    data = _data(value="garden")
+    assert _overpass._overpass_request(data) == remark, "osmnx's behaviour: the remark result goes back to the caller"
+    assert fake.urls() == [PRIMARY, DRESEL_EU, COFFEE, CH]
+    assert _http._retrieve_from_cache(_cache_key(data)) is None, "a remark result is never cached"
+
+
+def test_json_without_elements_falls_back(monkeypatch: pytest.MonkeyPatch, fallback: of.OverpassFallback) -> None:
+    error = {"error": "rate_limited", "message": "slow down"}
+    fake = _install_post(monkeypatch, lambda url, _q: _response(200, error) if url == PRIMARY else _response(200, NODE_RESULT))
+    assert _overpass._overpass_request(_data()) == NODE_RESULT
+    assert fake.urls() == [PRIMARY, DRESEL_EU]
+
+
+def test_empty_result_is_real_data_and_does_not_fall_back(monkeypatch: pytest.MonkeyPatch, fallback: of.OverpassFallback) -> None:
+    fake = _install_post(monkeypatch, lambda _u, _q: _response(200, EMPTY_RESULT))
+    with pytest.raises(InsufficientResponseError, match="No matching features"):
+        ox.features_from_point((52.52, 13.40), tags={"leisure": "park"}, dist=500)
+    assert fake.urls() == [PRIMARY]
+
+
+def test_all_failures_raise_one_error_naming_each_endpoint(monkeypatch: pytest.MonkeyPatch, fallback: of.OverpassFallback) -> None:
+    _install_post(monkeypatch, lambda _u, _q: requests.ReadTimeout("slow"))
+    with pytest.raises(of.OverpassUnavailableError) as err:
+        _overpass._overpass_request(_data())
+    assert str(err.value) == (
+        "all Overpass endpoints failed: overpass-api.de/api: ReadTimeout; ovp.dresel.systems/api: ReadTimeout; "
+        "overpass.private.coffee/api: ReadTimeout; api.overpass.ch/v1: ReadTimeout"
+    )
+
+
+def test_circuit_breaker_skips_a_failed_endpoint_until_the_cooldown_ends(
+    monkeypatch: pytest.MonkeyPatch, fallback: of.OverpassFallback, clock: FakeClock
+) -> None:
+    primary_up = False
+
+    def script(url: str, _q: str) -> Reply:
+        if url == PRIMARY and not primary_up:
+            return requests.ConnectionError("reset")
+        return _response(200, NODE_RESULT)
+
+    fake = _install_post(monkeypatch, script)
+    _overpass._overpass_request(_data(value="a"))
+    _overpass._overpass_request(_data(value="b"))
+    assert fake.urls() == [PRIMARY, DRESEL_EU, DRESEL_EU]
+    primary_up = True
+    clock.now += of.COOLDOWN_S
+    _overpass._overpass_request(_data(value="c"))
+    assert fake.urls()[3:] == [PRIMARY]
+
+
+def test_status_check_failure_and_long_slot_wait_on_a_mirror(
+    monkeypatch: pytest.MonkeyPatch, fallback: of.OverpassFallback, clock: FakeClock
+) -> None:
+    def pause(base: str, **_kw: object) -> float:
+        if base == "https://overpass-api.de/api":
+            raise requests.ConnectTimeout("status")
+        return of.MAX_FALLBACK_PAUSE_S + 1  # dresel: no free slot soon
+
+    monkeypatch.setattr(_overpass, "_get_overpass_pause", pause)
+    fake = _install_post(monkeypatch, lambda _u, _q: _response(200, NODE_RESULT))
+    assert _overpass._overpass_request(_data()) == NODE_RESULT
+    assert fake.urls() == [COFFEE], "primary status timed out, dresel slot too far away"
+    assert clock.sleeps == []
+
+
+def test_primary_waits_for_its_status_slot_like_osmnx(
+    monkeypatch: pytest.MonkeyPatch, fallback: of.OverpassFallback, clock: FakeClock
+) -> None:
+    monkeypatch.setattr(_overpass, "_get_overpass_pause", lambda _base, **_kw: 90.0)
+    fake = _install_post(monkeypatch, lambda _u, _q: _response(200, NODE_RESULT))
+    _overpass._overpass_request(_data())
+    assert fake.urls() == [PRIMARY]
+    assert clock.sleeps == [90.0]
+
+
+# --- Limits ---
+
+
+def test_per_minute_limiter_with_a_fake_clock(clock: FakeClock, runtime: of.Runtime) -> None:
+    ch = _config().endpoints(None)[-1]
+    assert ch.per_minute == 30
+    for _ in range(30):
+        with runtime.slot(ch):
+            clock.now += 0.5
+    assert clock.sleeps == []
+    with runtime.slot(ch):
+        pass
+    # 31st request: wait until the first one (at t=1000) leaves the 60 s window.
+    assert clock.sleeps == [pytest.approx(60.0 - 15.0)]
+    assert clock.now == pytest.approx(1060.0)
+
+
+def test_concurrency_limit_per_endpoint(runtime: of.Runtime) -> None:
+    coffee = _config().endpoints(None)[1]
+    assert coffee.max_concurrent == 3
+    inside = 0
+    peak = 0
+    lock = threading.Lock()
+
+    def work() -> None:
+        nonlocal inside, peak
+        with runtime.slot(coffee):
+            with lock:
+                inside += 1
+                peak = max(peak, inside)
+            time.sleep(0.02)
+            with lock:
+                inside -= 1
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for f in [pool.submit(work) for _ in range(16)]:
+            f.result()
+    assert peak == 3
+
+
+def test_thread_pool_requests_use_their_own_endpoints_without_touching_settings(
+    monkeypatch: pytest.MonkeyPatch, clock: FakeClock
+) -> None:
+    runtime = of.Runtime(monotonic=clock.monotonic, sleep=clock.sleep, cooldown_s=0.0)  # no breaker: deterministic chains
+    settings_url = ox.settings.overpass_url
+    in_flight = 0
+    peak = 0
+    lock = threading.Lock()
+    seen_settings: set[str] = set()
+
+    def script(url: str, query: str) -> Reply:
+        nonlocal in_flight, peak
+        with lock:
+            in_flight += 1
+            peak = max(peak, in_flight)
+            seen_settings.add(ox.settings.overpass_url)
+        time.sleep(0.02)
+        with lock:
+            in_flight -= 1
+        if url == PRIMARY and "odd" in query:
+            return requests.ConnectionError("refused")
+        return _response(200, {"elements": [], "query": query})
+
+    fake = _install_post(monkeypatch, script)
+    names = [f"{'odd' if i % 2 else 'even'}{i}" for i in range(12)]
+    with of.installed(_config(), runtime), ThreadPoolExecutor(max_workers=3) as pool:
+        results = list(pool.map(lambda n: _overpass._overpass_request(_data(value=n)), names))
+
+    assert peak > 1, "requests overlapped"
+    assert seen_settings == {settings_url}
+    assert ox.settings.overpass_url == settings_url
+    for name, result in zip(names, results, strict=True):
+        assert f"'leisure'='{name}'" in str(result["query"]), "each request got its own answer"
+        urls = [c.url for c in fake.calls if f"'leisure'='{name}'" in c.query]
+        assert urls == ([PRIMARY, DRESEL_EU] if name.startswith("odd") else [PRIMARY]), name
+
+
+# --- CLI helpers ---
+
+
+def test_parse_overpass_url() -> None:
+    assert of.parse_overpass_url("https://example.test/api/interpreter") == "https://example.test/api"
+    assert of.parse_overpass_url(" https://example.test/api/ ") == "https://example.test/api"
+    for bad in ("example.test/api", "ftp://example.test/api", "https://"):
+        with pytest.raises(ValueError):
+            of.parse_overpass_url(bad)
+
+
+def test_label_hides_user_info() -> None:
+    assert of._label("https://user:pw@example.test:8443/api/") == "example.test:8443/api"
+
