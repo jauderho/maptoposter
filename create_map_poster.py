@@ -380,6 +380,22 @@ _COMBINED_ROAD_ORDER: tuple[str, ...] = ("default", "residential", "tertiary", "
 # "drop" draws the first of each pair only (see _road_twin_flags).
 type RoadTwins = Literal["keep", "drop"]
 ROAD_TWIN_MODES: tuple[RoadTwins, ...] = ("keep", "drop")
+# Width multipliers for --road-twins drop, in both road render modes. A two-way
+# street drawn twice (keep) blends its anti-aliased edges twice and looks
+# heavier; drawn once it loses ink. Measured on Boston, Hong Kong, New York and
+# Tokyo (noir and forest, road ink = sum of |poster - poster without roads|):
+# without these factors drop keeps 0.86 of the ink of thin roads (mostly
+# two-way), 0.95-0.97 of mid roads and 1.00 of major roads (mostly oneway).
+# With them each class is within 1.2% of keep. Not applied with keep: combined
+# keep is already 2-7% heavier than separate keep.
+_TWIN_DROP_WIDTH_SCALE: frozendict[str, float] = frozendict({
+    "motorway": 1.00,
+    "primary": 1.00,
+    "secondary": 1.04,
+    "tertiary": 1.04,
+    "residential": 1.18,
+    "default": 1.18,
+})
 
 FONTS = load_fonts()
 
@@ -1605,7 +1621,8 @@ def _add_road_artists(
     cap/join style and antialiasing as the LineCollection. Pixels differ only
     where segments overlap (Agg rasterizes the class once, so overlaps blend
     once) and where the class draw order changes which road is on top.
-    road_twins "drop" leaves out the edges flagged in PreparedData["road_twins"].
+    road_twins "drop" leaves out the edges flagged in PreparedData["road_twins"]
+    and scales the widths by _TWIN_DROP_WIDTH_SCALE.
 
     A PathCollection, not a PathPatch: Agg's draw_path simplifies paths of 128
     or more vertices (path.simplify_threshold) and moves road pixels;
@@ -1613,6 +1630,7 @@ def _add_road_artists(
     agg.path.chunksize does not apply to collections.
     """
     road_colors_by_class = _theme_road_colors(theme)
+    widths = {c: w * (_TWIN_DROP_WIDTH_SCALE[c] if road_twins == "drop" else 1.0) for c, w in _BASE_ROAD_WIDTHS.items()}
     classes = prepared["road_classes"]
     draw = ~prepared["road_twins"] if road_twins == "drop" else np.ones(len(classes), dtype=bool)
     logger.debug("Road edges: drawing %d of %d (road twins: %s)", int(draw.sum()), len(classes), road_twins)
@@ -1624,7 +1642,7 @@ def _add_road_artists(
                     [path],
                     facecolors="none",
                     edgecolors=road_colors_by_class[road_class],
-                    linewidths=_BASE_ROAD_WIDTHS[road_class] * scale_factor,
+                    linewidths=widths[road_class] * scale_factor,
                     # A PathCollection defaults to patch.antialiased, a LineCollection to lines.antialiased.
                     antialiaseds=matplotlib.rcParams["lines.antialiased"],
                     zorder=1,
@@ -1636,7 +1654,7 @@ def _add_road_artists(
     edges = None if road_twins == "keep" else np.flatnonzero(draw)
     edge_classes = (classes if edges is None else classes[edges]).tolist()
     edge_colors = [road_colors_by_class[ROAD_CLASSES[c]] for c in edge_classes]
-    edge_widths = np.array([_BASE_ROAD_WIDTHS[c] for c in ROAD_CLASSES])[edge_classes] * scale_factor
+    edge_widths = np.array([widths[c] for c in ROAD_CLASSES])[edge_classes] * scale_factor
 
     line_collection = LineCollection(
         _road_segments(prepared, edges),

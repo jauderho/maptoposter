@@ -380,7 +380,7 @@ def test_separate_drop_draws_only_edges_without_twin_flag() -> None:
     cmp._add_road_artists(ax, prepared, cmp.load_theme("noir"), 1.0, "separate", "drop")
     (collection,) = ax.collections
     assert [np.asarray(p.vertices).tolist() for p in collection.get_paths()] == [A.tolist(), other.tolist()]
-    assert np.asarray(collection.get_linewidth()).tolist() == [0.4, 1.2]
+    assert np.asarray(collection.get_linewidth()).tolist() == pytest.approx([0.4 * 1.18, 1.2])
 
 
 def test_render_poster_road_twins(tmp_path: Path) -> None:
@@ -442,7 +442,7 @@ def test_prepared_v4_bundle_round_trip(tmp_path: Path, monkeypatch: pytest.Monke
 
 @pytest.mark.parametrize("road_render", cmp.ROAD_RENDER_MODES)
 def test_v4_twin_flags_render_like_removing_the_twins(tmp_path: Path, road_render: cmp.RoadRender) -> None:
-    """drop on the full bundle = keep on the edge list without twins (the render-time removal it replaces)."""
+    """drop on the full bundle = the edge list with the twins removed (the render-time removal it replaces)."""
     segments, classes = _random_network(9)
     full = _prepared(segments, classes)
     assert 0 < int(full["road_twins"].sum()) < len(segments)
@@ -452,7 +452,7 @@ def test_v4_twin_flags_render_like_removing_the_twins(tmp_path: Path, road_rende
     theme = cmp.load_theme("noir")
     outputs = []
     cases: tuple[tuple[str, cmp.PreparedData, cmp.RoadTwins], ...] = (
-        ("drop", full, "drop"), ("removed", without, "keep"), ("keep", full, "keep")
+        ("drop", full, "drop"), ("removed", without, "drop"), ("keep", full, "keep")
     )
     for name, data, twins in cases:
         out = tmp_path / f"{name}.png"
@@ -461,3 +461,20 @@ def test_v4_twin_flags_render_like_removing_the_twins(tmp_path: Path, road_rende
         outputs.append(out.read_bytes())
     assert outputs[0] == outputs[1]
     assert outputs[0] != outputs[2]
+
+
+@pytest.mark.parametrize("road_render", cmp.ROAD_RENDER_MODES)
+def test_drop_scales_widths_and_keep_does_not(road_render: cmp.RoadRender) -> None:
+    order = list(cmp._COMBINED_ROAD_ORDER)
+    prepared = _prepared([_seg((i, 0), (i, 1)) for i in range(len(order))], order)
+    widths: dict[str, list[float]] = {}
+    for twins in cmp.ROAD_TWIN_MODES:
+        fig = Figure()
+        ax = fig.add_axes((0.0, 0.0, 1.0, 1.0))
+        cmp._add_road_artists(ax, prepared, cmp.load_theme("noir"), 2.0, road_render, twins)
+        widths[twins] = [w for c in ax.collections for w in np.asarray(c.get_linewidth()).tolist()]
+    # Both modes list the classes in _COMBINED_ROAD_ORDER here (separate: edge order).
+    assert widths["keep"] == [cmp._BASE_ROAD_WIDTHS[c] * 2.0 for c in order]
+    assert widths["drop"] == pytest.approx([cmp._BASE_ROAD_WIDTHS[c] * cmp._TWIN_DROP_WIDTH_SCALE[c] * 2.0 for c in order])
+    assert cmp._TWIN_DROP_WIDTH_SCALE.keys() == cmp._BASE_ROAD_WIDTHS.keys()
+    assert [cmp._TWIN_DROP_WIDTH_SCALE[c] for c in order] == [1.18, 1.18, 1.04, 1.04, 1.0, 1.0]
