@@ -775,6 +775,32 @@ def _cached_streets(key: str) -> object:
         return None
 
 
+def _build_streets(point: tuple[float, float], dist: float) -> street_network.StreetNetwork | None:
+    """
+    Download and build the StreetNetwork, or None (with a warning) when the
+    caller must use ox.graph_from_point: the builder is unavailable, or it
+    failed with an internal error on a valid response.
+
+    Raises:
+        Download errors, and StreetNetworkError for bad street data.
+    """
+    unavailable = street_network.builder_unavailable_reason()
+    if unavailable is not None:
+        logger.warning("⚠ Street network builder unavailable (%s); using osmnx.graph_from_point.", unavailable)
+        return None
+    polygon, buffered = street_network.query_polygons(point, dist)
+    responses = street_network.download_overpass_network(buffered)
+    try:
+        return street_network.build_street_network(responses, buffered, polygon, _highway_rank)
+    except street_network.StreetNetworkError:
+        raise
+    except Exception as e:
+        # A builder bug, not bad data. With ox.settings.use_cache (the
+        # default) osmnx reads the same response from its own cache.
+        logger.warning("⚠ Street network builder failed (%s: %s); using osmnx.graph_from_point.", type(e).__name__, e)
+        return None
+
+
 def fetch_streets(point: tuple[float, float], dist: float) -> Streets | None:
     """
     Fetch the street network from OpenStreetMap.
@@ -810,36 +836,16 @@ def fetch_streets(point: tuple[float, float], dist: float) -> Streets | None:
         logger.info("✓ Using cached street network")
         return cast("MultiDiGraph", legacy)
 
-    streets: Streets | None = None
-    unavailable = street_network.builder_unavailable_reason()
-    if unavailable is None:
-        try:
-            polygon, buffered = street_network.query_polygons(point, dist)
-            responses = street_network.download_overpass_network(buffered)
-        except Exception as e:
-            logger.error("Error while fetching the street network: %s", e)
-            return None
-        try:
-            streets = street_network.build_street_network(responses, buffered, polygon, _highway_rank)
-            key = streets_key
-        except street_network.StreetNetworkError as e:
-            logger.error("Error while fetching the street network: %s", e)
-            return None
-        except Exception as e:
-            # A builder bug, not bad data. With ox.settings.use_cache (the
-            # default) osmnx reads the same response from its own cache.
-            logger.warning(
-                "⚠ Street network builder failed (%s: %s); using osmnx.graph_from_point.", type(e).__name__, e
-            )
-    else:
-        logger.warning("⚠ Street network builder unavailable (%s); using osmnx.graph_from_point.", unavailable)
-    if streets is None:
-        try:
+    streets: Streets | None
+    try:
+        streets = _build_streets(point, dist)
+        key = streets_key
+        if streets is None:
             streets = ox.graph_from_point(point, dist=dist, dist_type='bbox', network_type='all', truncate_by_edge=True)
-        except Exception as e:
-            logger.error("Error while fetching the street network: %s", e)
-            return None
-        key = graph_key
+            key = graph_key
+    except Exception as e:
+        logger.error("Error while fetching the street network: %s", e)
+        return None
     # Rate limit between requests
     time.sleep(0.5)
     try:
