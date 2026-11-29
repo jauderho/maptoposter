@@ -12,6 +12,7 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import geopandas as gpd
@@ -170,7 +171,7 @@ def _feature(way_id: int, nodes: list[int], tags: dict[str, str], coords: list[t
 
 
 def _venice_as_postpass() -> tuple[list[Json], int]:
-    """Venice's Overpass response as Postpass street rows; closed ways come as reversed rings."""
+    """Venice's Overpass response as Postpass street rows; closed ways come as turned, reversed rings."""
     data = load_venice_overpass()
     coords = {e["id"]: (e["lon"], e["lat"]) for e in data["elements"] if e["type"] == "node"}
     ways = [e for e in data["elements"] if e["type"] == "way"]
@@ -180,13 +181,17 @@ def _venice_as_postpass() -> tuple[list[Json], int]:
     for w in ways:
         tags = {k: w["tags"][k] for k in ("highway", "oneway", "junction") if k in w.get("tags", {})}
         points = [coords[n] for n in w["nodes"]]
-        # Reverse a ring only if a node it shares with a line fixes its direction:
-        # not its start/end node, and not its middle one.
-        n = len(w["nodes"])
-        fixes = {w["nodes"][i] for i in range(1, n - 1) if 2 * i != n - 1}
-        ring = w["nodes"][0] == w["nodes"][-1] and bool(in_lines & fixes)
-        rings += ring
-        rows.append(_feature(w["id"], w["nodes"], tags, points[::-1] if ring else points, ring))
+        closed = w["nodes"][0] == w["nodes"][-1]
+        # Turn and reverse a ring (as ST_Boundary may) only if the nodes it shares
+        # with lines leave one start and direction; else Postpass's order is kept.
+        orders = postpass._ring_orders(points) if closed else []
+        fitting = [o for o in orders if all(o[i] == coords[n] for i, n in enumerate(w["nodes"]) if n in in_lines)]
+        turned = len(fitting) == 1 and len(points) > 3
+        rings += turned
+        if turned:
+            points = points[:-1][::-1]
+            points = [*points[2:], *points[:2], points[2]]
+        rows.append(_feature(w["id"], w["nodes"], tags, points, closed))
     rows.reverse()  # Postpass row order is arbitrary
     return rows, rings
 
@@ -236,6 +241,60 @@ def test_consecutive_duplicate_refs_and_a_reversed_ring_on_a_small_area() -> Non
         nodes = {e["id"]: (e["lon"], e["lat"]) for e in elements if e["type"] == "node"}
         assert nodes == {1: (12.0, 45.0), 2: (12.001, 45.0), 3: (12.002, 45.0), 4: (12.003, 45.001), 5: (12.002, 45.002), 6: (12.004, 45.001)}
         assert [e["nodes"] for e in elements if e["type"] == "way"] == [[1, 2, 2, 3], [3, 4, 5, 3], [4, 6]]
+
+
+def test_ring_starting_at_another_vertex_is_turned_back_by_shared_nodes() -> None:
+    """ST_Boundary started this ring at its 3rd vertex and reversed it (seen on live Boston data)."""
+    ring_nodes = [3, 4, 5, 7, 3]
+    true = [(12.002, 45.0), (12.003, 45.001), (12.002, 45.002), (12.001, 45.001), (12.002, 45.0)]
+    given = [true[2], true[1], true[0], true[3], true[2]]
+    spur4 = _feature(30, [4, 6], {"highway": "footway"}, [true[1], (12.004, 45.001)], False)
+    spur7 = _feature(40, [7, 8], {"highway": "footway"}, [true[3], (12.0, 45.001)], False)
+    rows = [*_small(given, ring_nodes), spur4, spur7]
+    nodes = {e["id"]: (e["lon"], e["lat"]) for e in _elements(postpass.overpass_elements(rows)) if e["type"] == "node"}
+    assert [nodes[n] for n in ring_nodes] == true
+
+
+BOSTON_ROWS = Path(__file__).resolve().parent / "fixtures" / "boston" / "postpass_street_rows.json"
+
+
+def _boston_rows() -> list[Json]:
+    """Live Postpass street rows from Boston: the rows two fixes were found on, plus their neighbours."""
+    rows: list[Json] = json.loads(BOSTON_ROWS.read_text(encoding="utf-8"))["rows"]
+    return rows
+
+
+def test_live_boston_ring_that_starts_at_another_vertex() -> None:
+    """Way 236594782 (highway=corridor): ST_Boundary starts its ring 8 vertices on."""
+    rows = _boston_rows()
+    ring = next(r for r in rows if r["properties"]["id"] == 236594782)
+    assert ring["properties"]["ring"] is True
+    nodes = ring["properties"]["nodes"]
+    points = postpass._line_coords(ring["geometry"], 236594782)
+    assert len(nodes) == len(points) == 19
+    located = {e["id"]: (e["lon"], e["lat"]) for e in _elements(postpass.overpass_elements(rows)) if e["type"] == "node"}
+    open_points = points[:-1]
+    assert [located[n] for n in nodes[:-1]] == [open_points[(i - 8) % 18] for i in range(18)]
+    assert located[3468879345] == (-71.0625984, 42.3565122), "as the neighbouring way 854094253 places it"
+
+
+def test_live_boston_way_with_three_nodes_on_two_points() -> None:
+    """Way 1007851123 (highway=steps): 3 nodes, 2 points; the middle node is not shared."""
+    located = {e["id"]: (e["lon"], e["lat"]) for e in _elements(postpass.overpass_elements(_boston_rows())) if e["type"] == "node"}
+    first, second = (-71.0603485, 42.3555392), (-71.0603318, 42.3555296)
+    assert located[9297888023] == first, "anchored by way 778348819"
+    assert located[9297888024] == second
+    # The rule puts the open middle node on the earlier point. Overpass has it on the later
+    # one (with 9297888024); the drawn steps are the same (only a zero-length piece moves).
+    assert located[14421856301] == first
+
+
+def test_ring_orders_cover_every_start_and_direction() -> None:
+    a, b, c = (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)
+    orders = postpass._ring_orders([a, b, c, a])
+    assert orders[0] == [a, b, c, a], "Postpass's own order first"
+    assert len(orders) == 6
+    assert [b, c, a, b] in orders and [a, c, b, a] in orders
 
 
 def test_ring_attached_only_at_its_start_keeps_postpass_order_with_the_same_segments() -> None:

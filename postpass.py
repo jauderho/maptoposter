@@ -38,10 +38,12 @@ street_network.build_street_network.
 Postpass has no node table, so node coordinates come from the way
 geometries: osm2pgsql drops consecutive points at the same location, so the
 node list is matched after dropping consecutive duplicate node refs. A ring
-from postpass_polygon may be reversed; its direction is taken from the
-coordinates of nodes it shares with other ways. A ring that shares only its
-start node (or nothing) keeps Postpass's direction: its unshared nodes may
-then get each other's coordinates, but the drawn segments are the same.
+from postpass_polygon (ST_Boundary of the area) may be reversed and may start
+at another vertex than the way's first node (seen on live data); its
+direction and start are taken from the coordinates of nodes it shares with
+other ways. A ring that shares too few nodes to fix them keeps Postpass's
+order: its unshared nodes may then get each other's coordinates, but the
+drawn segments are the same.
 
 Distinct consecutive nodes at one location are common in real data, and
 osm2pgsql keeps one point for them, so a way can have fewer points than
@@ -463,9 +465,27 @@ def _point_ranges(nodes: list[int], points: list[Coord], known: Mapping[int, Coo
     return earliest, latest
 
 
+def _ring_orders(points: list[Coord]) -> list[list[Coord]]:
+    """
+    Every start vertex and direction of a closed ring of points, Postpass's own order first.
+
+    ST_Boundary of an area can start the ring at any vertex and in either
+    direction, whatever the way's node order.
+    """
+    if len(points) < 3 or points[0] != points[-1]:
+        return [points, points[::-1]]
+    open_ring = points[:-1]
+    orders = []
+    for seq in (open_ring, open_ring[::-1]):
+        for k in range(len(seq)):
+            turned = seq[k:] + seq[:k]
+            orders.append([*turned, turned[0]])
+    return orders
+
+
 def _place(way: _Way, known: dict[int, Coord], chosen: dict[int, Coord]) -> None:
     """
-    Locate way's nodes on its points (a ring may run against its node order).
+    Locate way's nodes on its points (a ring may start anywhere and run either way).
 
     Nodes whose location is the same in every valid alignment go to known
     (anchors for later ways); the others go to chosen. Rule for those: the
@@ -479,7 +499,7 @@ def _place(way: _Way, known: dict[int, Coord], chosen: dict[int, Coord]) -> None
     nodes = _dedupe_consecutive(way.nodes)
     if len(way.coords) > len(nodes):
         raise PostpassError(f"way {way.id}: {len(nodes)} nodes but {len(way.coords)} points")
-    candidates = [way.coords, way.coords[::-1]] if way.ring else [way.coords]
+    candidates = _ring_orders(way.coords) if way.ring else [way.coords]
     fits = [(coords, r) for coords in candidates if (r := _point_ranges(nodes, coords, known)) is not None]
     if not fits:
         raise PostpassError(f"way {way.id}: its points do not match the nodes it shares with other ways")
