@@ -762,6 +762,17 @@ type Streets = street_network.StreetNetwork | MultiDiGraph
 """Street data of one area: a StreetNetwork, or an osmnx graph (legacy cache or fallback)."""
 
 
+def _cached_streets(key: str) -> object:
+    """cache_get for a street network key; an unreadable entry is a miss, with a warning."""
+    try:
+        return cache_get(key)
+    except CacheError as e:
+        # The cause only: a file error's message has the path, which has the coordinates.
+        cause = e.__cause__ or e
+        logger.warning("⚠ Ignoring an unreadable street network cache (%s): %s", _cache_kind(key), type(cause).__name__)
+        return None
+
+
 def fetch_streets(point: tuple[float, float], dist: float) -> Streets | None:
     """
     Fetch the street network from OpenStreetMap.
@@ -771,8 +782,10 @@ def fetch_streets(point: tuple[float, float], dist: float) -> Streets | None:
     the Overpass response that osmnx's own downloader returns, and cached as a
     compact StreetNetwork (streets_v1 key). A graph pickle cached by an older
     version (graph key) is used as is, without a new download. If the
-    installed osmnx lacks what the builder needs, this falls back to
-    ox.graph_from_point (cached under the graph key) with a warning.
+    installed osmnx lacks what the builder needs, or the builder fails with an
+    internal error on a valid response, this falls back to ox.graph_from_point
+    (cached under the graph key) with a warning. An unreadable cache entry is
+    a miss, with a warning.
 
     Args:
         point: (latitude, longitude) tuple for center point
@@ -783,33 +796,48 @@ def fetch_streets(point: tuple[float, float], dist: float) -> Streets | None:
         cached then, so the next run retries)
     """
     streets_key = _streets_key(point, dist)
-    cached = cache_get(streets_key)
+    cached = _cached_streets(streets_key)
     if isinstance(cached, street_network.StreetNetwork):
         logger.info("✓ Using cached street network")
         return cached
     if cached is not None:
         logger.warning("⚠ Ignoring the cached street network: not a StreetNetwork")
     graph_key = _graph_key(point, dist)
-    legacy = cache_get(graph_key)
+    legacy = _cached_streets(graph_key)
     if legacy is not None:
         logger.info("✓ Using cached street network")
         return cast("MultiDiGraph", legacy)
 
+    streets: Streets | None = None
     unavailable = street_network.builder_unavailable_reason()
-    streets: Streets
-    try:
-        if unavailable is None:
+    if unavailable is None:
+        try:
             polygon, buffered = street_network.query_polygons(point, dist)
             responses = street_network.download_overpass_network(buffered)
+        except Exception as e:
+            logger.error("Error while fetching the street network: %s", e)
+            return None
+        try:
             streets = street_network.build_street_network(responses, buffered, polygon, _highway_rank)
             key = streets_key
-        else:
-            logger.warning("⚠ Street network builder unavailable (%s); using osmnx.graph_from_point.", unavailable)
+        except street_network.StreetNetworkError as e:
+            logger.error("Error while fetching the street network: %s", e)
+            return None
+        except Exception as e:
+            # A builder bug, not bad data. With ox.settings.use_cache (the
+            # default) osmnx reads the same response from its own cache.
+            logger.warning(
+                "⚠ Street network builder failed (%s: %s); using osmnx.graph_from_point.", type(e).__name__, e
+            )
+    else:
+        logger.warning("⚠ Street network builder unavailable (%s); using osmnx.graph_from_point.", unavailable)
+    if streets is None:
+        try:
             streets = ox.graph_from_point(point, dist=dist, dist_type='bbox', network_type='all', truncate_by_edge=True)
-            key = graph_key
-    except Exception as e:
-        logger.error("Error while fetching the street network: %s", e)
-        return None
+        except Exception as e:
+            logger.error("Error while fetching the street network: %s", e)
+            return None
+        key = graph_key
     # Rate limit between requests
     time.sleep(0.5)
     try:
