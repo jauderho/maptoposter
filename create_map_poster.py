@@ -1078,12 +1078,13 @@ def _project_road_segments(g: MultiDiGraph) -> tuple[list[np.ndarray], list[str]
     return segments, classes, crs
 
 
+_ROAD_CLASS_RANK: frozendict[str, int] = frozendict({c: i for i, c in enumerate(_BASE_ROAD_WIDTHS)})
+
+
 def _highway_rank(highway: str) -> int:
     """Road-class rank of a highway value (0 = motorway), for street_network's merged edges."""
     return _ROAD_CLASS_RANK[_classify_highway(highway)]
 
-
-_ROAD_CLASS_RANK: frozendict[str, int] = frozendict({c: i for i, c in enumerate(_BASE_ROAD_WIDTHS)})
 
 # Latitude limits of ox.projection.project_gdf's UTM choice (UPS beyond them).
 _UTM_SOUTH_LIMIT = -80
@@ -1118,8 +1119,6 @@ def _project_street_network(net: street_network.StreetNetwork) -> tuple[list[np.
     over every coordinate row, as for edge geometries there). Only the class
     of merged edges with mixed highway values can differ (see street_network).
     """
-    if net.n_nodes == 0:
-        raise ValueError("street network has no nodes")
     n = net.n_nodes
     crs = _street_crs(net.lon[:n], net.lat[:n])
     x, y = Transformer.from_crs(street_network.SOURCE_CRS, crs, always_xy=True).transform(net.lon, net.lat)
