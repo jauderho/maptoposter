@@ -5,8 +5,8 @@ overpass-api.de (osmnx's settings.overpass_url) stays the primary endpoint.
 When a request to it fails, the same query goes to the next endpoint:
 
   endpoint                      limit (client side)                status check
-  overpass-api.de/api           none extra (osmnx /status slots)   osmnx /status
-  ovp.dresel.systems/api[-xx]   4 parallel per region              osmnx /status
+  overpass-api.de/api           none extra (/status slots)         yes
+  ovp.dresel.systems/api[-xx]   4 parallel per region              yes
   overpass.private.coffee/api   3 parallel                         none
   api.overpass.ch/v1            1 parallel, 30 requests/min        none
 
@@ -41,6 +41,14 @@ If every endpoint fails and one of them answered with a remark, that answer is
 returned, as osmnx would (the street builder rejects it; feature layers keep
 osmnx's behaviour). Otherwise OverpassUnavailableError is raised.
 
+Status check: the /status page is read as osmnx reads it, and a slot time it
+names is waited for (at most MAX_FALLBACK_PAUSE_S on a mirror). An
+unreachable status page (refused, reset, DNS, TLS, timeout; connect timeout
+STATUS_CONNECT_TIMEOUT_S) is a hard failure at once: no wait, no POST, and the
+breaker trips. (osmnx would wait 60 s, then POST anyway.) The breaker is
+checked again after a request gets its endpoint slot, so requests queued
+behind a failing one do not each pay for it.
+
 Design (thread safety): maptoposter fetches the street network and the
 feature layers concurrently (ThreadPoolExecutor). osmnx reads the global
 settings.overpass_url inside _overpass._overpass_request, so switching that
@@ -59,7 +67,7 @@ same key, so a later run reads it like primary data, and existing caches stay
 valid. Mirrors can lag the primary by about a day (dresel updates nightly).
 
 Primary-only behaviour is unchanged while the primary works: the same cache
-lookup, osmnx's DNS pinning (_config_dns) and /status pause, the same POST
+lookup, osmnx's DNS pinning (_config_dns) and /status slot wait, the same POST
 (URL, form data, headers, settings.requests_timeout, settings.requests_kwargs)
 and the same cache write. Fallback endpoints skip _config_dns, which pins one
 host process-wide, so that the primary's pin is not replaced.
@@ -137,6 +145,12 @@ MAX_RETRY_WAIT_S: Final = 60.0
 """Longest wait for one retry on the same endpoint; a longer Retry-After falls back at once."""
 MAX_FALLBACK_PAUSE_S: Final = 30.0
 """Longest /status slot wait accepted on a fallback endpoint; longer: try the next one."""
+STATUS_CONNECT_TIMEOUT_S: Final = 5.0
+"""Connect timeout of a /status check (the read timeout is settings.requests_timeout)."""
+STATUS_DEFAULT_PAUSE_S: Final = 60.0
+"""osmnx's pause for a status page it cannot read."""
+STATUS_BUSY_RECHECK_S: Final = 5.0
+"""osmnx's wait before it checks a busy ("Currently running") status page again."""
 COOLDOWN_S: Final = 600.0
 """How long an endpoint is skipped after a hard failure (about one run)."""
 RATE_WINDOW_S: Final = 60.0
@@ -552,6 +566,36 @@ def retry_after_seconds(value: str | None, now: datetime) -> float | None:
     return max(0.0, (when - now).total_seconds())
 
 
+# --- /status ---
+
+
+def status_pause_seconds(text: str, now: datetime) -> float | None:
+    """
+    Slot wait from an Overpass /status page, as osmnx 2.2 _get_overpass_pause reads it.
+
+    The 5th line decides: "<n> slots available now." -> 0; "Slot available
+    after: <UTC time>, ..." -> seconds until then (at least 1); "Currently
+    running ..." -> None (check again after STATUS_BUSY_RECHECK_S); anything
+    else -> STATUS_DEFAULT_PAUSE_S.
+    """
+    try:
+        status = text.split("\n")[4]
+        first = status.split(" ")[0]
+    except IndexError:
+        return STATUS_DEFAULT_PAUSE_S
+    if first.isdigit():
+        return 0.0
+    if first == "Slot":
+        try:
+            when = datetime.strptime(status.split(" ")[3], "%Y-%m-%dT%H:%M:%SZ,").replace(tzinfo=UTC)
+        except (IndexError, ValueError):
+            return STATUS_DEFAULT_PAUSE_S
+        return float(max(math.ceil((when - now).total_seconds()), 1))
+    if first == "Currently":
+        return None
+    return STATUS_DEFAULT_PAUSE_S
+
+
 # --- Limits and circuit breaker ---
 
 
@@ -710,14 +754,38 @@ class OverpassFallback:
         return headers
 
     def _status_pause(self, endpoint: Endpoint) -> float | _Failure:
-        """osmnx's /status slot wait for the endpoint (0 without a status check), or a failure."""
-        if not endpoint.status_check:
+        """
+        The endpoint's /status slot wait (0 without a status check), or a failure.
+
+        Reads the page as osmnx does (status_pause_seconds). Unlike osmnx,
+        which waits 60 s when it cannot reach the page, an unreachable page
+        (connection refused or reset, DNS, TLS, timeout; connect timeout
+        STATUS_CONNECT_TIMEOUT_S) is a hard failure of the endpoint: no wait
+        and no POST, and the breaker trips.
+        """
+        if not endpoint.status_check or not ox_settings.overpass_rate_limit:
             return 0.0
-        try:
-            pause = float(ox_overpass._get_overpass_pause(endpoint.base_url))
-        except requests.RequestException as e:
-            self.runtime.trip(endpoint, 0.0)
-            return _Failure(self._reason(f"status check: {type(e).__name__}"))
+        url = endpoint.base_url.rstrip("/") + "/status"
+        waited = 0.0
+        while True:
+            try:
+                response = requests.get(
+                    url,
+                    headers=self._headers(endpoint),
+                    timeout=(STATUS_CONNECT_TIMEOUT_S, ox_settings.requests_timeout),
+                    **ox_settings.requests_kwargs,
+                )
+            except requests.RequestException as e:
+                self.runtime.trip(endpoint, 0.0)
+                return _Failure(self._reason(f"status check: {type(e).__name__}"))
+            pause = status_pause_seconds(response.text, self.runtime.wall())
+            if pause is not None:
+                break
+            if not endpoint.primary and waited + STATUS_BUSY_RECHECK_S > MAX_FALLBACK_PAUSE_S:
+                return _Failure("busy for too long")
+            logger.debug("Overpass %s: busy; checking the status again in %.0f s", endpoint.label, STATUS_BUSY_RECHECK_S)
+            self.runtime.sleep(STATUS_BUSY_RECHECK_S)
+            waited += STATUS_BUSY_RECHECK_S
         if not endpoint.primary and pause > MAX_FALLBACK_PAUSE_S:
             self.runtime.trip(endpoint, pause)
             return _Failure(f"no free slot for {pause:.0f} s")
@@ -729,6 +797,9 @@ class OverpassFallback:
         while True:
             attempt += 1
             with self.runtime.slot(endpoint):
+                # Again after the slot: another request may have tripped the breaker meanwhile.
+                if self.runtime.cooling_down(endpoint):
+                    return _Failure("cooling down")
                 if endpoint.primary:
                     ox_http._config_dns(endpoint.base_url)
                 pause = self._status_pause(endpoint)
@@ -737,6 +808,8 @@ class OverpassFallback:
                 if pause > 0:
                     logger.debug("Overpass %s: waiting %.0f s for a free slot", endpoint.label, pause)
                     self.runtime.sleep(pause)
+                    if self.runtime.cooling_down(endpoint):
+                        return _Failure("cooling down")
                 start = self.runtime.monotonic()
                 try:
                     response = requests.post(
@@ -813,7 +886,6 @@ def unavailable_reason() -> str | None:
     if params != ["data"]:
         return f"osmnx._overpass._overpass_request has parameters {params}"
     needed = (
-        (ox_overpass, "_get_overpass_pause"),
         (ox_http, "_retrieve_from_cache"),
         (ox_http, "_save_to_cache"),
         (ox_http, "_get_http_headers"),
