@@ -343,6 +343,44 @@ def test_malformed_elements_are_rejected() -> None:
             run_builder([{"elements": [grid_node(5, 1, 1), bad]}])
 
 
+def _valid_elements() -> list[Json]:
+    return [grid_node(1, 1, 1), grid_node(2, 2, 2), grid_node(12, 3, 3), way(10, [1, 2, 12], highway="residential")]
+
+
+@pytest.mark.parametrize(
+    ("index", "field", "value"),
+    [
+        (0, "id", 1.7),            # int64 conversion would truncate it to 1 (a collision)
+        (0, "id", 1.0),
+        (0, "id", "1"),
+        (0, "id", None),
+        (0, "id", 2**63),          # outside int64: OverflowError in numpy
+        (0, "id", -(2**63) - 1),
+        (3, "id", 2**64),
+        (3, "id", 10.5),
+        (0, "lat", "45.0"),        # numpy would parse the string
+        (0, "lon", None),
+        (0, "lon", [12.0]),
+        (3, "nodes", "12"),        # a string iterates as ["1", "2"]
+        (3, "nodes", [1, 2, 12.0]),
+        (3, "nodes", [1, "2", 12]),
+        (3, "nodes", [1, 2, 2**63]),
+        (3, "nodes", {"1": 0, "2": 0}),
+    ],
+    ids=lambda v: repr(v)[:12],
+)
+def test_wrongly_typed_element_fields_are_rejected(index: int, field: str, value: object) -> None:
+    """Ids and node refs must be JSON integers in the int64 range, lat/lon JSON numbers.
+
+    osmnx keeps ids >= 2**63 as Python ints; OSM ids are far below that, so the
+    builder (int64 arrays) rejects them instead of matching osmnx there."""
+    run_builder([response(*_valid_elements())])
+    els = _valid_elements()
+    els[index][field] = value
+    with pytest.raises(sn.OverpassResponseError):
+        run_builder([response(*els)])
+
+
 def test_missing_private_api_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delattr(_overpass, "_download_overpass_network")
     assert "missing" in (sn.builder_unavailable_reason() or "")

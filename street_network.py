@@ -336,6 +336,30 @@ def _dedupe_last_value(ids: Int64Array) -> tuple[Int64Array, Int64Array]:
     return first[by_first].astype(np.int64), last[by_first].astype(np.int64)
 
 
+def _int64s(values: list[object], what: str) -> Int64Array:
+    """
+    values as an int64 array; OverpassResponseError unless each is an integer in the int64 range.
+
+    np.array infers the type in C, so this costs no Python per element: a
+    float, string or None makes the array float, str or object, and an int
+    outside int64 makes it uint64, float or object. (np.fromiter(..., int64)
+    would truncate 1.7 to 1 and parse "12".) osmnx keeps ids >= 2**63 as
+    Python ints; OSM ids are far below that, so they are rejected here.
+    """
+    a = np.array(values)
+    if len(values) and (a.dtype.kind != "i" or a.ndim != 1):
+        raise OverpassResponseError(f"Overpass {what} are not all integers in the int64 range")
+    return a.astype(np.int64, copy=False)
+
+
+def _float64s(values: list[object], what: str) -> FloatArray:
+    """values as a float64 array; OverpassResponseError unless each is a JSON number (not a string)."""
+    a = np.array(values)
+    if len(values) and (a.dtype.kind not in "if" or a.ndim != 1):
+        raise OverpassResponseError(f"Overpass {what} are not all numbers")
+    return a.astype(np.float64, copy=False)
+
+
 def _parse(responses: Iterable[OverpassResponse], highway_codes: dict[str, int]) -> _Graph:
     """graph._create_graph without networkx: nodes, then one edge per way node pair."""
     node_ids: list[Int64Array] = []
@@ -349,12 +373,14 @@ def _parse(responses: Iterable[OverpassResponse], highway_codes: dict[str, int])
             if not isinstance(elements, list):
                 raise OverpassResponseError("Overpass response has no 'elements' list")
             nodes = [e for e in elements if e["type"] == "node"]
-            node_ids.append(np.fromiter(map(get_id, nodes), dtype=np.int64, count=len(nodes)))
-            node_lon.append(np.fromiter(map(get_lon, nodes), dtype=np.float64, count=len(nodes)))
-            node_lat.append(np.fromiter(map(get_lat, nodes), dtype=np.float64, count=len(nodes)))
+            node_ids.append(_int64s(list(map(get_id, nodes)), "node ids"))
+            node_lon.append(_float64s(list(map(get_lon, nodes)), "node lon values"))
+            node_lat.append(_float64s(list(map(get_lat, nodes)), "node lat values"))
             way_elements = [e for e in elements if e["type"] == "way"]
-            ways.update(zip(map(get_id, way_elements), way_elements))  # same as ways[id] = e in order
-    except (KeyError, TypeError, ValueError) as e:
+            way_ids = list(map(get_id, way_elements))
+            _int64s(way_ids, "way ids")
+            ways.update(zip(way_ids, way_elements))  # same as ways[id] = e in order
+    except (KeyError, TypeError, ValueError, OverflowError) as e:
         raise OverpassResponseError(f"malformed Overpass element: {e!r}") from e
 
     ids = np.concatenate(node_ids) if node_ids else np.empty(0, dtype=np.int64)
@@ -411,10 +437,13 @@ def _way_edges(
     n_ways = len(ways)
     try:
         hw_code, oneway, reverse = _way_tags(ways, highway_codes)
-        node_lists = [cast("list[int]", w["nodes"]) for w in ways]
-        lengths = np.fromiter(map(len, node_lists), dtype=np.int64, count=n_ways)
-        refs = np.fromiter(itertools.chain.from_iterable(node_lists), dtype=np.int64, count=int(lengths.sum()))
-    except (KeyError, TypeError, ValueError) as e:
+        node_lists = [w["nodes"] for w in ways]
+        if not all(type(n) is list for n in node_lists):
+            raise OverpassResponseError("an Overpass way has 'nodes' that are not a JSON list")
+        lists = cast("list[list[object]]", node_lists)
+        lengths = np.fromiter(map(len, lists), dtype=np.int64, count=n_ways)
+        refs = _int64s(list(itertools.chain.from_iterable(lists)), "way node refs")
+    except (KeyError, TypeError, ValueError, OverflowError) as e:
         raise OverpassResponseError(f"malformed Overpass way: {e!r}") from e
 
     way_of = np.repeat(np.arange(n_ways, dtype=np.int64), lengths)
