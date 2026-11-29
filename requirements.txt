@@ -28,12 +28,9 @@ pyparsing==3.3.3
 pyproj==3.8.0
 pytest==9.2.0
 python-dateutil==4.0.0
-pytz==2026.6
 requests==2.34.2
-scipy==1.18.1
 types-requests==2.33.0.20261030
 shapely==2.2.0
-six==1.17.0
 tqdm==4.70.1
 tzdata==2026.6
 urllib3==2.8.0
