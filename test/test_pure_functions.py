@@ -356,9 +356,10 @@ def test_save_png_rgb_matches_matplotlib_rgba_png(tmp_path: Path) -> None:
 @pytest.mark.parametrize(("bg", "mode"), [("#123456", "RGB"), ("#12345680", "RGBA")])
 def test_render_poster_png_drops_alpha_only_for_opaque_background(tmp_path: Path, bg: str, mode: str) -> None:
     prepared = cast(cmp.PreparedData, {
-        "segments": [np.array([[0.0, 0.0], [1.0, 1.0]])],
-        "classes": ["primary"],
-        "base_widths": np.array([1.0]),
+        "road_coords": np.array([[0.0, 0.0], [1.0, 1.0]]),
+        "road_offsets": np.array([0, 2]),
+        "road_classes": np.array([cmp.ROAD_CLASSES.index("primary")], dtype=np.uint8),
+        "road_twins": np.array([False]),
         "polygons": {},
         "lines": {},
         "crs": "EPSG:32633",

@@ -13,6 +13,7 @@ from typing import Any
 
 import geopandas as gpd
 import networkx as nx
+import numpy as np
 import osmnx as ox
 from osmnx import _overpass
 import pytest
@@ -142,7 +143,7 @@ def test_prepare_does_not_cache_when_layer_failed(
 
     bundle = cmp.prepare_render_data(POINT, DIST, layers)
 
-    assert bundle["segments"]
+    assert len(bundle["road_classes"]) > 0
     assert bundle["polygons"][FAILED_LAYER] is None
     assert _prepared_files(cache_dir) == []
     out = capsys.readouterr().out
@@ -158,7 +159,7 @@ def test_prepare_caches_when_layers_empty(
 
     bundle = cmp.prepare_render_data(POINT, DIST, layers)
 
-    assert bundle["segments"]
+    assert len(bundle["road_classes"]) > 0
     assert all(v is None for v in bundle["polygons"].values())
     assert all(v is None for v in bundle["lines"].values())
     assert len(_prepared_files(cache_dir)) == 1
@@ -303,8 +304,9 @@ def test_prepare_from_streets_matches_legacy_graph(monkeypatch: pytest.MonkeyPat
     legacy = cmp.prepare_render_data(POINT, DIST, layers)
 
     assert built["crs"] == legacy["crs"]
-    assert len(built["segments"]) == len(legacy["segments"])
-    assert all((a == b).all() for a, b in zip(built["segments"], legacy["segments"]))
+    assert np.array_equal(built["road_offsets"], legacy["road_offsets"])
+    assert np.array_equal(built["road_coords"], legacy["road_coords"])
+    assert np.array_equal(built["road_twins"], legacy["road_twins"])
 
     # Road classes: equal, except that a merged edge with mixed highway values
     # (a list in osmnx) gets the class of its best value, ties by value.
@@ -319,9 +321,11 @@ def test_prepare_from_streets_matches_legacy_graph(monkeypatch: pytest.MonkeyPat
         cmp._classify_highway(min(h, key=lambda x: (cmp._highway_rank(x), x)) if isinstance(h, list) else h) for h in highways
     ]
     assert any(isinstance(h, list) for h in highways), "the fixture must have mixed-value edges"
-    assert built["classes"] == expected
-    assert [c for c, h in zip(legacy["classes"], highways) if not isinstance(h, list)] == [
-        c for c, h in zip(built["classes"], highways) if not isinstance(h, list)
+    built_classes = [cmp.ROAD_CLASSES[c] for c in built["road_classes"]]
+    legacy_classes = [cmp.ROAD_CLASSES[c] for c in legacy["road_classes"]]
+    assert built_classes == expected
+    assert [c for c, h in zip(legacy_classes, highways) if not isinstance(h, list)] == [
+        c for c, h in zip(built_classes, highways) if not isinstance(h, list)
     ]
 
 

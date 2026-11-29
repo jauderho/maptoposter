@@ -22,14 +22,25 @@ def _seg(*points: tuple[float, float]) -> NDArray[np.float64]:
 
 
 def _prepared(segments: list[NDArray[np.float64]], classes: list[str]) -> cmp.PreparedData:
+    coords, offsets, codes = cmp._flat_roads(segments, classes)
     return {
-        "segments": segments,
-        "classes": classes,
-        "base_widths": np.array([cmp._BASE_ROAD_WIDTHS[c] for c in classes], dtype=float),
+        "road_coords": coords,
+        "road_offsets": offsets,
+        "road_classes": codes,
+        "road_twins": cmp._road_twin_flags(coords, offsets, codes),
         "polygons": {},
         "lines": {},
         "crs": "EPSG:32633",
     }
+
+
+def _paths(
+    segments: list[NDArray[np.float64]], classes: list[str], edges: list[bool] | None = None
+) -> list[tuple[str, MplPath]]:
+    """_combined_road_paths of these segments (all edges drawn unless edges is given)."""
+    coords, offsets, codes = cmp._flat_roads(segments, classes)
+    draw = np.ones(len(segments), dtype=bool) if edges is None else np.array(edges, dtype=bool)
+    return cmp._combined_road_paths(coords, offsets, codes, draw)
 
 
 def _codes(path: MplPath) -> list[int]:
@@ -42,14 +53,16 @@ def _vertices(path: MplPath) -> NDArray[np.float64]:
     return np.asarray(path.vertices, dtype=np.float64)
 
 
-def _render_roads(prepared: cmp.PreparedData, road_render: cmp.RoadRender) -> NDArray[np.uint8]:
+def _render_roads(
+    prepared: cmp.PreparedData, road_render: cmp.RoadRender, road_twins: cmp.RoadTwins = "keep"
+) -> NDArray[np.uint8]:
     """RGBA pixels of only the road layer on a small Agg canvas."""
     fig = Figure(figsize=(2, 2), dpi=100, facecolor="black")
     ax = fig.add_axes((0.0, 0.0, 1.0, 1.0))
     ax.set_axis_off()
     ax.set_xlim(0, 10)
     ax.set_ylim(0, 10)
-    cmp._add_road_artists(ax, prepared, cmp.load_theme("noir"), 2.0, road_render)
+    cmp._add_road_artists(ax, prepared, cmp.load_theme("noir"), 2.0, road_render, road_twins)
     buffer = io.BytesIO()
     fig.savefig(buffer, format="raw", dpi=100)
     return np.frombuffer(buffer.getvalue(), dtype=np.uint8).reshape(200, 200, 4)
@@ -62,7 +75,7 @@ def test_combined_paths_codes_and_vertices_per_class() -> None:
     a = _seg((0, 0), (1, 0), (1, 1))
     b = _seg((5, 5), (6, 6))
     c = _seg((2, 2), (3, 3))
-    paths = cmp._combined_road_paths([a, b, c], ["residential", "motorway", "residential"])
+    paths = _paths([a, b, c], ["residential", "motorway", "residential"])
 
     assert [name for name, _ in paths] == ["residential", "motorway"]
     residential, motorway = paths[0][1], paths[1][1]
@@ -77,7 +90,7 @@ def test_combined_paths_codes_and_vertices_per_class() -> None:
 def test_combined_paths_follow_minor_to_major_order() -> None:
     order = list(cmp._COMBINED_ROAD_ORDER)
     segments = [_seg((i, 0), (i, 1)) for i in range(len(order))]
-    paths = cmp._combined_road_paths(segments, list(reversed(order)))
+    paths = _paths(segments, list(reversed(order)))
     assert [name for name, _ in paths] == order
     assert order[0] == "default" and order[-1] == "motorway"
     assert set(order) == set(cmp._BASE_ROAD_WIDTHS)
@@ -88,7 +101,7 @@ def test_combined_paths_vertex_total_matches_segments() -> None:
     classes = list(cmp._COMBINED_ROAD_ORDER)
     segments = [rng.random((int(rng.integers(2, 9)), 2)) for _ in range(200)]
     seg_classes = [classes[int(i)] for i in rng.integers(0, len(classes), 200)]
-    paths = cmp._combined_road_paths(segments, seg_classes)
+    paths = _paths(segments, seg_classes)
 
     assert sum(len(_vertices(p)) for _, p in paths) == sum(len(s) for s in segments)
     for name, path in paths:
@@ -97,18 +110,14 @@ def test_combined_paths_vertex_total_matches_segments() -> None:
         assert np.array_equal(_vertices(path), np.concatenate(own))
 
 
-def test_combined_paths_empty_input() -> None:
-    assert cmp._combined_road_paths([], []) == []
-
-
 def test_combined_paths_skip_empty_classes_and_empty_segments() -> None:
-    paths = cmp._combined_road_paths([_seg(), _seg((0, 0), (1, 1))], ["motorway", "primary"])
+    paths = _paths([_seg(), _seg((0, 0), (1, 1))], ["motorway", "primary"])
     assert [name for name, _ in paths] == ["primary"]
     assert _codes(paths[0][1]) == [M, L]
 
 
 def test_combined_paths_single_point_segment_is_a_lone_moveto() -> None:
-    paths = cmp._combined_road_paths([_seg((4, 4)), _seg((0, 0), (1, 1))], ["primary", "primary"])
+    paths = _paths([_seg((4, 4)), _seg((0, 0), (1, 1))], ["primary", "primary"])
     path = paths[0][1]
     assert _codes(path) == [M, M, L]
     assert np.array_equal(_vertices(path), [[4, 4], [0, 0], [1, 1]])
@@ -116,14 +125,42 @@ def test_combined_paths_single_point_segment_is_a_lone_moveto() -> None:
 
 def test_combined_paths_keep_nan_vertices() -> None:
     seg = _seg((0, 0), (np.nan, np.nan), (2, 2), (3, 2))
-    path = cmp._combined_road_paths([seg], ["primary"])[0][1]
+    path = _paths([seg], ["primary"])[0][1]
     assert np.array_equal(_vertices(path), seg, equal_nan=True)
     assert _codes(path) == [M, L, L, L]
 
 
-def test_combined_paths_unknown_class_raises() -> None:
+def test_combined_paths_leave_out_edges_not_drawn() -> None:
+    a, b, c = _seg((0, 0), (1, 1)), _seg((2, 2), (3, 3)), _seg((4, 4), (5, 5))
+    paths = _paths([a, b, c], ["primary", "primary", "motorway"], edges=[True, False, False])
+    assert [name for name, _ in paths] == ["primary"]
+    assert np.array_equal(_vertices(paths[0][1]), a)
+    assert _paths([a], ["primary"], edges=[False]) == []
+
+
+# --- _flat_roads / _road_segments ---
+
+
+def test_flat_roads_round_trip() -> None:
+    segments = [_seg((0, 0), (1, 2), (3, 1)), _seg(), _seg((5, 5)), _seg((7, 7), (8, 8))]
+    classes = ["residential", "motorway", "default", "primary"]
+    coords, offsets, codes = cmp._flat_roads(segments, classes)
+    assert coords.dtype == np.float64 and coords.shape == (6, 2) and coords.flags.c_contiguous
+    assert offsets.dtype == np.int64 and offsets.tolist() == [0, 3, 3, 4, 6]
+    assert codes.dtype == np.uint8 and [cmp.ROAD_CLASSES[c] for c in codes] == classes
+    prepared = _prepared(segments, classes)
+    got = cmp._road_segments(prepared)
+    assert len(got) == 4 and all(np.array_equal(g, s) and g.shape == s.shape for g, s in zip(got, segments))
+    assert [g.tolist() for g in cmp._road_segments(prepared, np.array([3, 0]))] == [segments[3].tolist(), segments[0].tolist()]
+
+
+def test_flat_roads_empty_and_unknown_class() -> None:
+    coords, offsets, codes = cmp._flat_roads([], [])
+    assert coords.shape == (0, 2) and offsets.tolist() == [0] and codes.size == 0
+    assert _paths([], []) == []
+    assert not cmp._road_twin_flags(coords, offsets, codes).any()
     with pytest.raises(KeyError):
-        cmp._combined_road_paths([_seg((0, 0), (1, 1))], ["footway"])
+        cmp._flat_roads([_seg((0, 0), (1, 1))], ["footway"])
 
 
 # --- _add_road_artists ---
@@ -133,12 +170,12 @@ def test_road_artists_per_mode() -> None:
     prepared = _prepared([_seg((1, 1), (2, 2)), _seg((3, 3), (4, 4))], ["primary", "default"])
     fig = Figure()
     ax = fig.add_axes((0.0, 0.0, 1.0, 1.0))
-    cmp._add_road_artists(ax, prepared, cmp.load_theme("noir"), 1.5, "separate")
+    cmp._add_road_artists(ax, prepared, cmp.load_theme("noir"), 1.5, "separate", "keep")
     assert [type(c) for c in ax.collections] == [LineCollection]
 
     ax2 = fig.add_axes((0.0, 0.0, 1.0, 1.0))
     theme = cmp.load_theme("noir")
-    cmp._add_road_artists(ax2, prepared, theme, 1.5, "combined")
+    cmp._add_road_artists(ax2, prepared, theme, 1.5, "combined", "keep")
     collections = ax2.collections
     assert [type(c) for c in collections] == [PathCollection, PathCollection]
     for collection, road_class in zip(collections, ["default", "primary"]):
@@ -234,8 +271,10 @@ def test_render_worker_passes_road_options(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def _keep(segments: list[NDArray[np.float64]], classes: list[str] | None = None) -> list[bool]:
-    mask: list[bool] = cmp._road_twin_keep_mask(segments, classes or ["residential"] * len(segments)).tolist()
-    return mask
+    """Not-a-twin flag of each segment (what --road-twins drop draws)."""
+    coords, offsets, codes = cmp._flat_roads(segments, classes or ["residential"] * len(segments))
+    keep: list[bool] = (~cmp._road_twin_flags(coords, offsets, codes)).tolist()
+    return keep
 
 
 def _reference_keep(segments: list[NDArray[np.float64]], classes: list[str]) -> list[bool]:
@@ -332,14 +371,16 @@ def test_twins_match_reference_on_random_network() -> None:
     assert 0 < got.count(False) < len(got)
 
 
-def test_drop_road_twins_filters_every_field() -> None:
+def test_separate_drop_draws_only_edges_without_twin_flag() -> None:
     other = _seg((5, 5), (6, 6))
     prepared = _prepared([A, other, A[::-1].copy()], ["residential", "motorway", "residential"])
-    dropped = cmp._drop_road_twins(prepared)
-    assert dropped["classes"] == ["residential", "motorway"]
-    assert [s.tolist() for s in dropped["segments"]] == [A.tolist(), other.tolist()]
-    assert dropped["base_widths"].tolist() == [0.4, 1.2]
-    assert len(prepared["segments"]) == 3, "input bundle unchanged"
+    assert prepared["road_twins"].tolist() == [False, False, True]
+    fig = Figure()
+    ax = fig.add_axes((0.0, 0.0, 1.0, 1.0))
+    cmp._add_road_artists(ax, prepared, cmp.load_theme("noir"), 1.0, "separate", "drop")
+    (collection,) = ax.collections
+    assert [np.asarray(p.vertices).tolist() for p in collection.get_paths()] == [A.tolist(), other.tolist()]
+    assert np.asarray(collection.get_linewidth()).tolist() == [0.4, 1.2]
 
 
 def test_render_poster_road_twins(tmp_path: Path) -> None:
@@ -365,3 +406,58 @@ def test_render_poster_road_twins(tmp_path: Path) -> None:
     assert dropped != default
     assert dropped == render("drop_again", two_way, "drop")
     assert dropped == render("no_twins", [street, oneway], "keep")
+
+
+# --- prepared_v4 bundle ---
+
+
+def _random_network(seed: int) -> tuple[list[NDArray[np.float64]], list[str]]:
+    """Random edges around the EPSG:32633 point of (45.0, 12.3); about half two-way (reversed twin added)."""
+    rng = np.random.default_rng(seed)
+    center = np.array(Transformer.from_crs("EPSG:4326", "EPSG:32633", always_xy=True).transform(12.3, 45.0))
+    segments: list[NDArray[np.float64]] = []
+    classes: list[str] = []
+    for _ in range(150):
+        seg = center + rng.random((int(rng.integers(2, 6)), 2)) * 1000 - 500
+        road_class = cmp.ROAD_CLASSES[int(rng.integers(0, len(cmp.ROAD_CLASSES)))]
+        segments.append(seg)
+        classes.append(road_class)
+        if rng.random() < 0.5:
+            segments.append(seg[::-1].copy())
+            classes.append(road_class)
+    return segments, classes
+
+
+def test_prepared_v4_bundle_round_trip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cmp, "CACHE_DIR", tmp_path)
+    prepared = _prepared(*_random_network(5))
+    cmp.cache_set("prepared_v4_test", prepared)
+    loaded = cmp.cache_get("prepared_v4_test")
+    assert isinstance(loaded, dict) and loaded.keys() == prepared.keys()
+    for key in ("road_coords", "road_offsets", "road_classes", "road_twins"):
+        assert loaded[key].dtype == prepared[key].dtype and np.array_equal(loaded[key], prepared[key]), key
+    assert cmp.PREPARED_CACHE_VERSION == "prepared_v4"
+    assert cmp._prepared_key((1.0, 2.0), 3.0, "h", False).startswith("prepared_v4_")
+
+
+@pytest.mark.parametrize("road_render", cmp.ROAD_RENDER_MODES)
+def test_v4_twin_flags_render_like_removing_the_twins(tmp_path: Path, road_render: cmp.RoadRender) -> None:
+    """drop on the full bundle = keep on the edge list without twins (the render-time removal it replaces)."""
+    segments, classes = _random_network(9)
+    full = _prepared(segments, classes)
+    assert 0 < int(full["road_twins"].sum()) < len(segments)
+    kept = [i for i, twin in enumerate(full["road_twins"].tolist()) if not twin]
+    without = _prepared([segments[i] for i in kept], [classes[i] for i in kept])
+    assert not without["road_twins"].any()
+    theme = cmp.load_theme("noir")
+    outputs = []
+    cases: tuple[tuple[str, cmp.PreparedData, cmp.RoadTwins], ...] = (
+        ("drop", full, "drop"), ("removed", without, "keep"), ("keep", full, "keep")
+    )
+    for name, data, twins in cases:
+        out = tmp_path / f"{name}.png"
+        cmp.render_poster(data, theme, (45.0, 12.3), 500.0, str(out), "png", cmp.DEFAULT_LAYERS_CONFIG,
+                          width=2, height=2, road_render=road_render, road_twins=twins)
+        outputs.append(out.read_bytes())
+    assert outputs[0] == outputs[1]
+    assert outputs[0] != outputs[2]

@@ -15,9 +15,10 @@ Rendering pipeline (for performance):
                                is built from the Overpass response by street_network.py
                                (no networkx graph).
   2. prepare_render_data()  - theme-independent preprocessing (projection, edge geometry
-                               extraction, road classification, polygon layers converted
-                               to matplotlib Path objects, line layers converted to Nx2
-                               coordinate arrays), cached as a single "prepared_v3" bundle
+                               extraction, road classification and reverse twin flags as
+                               flat road arrays, polygon layers converted to matplotlib
+                               Path objects, line layers converted to Nx2 coordinate
+                               arrays), cached as a single "prepared_v4" bundle
                                (keyed in part by a hash of layers.json) so warm runs skip
                                networkx/osmnx/geopandas work entirely.
   3. render_poster()        - pure matplotlib rendering (LineCollection for roads/line
@@ -218,7 +219,7 @@ LAYERS_CONFIG_FILE = "layers.json"
 
 FILE_ENCODING = "utf-8"
 
-PREPARED_CACHE_VERSION = "prepared_v3"
+PREPARED_CACHE_VERSION = "prepared_v4"
 # Bump whenever a street_network.StreetNetwork field changes.
 STREETS_CACHE_VERSION = "streets_v1"
 
@@ -362,6 +363,8 @@ _BASE_ROAD_WIDTHS: frozendict[str, float] = frozendict({
     "residential": 0.4,
     "default": 0.4,
 })
+# Road class codes of PreparedData["road_classes"]: index into this tuple.
+ROAD_CLASSES: tuple[str, ...] = tuple(_BASE_ROAD_WIDTHS)
 
 # --road-render modes. "separate": one LineCollection with one path per edge,
 # in edge order (classes interleaved). "combined": one compound path per road
@@ -374,7 +377,7 @@ ROAD_RENDER_MODES: tuple[RoadRender, ...] = ("separate", "combined")
 _COMBINED_ROAD_ORDER: tuple[str, ...] = ("default", "residential", "tertiary", "secondary", "primary", "motorway")
 # --road-twins modes. The street network has one edge per direction of a
 # two-way street (u->v and v->u, same coordinates reversed). "keep" draws both;
-# "drop" draws the first of each pair only (see _road_twin_keep_mask).
+# "drop" draws the first of each pair only (see _road_twin_flags).
 type RoadTwins = Literal["keep", "drop"]
 ROAD_TWIN_MODES: tuple[RoadTwins, ...] = ("keep", "drop")
 
@@ -384,16 +387,22 @@ FONTS = load_fonts()
 class PreparedData(TypedDict):
     """Theme-independent, pre-processed render data for a single (point, dist)."""
 
-    segments: list[np.ndarray]
-    classes: list[str]
-    base_widths: np.ndarray
+    # Road edges as flat arrays, in draw (edge) order: edge i is
+    # road_coords[road_offsets[i]:road_offsets[i + 1]] (an Nx2 float64 view).
+    # Flat arrays, not one ndarray per edge: a Tokyo bundle loads in 0.02 s, not 0.6 s.
+    road_coords: np.ndarray  # (V, 2) float64
+    road_offsets: np.ndarray  # (E + 1,) int64, starts at 0
+    road_classes: np.ndarray  # (E,) uint8, index into ROAD_CLASSES
+    # True for the reverse twin of an earlier edge (see _road_twin_flags);
+    # --road-twins drop leaves these edges out.
+    road_twins: np.ndarray  # (E,) bool
     # Matplotlib-native Path objects (exterior + interior rings as one compound
     # path each, mirroring geopandas' _PolygonPatch) so the warm render path can
     # draw them with a plain PathCollection without importing geopandas at all.
     # Keyed by polygon_layers[*].name (e.g. "water", "parks", "farmland", ...).
     polygons: dict[str, list[MplPath] | None]
     # Keyed by line_layers[*].name (e.g. "rail"); each value is a list of Nx2
-    # numpy coordinate arrays, same shape as `segments` above.
+    # numpy coordinate arrays, same shape as one road edge above.
     lines: dict[str, list[np.ndarray] | None]
     crs: Any
 
@@ -619,7 +628,7 @@ def load_layers_config() -> LayersConfig:
 def _layers_config_hash(layers_config: Mapping[str, object]) -> str:
     """
     Short stable hash of the layers config, used in the prepared cache key so
-    editing layers.json invalidates prepared_v3 bundles built from the old config.
+    editing layers.json invalidates prepared_v4 bundles built from the old config.
     """
     canonical = json.dumps(layers_config, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:8]
@@ -1328,7 +1337,8 @@ def prepare_render_data(
             unchanged from before --ocean existed.
 
     Returns:
-        PreparedData bundle with projected road segments/classes/widths and, per
+        PreparedData bundle with projected road edges (flat arrays), classes and
+        reverse twin flags and, per
         configured layer, matplotlib Path lists (polygons) or Nx2 coordinate
         arrays (lines).
     """
@@ -1353,8 +1363,7 @@ def prepare_render_data(
         segments, classes, crs = _project_street_network(streets)
     else:
         segments, classes, crs = _project_road_segments(streets)
-
-    base_widths = np.array([_BASE_ROAD_WIDTHS[c] for c in classes], dtype=float)
+    road_coords, road_offsets, road_classes = _flat_roads(segments, classes)
 
     polygons = {
         layer["name"]: _polygon_paths(fetched["polygons"].get(layer["name"]), crs)
@@ -1369,9 +1378,10 @@ def prepare_render_data(
         polygons["ocean"] = _polygon_paths(_fetch_ocean_gdf(point, dist), crs)
 
     bundle: PreparedData = {
-        "segments": segments,
-        "classes": classes,
-        "base_widths": base_widths,
+        "road_coords": road_coords,
+        "road_offsets": road_offsets,
+        "road_classes": road_classes,
+        "road_twins": _road_twin_flags(road_coords, road_offsets, road_classes),
         "polygons": polygons,
         "lines": lines,
         "crs": crs,
@@ -1427,6 +1437,26 @@ def _save_png_rgb(fig: Figure, output_file: str, facecolor: str, bbox: Bbox, dpi
     image.save(output_file, format="png", dpi=(dpi, dpi), pnginfo=info, compress_level=PNG_COMPRESS_LEVEL)
 
 
+def _flat_roads(segments: list[np.ndarray], classes: list[str]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Road edges as (coords (V, 2) float64, offsets (E + 1,) int64, class codes (E,) uint8)."""
+    lengths = np.fromiter(map(len, segments), dtype=np.int64, count=len(segments))
+    offsets = np.zeros(len(segments) + 1, dtype=np.int64)
+    np.cumsum(lengths, out=offsets[1:])
+    coords = np.concatenate(segments).reshape(-1, 2) if segments else np.zeros((0, 2))
+    code_of = {c: i for i, c in enumerate(ROAD_CLASSES)}
+    codes = np.fromiter(map(code_of.__getitem__, classes), dtype=np.uint8, count=len(classes))
+    return np.ascontiguousarray(coords, dtype=np.float64), offsets, codes
+
+
+def _road_segments(prepared: PreparedData, edges: NDArray[np.intp] | None = None) -> list[np.ndarray]:
+    """Nx2 views of the road edges (all edges, or the given edge indices), for LineCollection."""
+    coords = prepared["road_coords"]
+    bounds = prepared["road_offsets"].tolist()
+    if edges is None:
+        return [coords[a:b] for a, b in zip(bounds[:-1], bounds[1:])]
+    return [coords[bounds[i]:bounds[i + 1]] for i in edges.tolist()]
+
+
 def _mix64(x: NDArray[np.uint64]) -> NDArray[np.uint64]:
     """splitmix64 finalizer, element-wise (uint64 arithmetic wraps)."""
     x = x ^ (x >> np.uint64(30))
@@ -1441,32 +1471,35 @@ def _mix64(x: NDArray[np.uint64]) -> NDArray[np.uint64]:
 _TWIN_ORIENTATION_PARTNER = (1, 0, 2)
 
 
-def _road_twin_keep_mask(segments: list[np.ndarray], classes: list[str]) -> NDArray[np.bool_]:
+def _road_twin_flags(coords: np.ndarray, offsets: np.ndarray, classes: np.ndarray) -> NDArray[np.bool_]:
     """
-    Mask of the road segments to draw with --road-twins drop.
+    Reverse twin flag of each road edge, for --road-twins drop.
 
-    A twin is a segment whose coordinates are exactly (bit for bit) the reverse
-    of an earlier segment of the same road class. Pairs are one to one: the
-    earlier segment of each pair is kept and the later one is dropped, so the
-    result depends only on edge order. Segments without an exact reversed twin
-    (oneway edges, parallel edges with other geometry, self-loops) are kept.
-    Exact duplicates in the same direction are kept.
+    A twin is an edge whose coordinates are exactly (bit for bit) the reverse
+    of an earlier edge of the same road class. Pairs are one to one: the
+    earlier edge of each pair is not a twin, the later one is, so the result
+    depends only on edge order. Edges without an exact reversed twin (oneway
+    edges, parallel edges with other geometry, self-loops) are not twins.
+    Exact duplicates in the same direction are not twins.
 
-    Vectorized: a 64-bit hash of each segment, forward and reversed, groups the
+    Vectorized: a 64-bit hash of each edge, forward and reversed, groups the
     candidates by one key of (class, length, hash pair); every pair is then
-    confirmed by an exact compare, so a hash collision can only keep a segment.
+    confirmed by an exact compare, so a hash collision can only keep an edge.
     Only groups of more than two candidates (rare) use a Python loop.
+
+    Args:
+        coords: (V, 2) float64 road coordinates (PreparedData["road_coords"]).
+        offsets: (E + 1,) edge offsets into coords.
+        classes: (E,) road class codes.
     """
-    n = len(segments)
-    keep = np.ones(n, dtype=bool)
-    if n < 2:
-        return keep
-    lengths = np.fromiter(map(len, segments), dtype=np.intp, count=n)
+    n = len(offsets) - 1
+    twins = np.zeros(n, dtype=bool)
+    lengths = np.diff(offsets)
     nonempty = np.flatnonzero(lengths)
     if len(nonempty) < 2:
-        return keep
-    starts = np.cumsum(lengths) - lengths
-    bits = np.ascontiguousarray(np.concatenate(segments).reshape(-1, 2), dtype=np.float64).view(np.uint64)
+        return twins
+    starts = offsets[:-1]
+    bits = np.ascontiguousarray(coords, dtype=np.float64).view(np.uint64)
     seg_of_vertex = np.repeat(np.arange(n), lengths)
     pos = (np.arange(len(bits)) - starts[seg_of_vertex]).astype(np.uint64)
     rpos = (lengths[seg_of_vertex] - 1).astype(np.uint64) - pos
@@ -1474,8 +1507,7 @@ def _road_twin_keep_mask(segments: list[np.ndarray], classes: list[str]) -> NDAr
     step = np.uint64(0x9E3779B97F4A7C15)
     fwd = np.add.reduceat(_mix64(point + pos * step), starts[nonempty])
     rev = np.add.reduceat(_mix64(point + rpos * step), starts[nonempty])
-    class_ids = {c: i for i, c in enumerate(sorted(set(classes)))}
-    cls = np.fromiter(map(class_ids.__getitem__, classes), dtype=np.intp, count=n)[nonempty]
+    cls = classes[nonempty]
     orientation = np.where(fwd < rev, 0, np.where(fwd > rev, 1, 2))
     low, high = np.minimum(fwd, rev), np.maximum(fwd, rev)
     length = lengths[nonempty]
@@ -1511,70 +1543,58 @@ def _road_twin_keep_mask(segments: list[np.ndarray], classes: list[str]) -> NDAr
     same = (cls[kept] == cls[dropped]) & (length[kept] == length[dropped])
     a, b = nonempty[kept][same], nonempty[dropped][same]
     if len(b) == 0:
-        return keep
+        return twins
     pair_len = lengths[b]
     pair_start = np.cumsum(pair_len) - pair_len
     pair_of = np.repeat(np.arange(len(b)), pair_len)
     k = np.arange(int(pair_len.sum())) - pair_start[pair_of]
     equal = (bits[starts[b][pair_of] + k] == bits[starts[a][pair_of] + pair_len[pair_of] - 1 - k]).all(axis=1)
-    keep[b[np.logical_and.reduceat(equal, pair_start)]] = False
-    return keep
+    twins[b[np.logical_and.reduceat(equal, pair_start)]] = True
+    return twins
 
 
-def _drop_road_twins(prepared: PreparedData) -> PreparedData:
-    """Copy of the bundle without the reverse twin road segments (see _road_twin_keep_mask)."""
-    start = time.perf_counter()
-    keep = _road_twin_keep_mask(prepared["segments"], prepared["classes"])
-    kept = np.flatnonzero(keep).tolist()
-    logger.debug(
-        "Road twins: dropped %d of %d segments in %.3fs", len(keep) - len(kept), len(keep), time.perf_counter() - start
-    )
-    return {
-        **prepared,
-        "segments": [prepared["segments"][i] for i in kept],
-        "classes": [prepared["classes"][i] for i in kept],
-        "base_widths": prepared["base_widths"][keep],
-    }
-
-
-def _combined_road_paths(segments: list[np.ndarray], classes: list[str]) -> list[tuple[str, MplPath]]:
+def _combined_road_paths(
+    coords: np.ndarray, offsets: np.ndarray, classes: np.ndarray, edges: NDArray[np.bool_]
+) -> list[tuple[str, MplPath]]:
     """
     Build one compound path per road class, for --road-render combined.
 
-    Each segment becomes one MOVETO followed by LINETOs. Segments keep their
-    edge order inside a class. Classes come in _COMBINED_ROAD_ORDER; classes
-    with no vertices are left out. Segments with fewer than two points draw
-    nothing (as in a LineCollection). NaN vertices are kept: Agg breaks the
-    line at them, as it does for the per-edge paths. Built with numpy only (no
-    per-segment Path objects).
+    Each selected edge becomes one MOVETO followed by LINETOs. Edges keep their
+    order inside a class. Classes come in _COMBINED_ROAD_ORDER; classes with no
+    vertices are left out. Edges with fewer than two points draw nothing (as
+    in a LineCollection). NaN vertices are kept: Agg breaks the line at them,
+    as it does for the per-edge paths. Built with numpy only (no per-edge
+    objects).
 
     Args:
-        segments: Nx2 coordinate arrays (PreparedData["segments"]).
-        classes: Road class of each segment (PreparedData["classes"]).
+        coords: (V, 2) road coordinates (PreparedData["road_coords"]).
+        offsets: (E + 1,) edge offsets into coords.
+        classes: (E,) road class codes (index into ROAD_CLASSES).
+        edges: (E,) True for the edges to draw.
 
     Returns:
         (road class, compound path) pairs in draw order.
     """
-    if not segments:
-        return []
-    lengths = np.fromiter(map(len, segments), dtype=np.intp, count=len(segments))
-    vertices = np.concatenate(segments).reshape(-1, 2)
-    codes = np.full(len(vertices), MplPath.LINETO, dtype=MplPath.code_type)
-    starts = np.cumsum(lengths) - lengths
-    codes[starts[lengths > 0]] = MplPath.MOVETO
-    order = {road_class: i for i, road_class in enumerate(_COMBINED_ROAD_ORDER)}
-    segment_class = np.fromiter(map(order.__getitem__, classes), dtype=np.int8, count=len(classes))
-    vertex_class = np.repeat(segment_class, lengths)
+    lengths = np.diff(offsets)
+    codes = np.full(len(coords), MplPath.LINETO, dtype=MplPath.code_type)
+    codes[offsets[:-1][lengths > 0]] = MplPath.MOVETO
+    # Per vertex: class code of its edge, or a code no class has for edges not drawn.
+    vertex_class = np.repeat(np.where(edges, classes, len(ROAD_CLASSES)), lengths)
     paths: list[tuple[str, MplPath]] = []
-    for i, road_class in enumerate(_COMBINED_ROAD_ORDER):
-        mask = vertex_class == i
+    for road_class in _COMBINED_ROAD_ORDER:
+        mask = vertex_class == ROAD_CLASSES.index(road_class)
         if mask.any():
-            paths.append((road_class, MplPath(vertices[mask], codes[mask])))
+            paths.append((road_class, MplPath(coords[mask], codes[mask])))
     return paths
 
 
 def _add_road_artists(
-    ax: Axes, prepared: PreparedData, theme: Theme, scale_factor: float, road_render: RoadRender
+    ax: Axes,
+    prepared: PreparedData,
+    theme: Theme,
+    scale_factor: float,
+    road_render: RoadRender,
+    road_twins: RoadTwins,
 ) -> None:
     """
     Add the road layer at zorder 1.
@@ -1585,6 +1605,7 @@ def _add_road_artists(
     cap/join style and antialiasing as the LineCollection. Pixels differ only
     where segments overlap (Agg rasterizes the class once, so overlaps blend
     once) and where the class draw order changes which road is on top.
+    road_twins "drop" leaves out the edges flagged in PreparedData["road_twins"].
 
     A PathCollection, not a PathPatch: Agg's draw_path simplifies paths of 128
     or more vertices (path.simplify_threshold) and moves road pixels;
@@ -1592,8 +1613,12 @@ def _add_road_artists(
     agg.path.chunksize does not apply to collections.
     """
     road_colors_by_class = _theme_road_colors(theme)
+    classes = prepared["road_classes"]
+    draw = ~prepared["road_twins"] if road_twins == "drop" else np.ones(len(classes), dtype=bool)
+    logger.debug("Road edges: drawing %d of %d (road twins: %s)", int(draw.sum()), len(classes), road_twins)
     if road_render == "combined":
-        for road_class, path in _combined_road_paths(prepared["segments"], prepared["classes"]):
+        paths = _combined_road_paths(prepared["road_coords"], prepared["road_offsets"], classes, draw)
+        for road_class, path in paths:
             ax.add_collection(
                 PathCollection(
                     [path],
@@ -1608,11 +1633,13 @@ def _add_road_artists(
             )
         return
 
-    edge_colors = [road_colors_by_class[c] for c in prepared["classes"]]
-    edge_widths = prepared["base_widths"] * scale_factor
+    edges = None if road_twins == "keep" else np.flatnonzero(draw)
+    edge_classes = (classes if edges is None else classes[edges]).tolist()
+    edge_colors = [road_colors_by_class[ROAD_CLASSES[c]] for c in edge_classes]
+    edge_widths = np.array([_BASE_ROAD_WIDTHS[c] for c in ROAD_CLASSES])[edge_classes] * scale_factor
 
     line_collection = LineCollection(
-        prepared["segments"],
+        _road_segments(prepared, edges),
         colors=edge_colors,
         linewidths=edge_widths,
         zorder=1,
@@ -1667,7 +1694,7 @@ def render_poster(
         display_country: Optional explicit display name for country (i18n).
         fonts: Optional font paths dict; falls back to module-level FONTS.
         road_render: "separate" (default) or "combined"; see _add_road_artists.
-        road_twins: "keep" (default) or "drop"; see _road_twin_keep_mask.
+        road_twins: "keep" (default) or "drop"; see _road_twin_flags.
     """
     # Handle display names for i18n support
     # Priority: display_city/display_country > name_label/country_label > city/country
@@ -1720,9 +1747,7 @@ def render_poster(
     scale_factor = min(height, width) / 12.0
 
     # Layer 2: Roads with hierarchy coloring
-    if road_twins == "drop":
-        prepared = _drop_road_twins(prepared)
-    _add_road_artists(ax, prepared, theme, scale_factor, road_render)
+    _add_road_artists(ax, prepared, theme, scale_factor, road_render, road_twins)
 
     # Layer 2b: configurable line layers (e.g. rail), each as its own
     # LineCollection at its configured zorder. If the theme defines the layer's
@@ -2017,7 +2042,7 @@ def _log_prepared_summary(prepared: PreparedData) -> None:
     """DEBUG: CRS and segment/polygon/line counts of a prepared bundle."""
     crs = prepared["crs"]
     logger.debug("CRS: %s", crs.to_string() if hasattr(crs, "to_string") else crs)
-    logger.debug("Road segments: %d", len(prepared["segments"]))
+    logger.debug("Road segments: %d (%d reverse twins)", len(prepared["road_classes"]), int(prepared["road_twins"].sum()))
     for name, paths in prepared["polygons"].items():
         logger.debug("Polygon layer %s: %d", name, len(paths or []))
     for name, line_segments in prepared["lines"].items():

@@ -102,7 +102,7 @@ def test_dryrun_with_cached_coordinates_writes_nothing(env: _Env, capsys: pytest
     assert code == 0
     assert "Dry run" in out
     assert f"Coordinates: {POINT[0]}, {POINT[1]}" in out
-    assert "Prepared bundle: missing (prepared_v3)" in out
+    assert "Prepared bundle: missing (prepared_v4)" in out
     assert f"_{POINT[0]}_{POINT[1]}_" not in out, "no cache key (it has the coordinates) in the log"
     assert "Would fetch (network): street network" in out
     assert os.path.join("posters", "venice_noir_") in out
@@ -151,7 +151,7 @@ def test_verbose_emits_debug_lines_and_default_does_not(env: _Env, capsys: pytes
         "Layers config hash:",
         "cache miss: streets_v1",
         "cache miss: graph",
-        "cache miss: prepared_v3",
+        "cache miss: prepared_v4",
         "cache miss: feature layer",
         "Fetch stage took",
         "Prepare stage took",
