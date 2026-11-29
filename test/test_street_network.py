@@ -393,6 +393,34 @@ def test_missing_private_api_is_reported(monkeypatch: pytest.MonkeyPatch) -> Non
     assert "parameters" in (sn.builder_unavailable_reason() or "")
 
 
+_RANDOM_HIGHWAYS = ["residential", "primary", "service", "footway", "tertiary", "motorway", ""]
+
+
+def _random_position(rnd: random.Random, p: float) -> float:
+    """Grid position p (0..10), pushed up to 12 times as far from the center 5 for some nodes."""
+    return 5 + (p - 5) * (rnd.uniform(1, 12) if rnd.random() < 0.3 else 1)
+
+
+def _split_into_responses(rnd: random.Random, els: list[Json]) -> list[Json]:
+    """els over 1-3 responses; with 2-3, some repeated in a later one, as is, moved or changed."""
+    chunks: list[list[Json]] = [[] for _ in range(rnd.randint(1, 3))]
+    for e in els:
+        chunks[rnd.randrange(len(chunks))].append(e)
+    if len(chunks) > 1:
+        for e in rnd.sample(els, rnd.randint(0, min(6, len(els)))):
+            again = copy.deepcopy(e)
+            if again["type"] == "node" and rnd.random() < 0.5:
+                moved = grid_node(again["id"], _random_position(rnd, rnd.uniform(0, 10)), _random_position(rnd, rnd.uniform(0, 10)))
+                again["lat"], again["lon"] = moved["lat"], moved["lon"]
+            elif again["type"] == "way" and rnd.random() < 0.5:
+                if rnd.random() < 0.5:
+                    again["nodes"] = again["nodes"][::-1][: rnd.randint(1, len(again["nodes"]))]
+                else:
+                    again["tags"] = {"highway": rnd.choice(_RANDOM_HIGHWAYS[:-1])}
+            chunks[rnd.randrange(1, len(chunks))].append(again)
+    return [response(*chunk) for chunk in chunks]
+
+
 def random_network(seed: int) -> list[Json]:
     """
     Random ways over a small grid: parallel edges, loops, dead ends, mixed tags.
@@ -405,17 +433,11 @@ def random_network(seed: int) -> list[Json]:
     rnd = random.Random(seed)
     size = rnd.randint(3, 6)
     ids = rnd.sample(range(1, 2**62), size * size)
-
-    def position(p: float) -> float:
-        """Grid position p (0..10), pushed away from the center 5 for some nodes."""
-        return 5 + (p - 5) * (rnd.uniform(1, 12) if rnd.random() < 0.3 else 1)
-
     els = [
-        grid_node(ids[i * size + j], position(i * 10 / (size - 1)), position(j * 10 / (size - 1)))
+        grid_node(ids[i * size + j], _random_position(rnd, i * 10 / (size - 1)), _random_position(rnd, j * 10 / (size - 1)))
         for i in range(size) for j in range(size)
     ]
     oneways = ["yes", "-1", "no", "reverse", "T", "F", "", "", ""]
-    highways = ["residential", "primary", "service", "footway", "tertiary", "motorway", ""]
     for w in range(rnd.randint(2, 4 * size)):
         i, j = rnd.randrange(size), rnd.randrange(size)
         path = [ids[i * size + j]]
@@ -425,27 +447,12 @@ def random_network(seed: int) -> list[Json]:
             path.append(ids[i * size + j])
         if rnd.random() < 0.2:
             path.append(path[0])
-        tags = {k: v for k, v in (("highway", rnd.choice(highways)), ("oneway", rnd.choice(oneways))) if v}
+        tags = {k: v for k, v in (("highway", rnd.choice(_RANDOM_HIGHWAYS)), ("oneway", rnd.choice(oneways))) if v}
         if rnd.random() < 0.1:
             tags["junction"] = "roundabout"
         els.append(way(w + 1, path, **tags))
     rnd.shuffle(els)  # node order = response order, whatever it is
-    chunks: list[list[Json]] = [[] for _ in range(rnd.randint(1, 3))]
-    for e in els:
-        chunks[rnd.randrange(len(chunks))].append(e)
-    if len(chunks) > 1:
-        for e in rnd.sample(els, rnd.randint(0, min(6, len(els)))):
-            again = copy.deepcopy(e)
-            if again["type"] == "node" and rnd.random() < 0.5:
-                moved = grid_node(again["id"], position(rnd.uniform(0, 10)), position(rnd.uniform(0, 10)))
-                again["lat"], again["lon"] = moved["lat"], moved["lon"]
-            elif again["type"] == "way" and rnd.random() < 0.5:
-                if rnd.random() < 0.5:
-                    again["nodes"] = again["nodes"][::-1][: rnd.randint(1, len(again["nodes"]))]
-                else:
-                    again["tags"] = {"highway": rnd.choice(highways[:-1])}
-            chunks[rnd.randrange(1, len(chunks))].append(again)
-    return [response(*chunk) for chunk in chunks]
+    return _split_into_responses(rnd, els)
 
 
 @pytest.mark.parametrize("seed", range(150))
