@@ -127,6 +127,7 @@ from PIL import Image, PngImagePlugin  # noqa: E402
 from tqdm import tqdm  # noqa: E402
 
 import font_management  # noqa: E402
+import street_network  # noqa: E402
 from font_management import load_fonts  # noqa: E402
 
 if TYPE_CHECKING:
@@ -1025,6 +1026,58 @@ def _project_road_segments(g: MultiDiGraph) -> tuple[list[np.ndarray], list[str]
         for i, coords in zip(geom_index, np.split(np.column_stack((x, y)), bounds)):
             segments[i] = coords
 
+    return segments, classes, crs
+
+
+def _highway_rank(highway: str) -> int:
+    """Road-class rank of a highway value (0 = motorway), for street_network's merged edges."""
+    return _ROAD_CLASS_RANK[_classify_highway(highway)]
+
+
+_ROAD_CLASS_RANK: frozendict[str, int] = frozendict({c: i for i, c in enumerate(_BASE_ROAD_WIDTHS)})
+
+# Latitude limits of ox.projection.project_gdf's UTM choice (UPS beyond them).
+_UTM_SOUTH_LIMIT = -80
+_UTM_NORTH_LIMIT = 84
+_UTM_LIMIT_MARGIN = 1e-6
+
+
+def _street_crs(lon: np.ndarray, lat: np.ndarray) -> Any:
+    """
+    CRS that ox.projection.project_gdf picks for these node points, as in
+    _project_road_segments.
+
+    project_gdf takes UPS if the points' centroid is beyond the UTM latitude
+    limits, else gdf.estimate_utm_crs(), which reads only the total bounds. A
+    centroid lies within the bounds, so when the bounds are inside the limits
+    (with a margin for rounding) the two corner points give the same CRS
+    without building a GeoDataFrame of every node.
+    """
+    lat_min, lat_max = float(lat.min()), float(lat.max())
+    if _UTM_SOUTH_LIMIT + _UTM_LIMIT_MARGIN < lat_min and lat_max < _UTM_NORTH_LIMIT - _UTM_LIMIT_MARGIN:
+        lon, lat = np.array([lon.min(), lon.max()]), np.array([lat_min, lat_max])
+    node_gdf = gpd.GeoDataFrame(geometry=gpd.points_from_xy(lon, lat), crs=street_network.SOURCE_CRS)
+    return ox.projection.project_gdf(node_gdf).crs
+
+
+def _project_street_network(net: street_network.StreetNetwork) -> tuple[list[np.ndarray], list[str], Any]:
+    """
+    Project a StreetNetwork and classify its edges by highway tag.
+
+    Same result as _project_road_segments on the osmnx graph the network
+    mirrors: same CRS, edge order and float64 coordinates (one pyproj call
+    over every coordinate row, as for edge geometries there). Only the class
+    of merged edges with mixed highway values can differ (see street_network).
+    """
+    if net.n_nodes == 0:
+        raise ValueError("street network has no nodes")
+    n = net.n_nodes
+    crs = _street_crs(net.lon[:n], net.lat[:n])
+    x, y = Transformer.from_crs(street_network.SOURCE_CRS, crs, always_xy=True).transform(net.lon, net.lat)
+    coords = np.column_stack((x, y))[net.edge_coords]
+    segments = np.split(coords, net.edge_offsets[1:-1]) if net.n_edges else []
+    class_of = [_classify_highway(h) for h in net.highway_values] + [_classify_highway("unclassified")]
+    classes = [class_of[c] for c in net.highway.tolist()]
     return segments, classes, crs
 
 
