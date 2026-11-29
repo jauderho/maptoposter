@@ -21,9 +21,9 @@ import networkx as nx
 import osmnx as ox
 import pytest
 from osmnx._errors import InsufficientResponseError
+from street_fixture import install_fake_download
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-GRAPH_FIXTURE = REPO_ROOT / "test" / "fixtures" / "venice" / "graph.graphml.gz"
 POINT = (45.4371908, 12.3345898)
 TIMESTAMP = re.compile(r"\d{8}_\d{6}")
 # The program prints OS-native paths (backslashes on Windows).
@@ -62,10 +62,11 @@ class _Env:
         self.monkeypatch.setattr(socket, "create_connection", refuse)
 
     def fake_osm(self) -> None:
-        graph: nx.MultiDiGraph = ox.load_graphml(GRAPH_FIXTURE)
+        """Replay the Venice Overpass street response; no feature layers."""
+        install_fake_download(self.monkeypatch)
 
         def graph_from_point(_point: tuple[float, float], **_kwargs: Any) -> nx.MultiDiGraph:
-            return graph
+            raise AssertionError("the street network builder must be used, not ox.graph_from_point")
 
         def features_from_point(_point: tuple[float, float], tags: dict[str, Any], dist: float) -> gpd.GeoDataFrame:
             raise InsufficientResponseError("No matching features. Check query location, tags, and log.")
@@ -147,6 +148,7 @@ def test_verbose_emits_debug_lines_and_default_does_not(env: _Env, capsys: pytes
         "Coordinate source: cache",
         "Distance: requested 2000 m, compensated fetch radius",
         "Layers config hash:",
+        "cache miss: streets_v1_",
         "cache miss: graph_",
         "cache miss: prepared_v3_",
         "Fetch stage took",

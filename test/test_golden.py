@@ -2,7 +2,9 @@
 
 Runs the real prepare_render_data() + render_poster() on committed Venice
 fixture data (test/fixtures/venice, written by make_venice_fixture.py) with
-the network disabled, and requires the PNG to match
+the network disabled, once with the legacy osmnx graph (graph.graphml.gz) and
+once with the StreetNetwork that street_network builds from the Overpass
+response (streets_overpass.json.gz), and requires the PNG to match
 test/fixtures/golden/venice_<theme>.png (pixel-identical, except the
 tolerance below). Any refactor that changes rendered
 output fails here.
@@ -32,6 +34,7 @@ import os
 import shutil
 import socket
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +46,8 @@ import pytest
 from numpy.typing import NDArray
 
 import create_map_poster as cmp
+import street_network
+from street_fixture import load_venice_overpass
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
@@ -91,14 +96,28 @@ def _fade_band_mask() -> NDArray[np.bool_]:
     return mask
 
 
-def test_venice_golden(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(socket, "getaddrinfo", _no_network)
+def _legacy_graph() -> nx.MultiDiGraph:
     graph: nx.MultiDiGraph = ox.load_graphml(FIXTURE_DIR / "graph.graphml.gz")
+    return graph
+
+
+def _built_streets() -> street_network.StreetNetwork:
+    polygon, buffered = street_network.query_polygons(POINT, DIST)
+    return street_network.build_street_network([load_venice_overpass()], buffered, polygon, cmp._highway_rank)
+
+
+@pytest.mark.parametrize("make_streets", [_legacy_graph, _built_streets], ids=["legacy-graph", "builder"])
+def test_venice_golden(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, make_streets: Callable[[], cmp.Streets]
+) -> None:
+    """The legacy graph pickle path and the street-network builder path both give the golden PNG."""
+    monkeypatch.setattr(socket, "getaddrinfo", _no_network)
+    streets = make_streets()
     features = _load_features()
     assert {"water", "parks"} <= features.keys()
 
-    def fake_graph(point: tuple[float, float], dist: float) -> nx.MultiDiGraph:
-        return graph
+    def fake_streets(point: tuple[float, float], dist: float) -> cmp.Streets:
+        return streets
 
     def fake_features(point: tuple[float, float], dist: float, tags: dict[str, Any], name: str) -> gpd.GeoDataFrame | None:
         # Empty frame (no features) for layers with no fixture (forest, rail)
@@ -107,7 +126,7 @@ def test_venice_golden(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     cache_dir = tmp_path / "cache"
     cache_dir.mkdir()
     monkeypatch.setattr(cmp, "CACHE_DIR", cache_dir)
-    monkeypatch.setattr(cmp, "fetch_graph", fake_graph)
+    monkeypatch.setattr(cmp, "fetch_streets", fake_streets)
     monkeypatch.setattr(cmp, "fetch_features", fake_features)
 
     layers = cmp.load_layers_config()
@@ -119,7 +138,7 @@ def test_venice_golden(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     )
 
     golden = GOLDEN_DIR / actual.name
-    if os.environ.get("UPDATE_GOLDEN") == "1":
+    if os.environ.get("UPDATE_GOLDEN") == "1" and make_streets is _legacy_graph:
         GOLDEN_DIR.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(actual, golden)
         pytest.skip(f"golden updated: {golden}")

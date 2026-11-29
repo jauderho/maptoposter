@@ -10,8 +10,10 @@ Non-road layers (water, parks, farmland, forest, grass, rail, ...) are declared
 declaratively in layers.json (falls back to an embedded default if missing).
 
 Rendering pipeline (for performance):
-  1. fetch_layers()        - concurrent network I/O (graph + every configured layer),
-                               raw-pickle cached per layer.
+  1. fetch_layers()        - concurrent network I/O (street network + every configured
+                               layer), raw-pickle cached per layer. The street network
+                               is built from the Overpass response by street_network.py
+                               (no networkx graph).
   2. prepare_render_data()  - theme-independent preprocessing (projection, edge geometry
                                extraction, road classification, polygon layers converted
                                to matplotlib Path objects, line layers converted to Nx2
@@ -206,6 +208,7 @@ LAYERS_CONFIG_FILE = "layers.json"
 FILE_ENCODING = "utf-8"
 
 PREPARED_CACHE_VERSION = "prepared_v3"
+STREETS_CACHE_VERSION = "streets_v1"
 
 # --ocean support: OSM's natural=water/bay/strait Overpass tags don't cover the
 # open sea, so coastal posters otherwise render an empty background where the
@@ -388,8 +391,13 @@ def _coords_key(city: str, country: str) -> str:
 
 
 def _graph_key(point: tuple[float, float], dist: float) -> str:
-    """Cache key of the raw street graph for (point, compensated dist)."""
+    """Cache key of the raw osmnx street graph (legacy and fallback) for (point, compensated dist)."""
     return f"graph_{point[0]}_{point[1]}_{dist}"
+
+
+def _streets_key(point: tuple[float, float], dist: float) -> str:
+    """Cache key of the raw street network (street_network.StreetNetwork) for (point, compensated dist)."""
+    return f"{STREETS_CACHE_VERSION}_{point[0]}_{point[1]}_{dist}"
 
 
 def _features_key(point: tuple[float, float], dist: float, tags: OsmTags, name: str) -> str:
@@ -736,38 +744,65 @@ def get_crop_limits(
     )
 
 
-def fetch_graph(point: tuple[float, float], dist: float) -> MultiDiGraph | None:
-    """
-    Fetch street network graph from OpenStreetMap.
+type Streets = street_network.StreetNetwork | MultiDiGraph
+"""Street data of one area: a StreetNetwork, or an osmnx graph (legacy cache or fallback)."""
 
-    Uses caching to avoid redundant downloads. Fetches all network types
-    within the specified distance from the center point.
+
+def fetch_streets(point: tuple[float, float], dist: float) -> Streets | None:
+    """
+    Fetch the street network from OpenStreetMap.
+
+    Same network as ox.graph_from_point(point, dist, dist_type='bbox',
+    network_type='all', truncate_by_edge=True), built by street_network from
+    the Overpass response that osmnx's own downloader returns, and cached as a
+    compact StreetNetwork (streets_v1 key). A graph pickle cached by an older
+    version (graph key) is used as is, without a new download. If the
+    installed osmnx lacks what the builder needs, this falls back to
+    ox.graph_from_point (cached under the graph key) with a warning.
 
     Args:
         point: (latitude, longitude) tuple for center point
         dist: Distance in meters from center point
 
     Returns:
-        MultiDiGraph of street network, or None if fetch fails
+        StreetNetwork or MultiDiGraph, or None if the fetch fails (nothing is
+        cached then, so the next run retries)
     """
-    graph = _graph_key(point, dist)
-    cached = cache_get(graph)
-    if cached is not None:
+    streets_key = _streets_key(point, dist)
+    cached = cache_get(streets_key)
+    if isinstance(cached, street_network.StreetNetwork):
         logger.info("✓ Using cached street network")
-        return cast("MultiDiGraph", cached)
+        return cached
+    if cached is not None:
+        logger.warning("⚠ Ignoring cache entry %s: not a street network", streets_key)
+    graph_key = _graph_key(point, dist)
+    legacy = cache_get(graph_key)
+    if legacy is not None:
+        logger.info("✓ Using cached street network")
+        return cast("MultiDiGraph", legacy)
 
+    unavailable = street_network.builder_unavailable_reason()
+    streets: Streets
     try:
-        g = ox.graph_from_point(point, dist=dist, dist_type='bbox', network_type='all', truncate_by_edge=True)
-        # Rate limit between requests
-        time.sleep(0.5)
-        try:
-            cache_set(graph, g)
-        except CacheError as e:
-            logger.warning("%s", e)
-        return g
+        if unavailable is None:
+            polygon, buffered = street_network.query_polygons(point, dist)
+            responses = street_network.download_overpass_network(buffered)
+            streets = street_network.build_street_network(responses, buffered, polygon, _highway_rank)
+            key = streets_key
+        else:
+            logger.warning("⚠ Street network builder unavailable (%s); using osmnx.graph_from_point.", unavailable)
+            streets = ox.graph_from_point(point, dist=dist, dist_type='bbox', network_type='all', truncate_by_edge=True)
+            key = graph_key
     except Exception as e:
-        logger.error("OSMnx error while fetching graph: %s", e)
+        logger.error("Error while fetching the street network: %s", e)
         return None
+    # Rate limit between requests
+    time.sleep(0.5)
+    try:
+        cache_set(key, streets)
+    except CacheError as e:
+        logger.warning("%s", e)
+    return streets
 
 
 def fetch_features(point: tuple[float, float], dist: float, tags: OsmTags, name: str) -> GeoDataFrame | None:
@@ -823,20 +858,20 @@ def fetch_features(point: tuple[float, float], dist: float, tags: OsmTags, name:
 
 
 class FetchedLayers(TypedDict):
-    """Raw (un-prepared) fetch results: the street graph plus every configured layer."""
+    """Raw (un-prepared) fetch results: the street network plus every configured layer."""
 
-    graph: MultiDiGraph | None
+    streets: Streets | None
     polygons: dict[str, GeoDataFrame | None]
     lines: dict[str, GeoDataFrame | None]
 
 
 def fetch_layers(point: tuple[float, float], dist: float, layers_config: LayersConfig) -> FetchedLayers:
     """
-    Fetch the street graph and every configured polygon/line layer concurrently.
+    Fetch the street network and every configured polygon/line layer concurrently.
 
     Each fetch still checks its own raw pickle cache first (cache_get), so this
     is cheap on warm runs and only hits the network for missing pieces. The
-    per-request rate-limit sleeps in fetch_graph/fetch_features only run on
+    per-request rate-limit sleeps in fetch_streets/fetch_features only run on
     actual network fetches, and now happen inside worker threads.
 
     ThreadPoolExecutor is capped at max_workers=3 (rather than one worker per
@@ -850,12 +885,12 @@ def fetch_layers(point: tuple[float, float], dist: float, layers_config: LayersC
             "polygon_layers" and "line_layers" lists.
 
     Returns:
-        FetchedLayers with the graph and one GeoDataFrame (or None on failure)
+        FetchedLayers with the street network and one GeoDataFrame (or None on failure)
         per configured layer, keyed by layer name.
     """
     # Pre-warm the osmnx/geopandas/shapely import chain in this (main) thread
     # before dispatching the pool below. osmnx and geopandas are first used
-    # inside fetch_graph/fetch_features/cache_get's unpickling, and importing the
+    # inside fetch_streets/fetch_features/cache_get's unpickling, and importing the
     # same heavy extension-module chain for the first time concurrently from
     # multiple threads can deadlock Python's per-module import lock. `ox` is a
     # lazy import: this attribute access reifies it (imports osmnx and its
@@ -866,7 +901,7 @@ def fetch_layers(point: tuple[float, float], dist: float, layers_config: LayersC
     polygon_layers = layers_config["polygon_layers"]
     line_layers = layers_config["line_layers"]
 
-    jobs: dict[str, tuple[Callable[..., object], tuple[object, ...]]] = {"street network": (fetch_graph, (point, dist))}
+    jobs: dict[str, tuple[Callable[..., object], tuple[object, ...]]] = {"street network": (fetch_streets, (point, dist))}
     for layer in polygon_layers:
         jobs[f"polygon:{layer['name']}"] = (fetch_features, (point, dist, layer["tags"], layer["name"]))
     for layer in line_layers:
@@ -888,7 +923,7 @@ def fetch_layers(point: tuple[float, float], dist: float, layers_config: LayersC
                 pbar.update(1)
 
     return {
-        "graph": results["street network"],
+        "streets": results["street network"],
         "polygons": {layer["name"]: results[f"polygon:{layer['name']}"] for layer in polygon_layers},
         "lines": {layer["name"]: results[f"line:{layer['name']}"] for layer in line_layers},
     }
@@ -1196,7 +1231,7 @@ def prepare_render_data(
     On a warm run this loads a single pickled bundle and does no networkx unpickling,
     no ox.project_graph, no ox.plot_graph, and no geopandas import (water/parks are
     stored as plain matplotlib Path lists, not GeoDataFrames). If the prepared cache
-    is missing but the raw graph/water/parks caches exist, this rebuilds the bundle
+    is missing but the raw street network/water/parks caches exist, this rebuilds the bundle
     from those without any network access.
 
     Args:
@@ -1230,14 +1265,17 @@ def prepare_render_data(
     fetch_start = time.perf_counter()
     fetched = fetch_layers(point, dist, layers_config)
     logger.debug("Fetch stage took %.2fs", time.perf_counter() - fetch_start)
-    g = fetched["graph"]
-    if g is None:
+    streets = fetched["streets"]
+    if streets is None:
         raise RuntimeError("Failed to retrieve street network data.")
     logger.info("✓ All data retrieved successfully!")
 
     logger.info("Preparing render data (projecting + classifying roads)...")
     prepare_start = time.perf_counter()
-    segments, classes, crs = _project_road_segments(g)
+    if isinstance(streets, street_network.StreetNetwork):
+        segments, classes, crs = _project_street_network(streets)
+    else:
+        segments, classes, crs = _project_road_segments(streets)
 
     base_widths = np.array([_BASE_ROAD_WIDTHS[c] for c in classes], dtype=float)
 
@@ -1752,8 +1790,11 @@ def _dry_run_report(
         prepared_key = _prepared_key(point, compensated_dist, layers_hash, args.ocean)
         prepared_state = _cache_state(prepared_key)
         logger.info("Prepared bundle: %s (%s)", prepared_state, prepared_key)
-        graph_key = _graph_key(point, compensated_dist)
-        raw = {"street network": _cache_state(graph_key)}
+        # fetch_streets reads either key; a legacy graph pickle needs no download.
+        streets_keys = (_streets_key(point, compensated_dist), _graph_key(point, compensated_dist))
+        cached_streets = [k for k in streets_keys if _cache_state(k) == "cached"]
+        logger.debug("Street network cache: %s", cached_streets[0] if cached_streets else "missing (" + ", ".join(streets_keys) + ")")
+        raw = {"street network": "cached" if cached_streets else "missing"}
         for layer in [*layers_config["polygon_layers"], *layers_config["line_layers"]]:
             raw[layer["name"]] = _cache_state(_features_key(point, compensated_dist, layer["tags"], layer["name"]))
         logger.info("Raw data: %s", ", ".join(f"{name} {state}" for name, state in raw.items()))
