@@ -303,7 +303,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "certifi", specifier = ">=2026.11.20,<2027" },
+    { name = "certifi", specifier = ">=2026.11.20" },
     { name = "charset-normalizer", specifier = ">=3.5.2,<4" },
     { name = "contourpy", specifier = ">=1.4.0,<2" },
     { name = "cycler", specifier = ">=0.12.1,<0.13" },
@@ -328,7 +328,7 @@ requires-dist = [
     { name = "requests", specifier = ">=2.34.2,<3" },
     { name = "shapely", specifier = ">=2.2.0,<3" },
     { name = "tqdm", specifier = ">=4.70.1,<5" },
-    { name = "tzdata", specifier = ">=2026.6,<2027" },
+    { name = "tzdata", specifier = ">=2026.6" },
     { name = "urllib3", specifier = ">=2.8.0,<3" },
 ]
 

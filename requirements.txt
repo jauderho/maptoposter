@@ -1,4 +1,4 @@
-certifi>=2026.11.20,<2027
+certifi>=2026.11.20
 charset-normalizer>=3.5.2,<4
 colorama>=0.4.6,<0.5; sys_platform == "win32"
 contourpy>=1.4.0,<2
@@ -33,5 +33,5 @@ requests>=2.34.2,<3
 types-requests>=2.33.0.20261030,<3
 shapely>=2.2.0,<3
 tqdm>=4.70.1,<5
-tzdata>=2026.6,<2027
+tzdata>=2026.6
 urllib3>=2.8.0,<3
