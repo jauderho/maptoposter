@@ -1,0 +1,9 @@
+{"version": 0.6, "generator": "Overpass API 0.7.62.11 87bfad18", "osm3s": {"timestamp_osm_base": "2026-11-28T12:00:00Z", "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL."},
+"elements": [
+{"type": "node", "id": 1, "lat": 52.5200001, "lon": 13.4049999},
+{"type": "node", "id": 2, "lat": -0.0, "lon": 1e-07, "tags": {}},
+{"type": "node", "id": 9007199254740993, "lat": 52.51, "lon": 13.41, "tags": {"name": "Café \"Straße\" \/ 東京 🗺", "note": "tab\there\nnew line", "escaped": "caf\u00e9 \ud83d\uddfa"}},
+{"type": "way", "id": 10, "nodes": [1, 9007199254740993, 1], "tags": {"highway": "residential", "name": "Straße des 17. Juni", "oneway": "yes"}},
+{"type": "way", "id": 11, "nodes": [], "tags": {"leisure": "park", "name": "Großer Tiergarten", "area": "yes"}},
+{"type": "relation", "id": 20, "members": [{"type": "way", "ref": 11, "role": "outer"}], "tags": {"type": "multipolygon", "flag": true, "missing": null, "off": false, "big": 1.5e+300}}
+]}
