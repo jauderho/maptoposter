@@ -146,6 +146,7 @@ from matplotlib.font_manager import FontProperties  # noqa: E402
 from matplotlib.path import Path as MplPath  # noqa: E402
 from matplotlib.transforms import Bbox  # noqa: E402
 from PIL import Image  # noqa: E402
+from zlib_ng import zlib_ng  # noqa: E402
 
 import font_management  # noqa: E402
 from font_management import load_fonts  # noqa: E402
@@ -1468,6 +1469,10 @@ def _save_png_rgb(fig: Figure, output_file: str, facecolor: str, bbox: Bbox, dpi
     areas, thin anti-aliased lines) gives larger files. Tokyo -d 18000, noir,
     encode after the draw: 0.31 s CPU and 13.6 MB with Pillow, 0.23 s and
     8.7 MB here (zlib 1.2.12). The pixels are the same.
+
+    The zlib stream comes from zlib-ng (the zlib_ng package), not from the
+    zlib module: same format, about half the CPU time at level 1 (Tokyo:
+    0.20 s -> 0.10 s), files about 30% larger (8.7 MB -> 11.4 MB).
     """
     buf = io.BytesIO()
     fig.savefig(buf, format="raw", facecolor=facecolor, bbox_inches=bbox, dpi=dpi)
@@ -1485,7 +1490,7 @@ def _save_png_rgb(fig: Figure, output_file: str, facecolor: str, bbox: Bbox, dpi
     scanlines[:, 0] = 0
     scanlines[:, 1:] = rgb.reshape(height, 3 * width)
     del rgb
-    idat = zlib.compress(scanlines, PNG_COMPRESS_LEVEL)
+    idat = zlib_ng.compress(scanlines, PNG_COMPRESS_LEVEL)
     del scanlines
     software = f"Matplotlib version{matplotlib.__version__}, https://matplotlib.org/"
     pixels_per_meter = int(dpi / 0.0254 + 0.5)  # Same rounding as Pillow's pHYs chunk.

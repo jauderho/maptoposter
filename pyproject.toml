@@ -41,6 +41,7 @@ dependencies = [
     "tqdm==4.70.1",
     "tzdata==2026.6",
     "urllib3==2.8.0",
+    "zlib-ng==1.1.0",
 ]
 
 [build-system]

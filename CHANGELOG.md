@@ -42,6 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Faster, smaller PNG output** - the PNG is encoded with zlib and no PNG row filter, not with Pillow's adaptive filter
   - Same pixels; files are about 35% smaller (Tokyo `-d 18000`, noir: 13.6 MB → 8.7 MB)
   - Encode after the draw: 0.31 s → 0.23 s CPU for Tokyo, 0.26 s → 0.18 s for Boston
+- **New dependency `zlib-ng`** - the PNG zlib stream comes from zlib-ng; same pixels, about half the deflate time
+  - Encode after the draw for Tokyo: 0.21 s → 0.11 s CPU; files about 30% larger than with the `zlib` module (8.7 MB → 11.4 MB), still smaller than before (13.6 MB)
 - Updated `.gitignore` with poster outputs, Python build artifacts, IDE files, and OS-specific files
 - **Faster street network build** - `street_network.py` builds the road network directly from the Overpass response, without a networkx graph
   - Same roads, draw order and coordinates as `osmnx.graph_from_point`; the download still goes through osmnx (settings, rate limit, response cache)
