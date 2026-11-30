@@ -188,9 +188,10 @@ import numpy as np  # noqa: E402
 from numpy.typing import NDArray  # noqa: E402
 from lat_lon_parser import parse  # noqa: E402
 from matplotlib.axes import Axes  # noqa: E402
-from matplotlib.backends.backend_agg import FigureCanvasAgg  # noqa: E402
+from matplotlib.backends.backend_agg import FigureCanvasAgg, RendererAgg  # noqa: E402
 from matplotlib.collections import LineCollection, PathCollection  # noqa: E402
 from matplotlib.figure import Figure  # noqa: E402
+from matplotlib.image import AxesImage  # noqa: E402
 from matplotlib.font_manager import FontProperties  # noqa: E402
 from matplotlib.path import Path as MplPath  # noqa: E402
 from matplotlib.transforms import Bbox  # noqa: E402
@@ -207,6 +208,7 @@ if TYPE_CHECKING:
     # evaluates its annotations at class creation, which would import
     # networkx and geopandas at module import time.
     from geopandas import GeoDataFrame
+    from matplotlib.backend_bases import RendererBase
     from networkx import MultiDiGraph
     from pyproj import CRS
 
@@ -2069,6 +2071,87 @@ def _hillshade_alpha(grid: TerrainGrid) -> NDArray[np.float64]:
     return alpha
 
 
+def _upsample_bilinear(grid: NDArray[np.float32], u: NDArray[np.float64], v: NDArray[np.float64]) -> NDArray[np.float32]:
+    """grid sampled at fractional columns u and rows v (bilinear, edges clamped): shape (len(v), len(u))."""
+    ny, nx = grid.shape
+    u = np.clip(u, 0.0, nx - 1.0)
+    v = np.clip(v, 0.0, ny - 1.0)
+    c0 = np.minimum(u.astype(np.intp), max(nx - 2, 0))
+    r0 = np.minimum(v.astype(np.intp), max(ny - 2, 0))
+    fu = (u - c0).astype(np.float32)
+    fv = (v - r0).astype(np.float32)[:, None]
+    c1 = np.minimum(c0 + 1, nx - 1)
+    r1 = np.minimum(r0 + 1, ny - 1)
+    rows = grid[r0] * (1 - fv) + grid[r1] * fv
+    out: NDArray[np.float32] = rows[:, c0] * (1 - fu) + rows[:, c1] * fu
+    return out
+
+
+class _HillshadeImage(AxesImage):
+    """
+    The --topo hillshade: one color whose alpha follows the shade (hillshade_alpha).
+
+    On the Agg canvas (PNG) it is drawn by blending the color into the pixel
+    buffer with numpy: a bilinear upsample of the alpha grid to the device
+    pixels, then out = pixel + (color - pixel) * alpha in integer math.
+    matplotlib's image path resamples and color-converts a full-poster RGBA
+    float image instead: about 0.5 s CPU on a 12x16 in poster, against about
+    0.1 s here. Other renderers (SVG, PDF) and pixels that are not opaque
+    (a transparent theme background) use the plain AxesImage drawing.
+    """
+
+    hillshade_alpha: NDArray[np.float32]
+    hillshade_rgb: tuple[int, int, int]
+
+    @override
+    def draw(self, renderer: RendererBase) -> None:
+        if not self.get_visible():
+            return
+        if not isinstance(renderer, RendererAgg) or self._draw_agg(renderer):
+            return
+        super().draw(renderer)
+
+    def _draw_agg(self, renderer: RendererAgg) -> bool:
+        """Blend into the Agg buffer. False if the plain drawing must be used instead."""
+        # buffer_rgba has no type hints: bind it to a typed name before the call.
+        buffer_rgba: Callable[[], memoryview] = renderer.buffer_rgba
+        buf = np.asarray(buffer_rgba())
+        height, width = buf.shape[:2]
+        left, right, bottom, top = self.get_extent()
+        (dx0, dy0), (dx1, dy1) = self.get_transform().transform(np.array([[left, bottom], [right, top]]))
+        clip = self.get_clip_box() or self.axes.bbox
+        x0 = max(math.floor(max(min(dx0, dx1), clip.x0)), 0)
+        x1 = min(math.ceil(min(max(dx0, dx1), clip.x1)), width)
+        y0 = max(math.floor(max(min(dy0, dy1), clip.y0)), 0)
+        y1 = min(math.ceil(min(max(dy0, dy1), clip.y1)), height)
+        if x1 <= x0 or y1 <= y0:
+            return True
+        region = buf[height - y1:height - y0, x0:x1]
+        if not (region[..., 3] == 255).all():
+            return False
+        # The same pixels as 32-bit words (one RGBA pixel each); the buffer is C-contiguous.
+        region32 = buf.view(np.uint32)[height - y1:height - y0, x0:x1, 0]
+        ny, nx = self.hillshade_alpha.shape
+        # Pixel centres in grid cell units (cell centres at 0..n-1); buffer rows go top-down.
+        u = (np.arange(x0, x1) + 0.5 - dx0) / (dx1 - dx0) * nx - 0.5
+        v = (np.arange(y1 - 1, y0 - 1, -1) + 0.5 - dy0) / (dy1 - dy0) * ny - 0.5
+        alpha = (_upsample_bilinear(self.hillshade_alpha, u, v) * 256 + 0.5).astype(np.intp)
+        first = region32[0, 0]
+        if (region32 == first).all():
+            # Usual case: only the axes background is below (zorder < HILLSHADE_ZORDER),
+            # so every pixel is one color. One table lookup per pixel: 257 alpha levels.
+            levels = np.arange(257, dtype=np.int32)[:, None]
+            pixel = region[0, 0].astype(np.int32)
+            table = pixel + (((np.array(self.hillshade_rgb + (255,), dtype=np.int32) - pixel) * levels) >> 8)
+            table[:, 3] = pixel[3]
+            region32[...] = np.ascontiguousarray(table.astype(np.uint8)).view(np.uint32)[:, 0][alpha]
+            return True
+        for channel, value in enumerate(self.hillshade_rgb):
+            pixel = region[..., channel].astype(np.int32)
+            region[..., channel] = pixel + (((value - pixel) * alpha) >> 8)
+        return True
+
+
 def _add_terrain_artists(
     ax: Axes,
     grid: TerrainGrid,
@@ -2078,10 +2161,17 @@ def _add_terrain_artists(
     gids: tuple[str | None, str | None] = (None, None),
 ) -> None:
     """Hillshade image and contour lines of a terrain grid (--topo). gids: SVG ids (hillshade, contours)."""
+    color = mcolors.to_rgb(theme.get("hillshade") or theme["text"])
+    alpha = _hillshade_alpha(grid)
     rgba = np.empty((*grid.elevation.shape, 4))
-    rgba[..., :3] = mcolors.to_rgb(theme.get("hillshade") or theme["text"])
-    rgba[..., 3] = _hillshade_alpha(grid)
-    ax.imshow(rgba, extent=grid.extent, origin="lower", interpolation="bilinear", zorder=HILLSHADE_ZORDER, gid=gids[0])
+    rgba[..., :3] = color
+    rgba[..., 3] = alpha
+    image = ax.imshow(rgba, extent=grid.extent, origin="lower", interpolation="bilinear", zorder=HILLSHADE_ZORDER, gid=gids[0])
+    # Same image; only the PNG drawing is faster (see _HillshadeImage).
+    image.__class__ = _HillshadeImage
+    hillshade = cast(_HillshadeImage, image)
+    hillshade.hillshade_alpha = alpha.astype(np.float32)
+    hillshade.hillshade_rgb = (round(color[0] * 255), round(color[1] * 255), round(color[2] * 255))
 
     levels, is_index = terrain.contour_levels(grid.elevation, contour_interval)
     if not levels.size:

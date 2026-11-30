@@ -4,6 +4,7 @@ Every tile is synthetic (test/terrain_fixture.py); requests.get is faked, and
 conftest blocks sockets as a safety net.
 """
 
+import io
 import math
 import os
 import threading
@@ -15,6 +16,7 @@ import numpy as np
 import pytest
 import requests
 from matplotlib.axes import Axes
+from matplotlib.backend_bases import RendererBase
 from matplotlib.contour import ContourSet
 from matplotlib.figure import Figure
 from matplotlib.image import AxesImage
@@ -494,3 +496,62 @@ def test_grid_pickles_for_all_themes_workers() -> None:
     back = pickle.loads(pickle.dumps(grid))
     np.testing.assert_array_equal(back.elevation, grid.elevation)
     assert (back.zoom, back.extent) == (grid.zoom, grid.extent)
+
+
+# --- fast Agg hillshade drawing ---
+
+
+def _hillshade_pixels(bg: str, under: bool, fast: bool) -> NDArray[np.uint8]:
+    """RGBA pixels of a 2x3 in, 100 dpi map with a smooth hill's hillshade, drawn fast (_HillshadeImage) or plain (AxesImage)."""
+    y, x = np.mgrid[0:60, 0:80]
+    elevation = (400.0 * np.exp(-((x - 40) ** 2 + (y - 30) ** 2) / (2 * 12.0**2))).astype(np.float32)
+    grid = terrain.TerrainGrid(elevation=elevation, x=np.linspace(0.0, 790.0, 80), y=np.linspace(0.0, 590.0, 60), zoom=12)
+    fig = Figure(figsize=(3, 2), dpi=100, facecolor=bg)
+    ax = fig.add_axes((0, 0, 1, 1))
+    ax.set_facecolor(bg)
+    ax.axis("off")
+    if under:  # a layer below the hillshade, so the pixels under it are not one color
+        ax.fill_between([0, 400], 0, 300, color="#3366aa", zorder=0.3)
+    theme = cmp.load_theme("terracotta")
+    cmp._add_terrain_artists(ax, grid, theme, 1.0, None)
+    ax.set_xlim(grid.extent[:2])
+    ax.set_ylim(grid.extent[2:])
+    ax.set_aspect("auto")  # fill the figure, as the poster's crop does
+    if not fast:
+        ax.images[0].__class__ = AxesImage
+    buf = io.BytesIO()
+    fig.savefig(buf, format="raw", dpi=100, facecolor=bg)
+    return np.frombuffer(buf.getvalue(), dtype=np.uint8).reshape(200, 300, 4).copy()
+
+
+@pytest.mark.parametrize("under", [False, True])
+def test_fast_hillshade_matches_plain_drawing(under: bool) -> None:
+    """Both Agg paths (one background color, mixed pixels) give the AxesImage pixels within 1 level."""
+    fast = _hillshade_pixels("#F5EDE3", under, fast=True).astype(int)
+    plain = _hillshade_pixels("#F5EDE3", under, fast=False).astype(int)
+    assert np.abs(fast - plain).max() <= 1
+    assert (fast != _hillshade_pixels("#F5EDE3", under, fast=True)).sum() == 0  # deterministic
+    assert np.ptp(fast[..., 0]) > 10  # the hillshade is visible
+
+
+def test_fast_hillshade_falls_back_for_transparent_background() -> None:
+    fast = _hillshade_pixels("#F5EDE380", False, fast=True)
+    plain = _hillshade_pixels("#F5EDE380", False, fast=False)
+    assert np.array_equal(fast, plain)
+
+
+@pytest.mark.parametrize(("bg", "plain_draws"), [("#F5EDE3", 0), ("#F5EDE380", 1)])
+def test_fast_hillshade_uses_plain_drawing_only_for_transparent_pixels(
+    monkeypatch: pytest.MonkeyPatch, bg: str, plain_draws: int
+) -> None:
+    calls: list[object] = []
+    plain_draw = AxesImage.draw
+
+    def counting_draw(self: AxesImage, renderer: RendererBase) -> None:
+        if isinstance(self, cmp._HillshadeImage):
+            calls.append(self)
+        plain_draw(self, renderer)
+
+    monkeypatch.setattr(AxesImage, "draw", counting_draw)
+    _hillshade_pixels(bg, False, fast=True)
+    assert len(calls) == plain_draws
