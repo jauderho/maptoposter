@@ -12,7 +12,9 @@ import networkx as nx
 import numpy as np
 import osmnx as ox
 import pytest
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
+from matplotlib.patches import Rectangle
 from PIL import Image
 from pyproj import Transformer
 from shapely.geometry import LineString, box
@@ -333,6 +335,51 @@ def test_project_road_segments_matches_project_graph_order_and_values() -> None:
     for got, want in zip(segments, ref_segments):
         assert got.dtype == want.dtype
         assert np.array_equal(got, want)
+
+
+# --- gradient fade ---
+
+
+def _fade_column(location: str, height_in: float) -> np.ndarray:
+    """Red channel of the centre pixel column of a black fade over white, top row first, at 300 dpi."""
+    fig = Figure(figsize=(1, height_in), dpi=300, facecolor="#000000")
+    canvas = FigureCanvasAgg(fig)
+    ax = fig.add_axes((0, 0, 1, 1))
+    ax.set_xlim(0, 1)
+    ax.set_ylim(0, 1)
+    ax.axis("off")
+    ax.add_patch(Rectangle((0, 0), 1, 1, color="#ffffff"))
+    cmp.create_gradient_fade(ax, "#000000", location=location)
+    canvas.draw()
+    return np.asarray(canvas.buffer_rgba())[:, 150, 0].astype(int)
+
+
+@pytest.mark.parametrize("location", ["bottom", "top"])
+@pytest.mark.parametrize("height_in", [16 / 3, 16.0])
+def test_gradient_fade_has_no_banding(location: str, height_in: float) -> None:
+    """With at least 256 pixel rows in the band, the fade covers all 256 levels in steps of one level."""
+    column = _fade_column(location, height_in)
+    band_px = round(column.size * 0.25)
+    band = column[-band_px:] if location == "bottom" else column[:band_px][::-1]
+    # Opaque fade colour at the poster edge, then lighter toward the map centre.
+    assert band[-1] <= 1
+    assert band[0] >= 254
+    steps = np.diff(band[::-1])
+    assert (steps >= 0).all()
+    assert steps.max() == 1
+    assert np.unique(band).size == 256
+    middle = column[band_px:-band_px]
+    assert (middle == 255).all()
+
+
+@pytest.mark.parametrize("location", ["bottom", "top"])
+def test_gradient_fade_is_monotonic_when_band_has_fewer_than_256_rows(location: str) -> None:
+    column = _fade_column(location, 1.0)  # 75 pixel rows per band
+    band_px = round(column.size * 0.25)
+    band = column[-band_px:] if location == "bottom" else column[:band_px][::-1]
+    assert (np.diff(band[::-1]) >= 0).all()
+    assert band[-1] <= 4
+    assert band[0] >= 251
 
 
 # --- PNG output ---

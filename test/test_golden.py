@@ -20,8 +20,8 @@ outside the two gradient-fade bands (top and bottom 25% of the map, drawn by
 create_gradient_fade with imshow) must still be identical, and pixels inside
 those bands may differ by at most 1 LSB per channel. Reason: matplotlib's
 compiled image resampler (_image.resample) rounds differently on x86_64 than
-on arm64 and gives +/-1 LSB in the imshow fades; the numpy colormap output
-that feeds it is identical on both. The bottom band also contains the title
+on arm64 and gives +/-1 LSB in the imshow fades; the numpy RGBA image that
+feeds it is identical on both. The bottom band also contains the title
 text, so text there is covered only to the same 1 LSB tolerance.
 
 Regenerating the golden image (only after an intended output change):
