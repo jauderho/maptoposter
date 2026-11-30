@@ -78,6 +78,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **New dependency `zlib-ng`** - the PNG zlib stream comes from zlib-ng; same pixels, about half the deflate time
   - Encode after the draw for Tokyo: 0.21 s → 0.11 s CPU; files about 30% larger than with the `zlib` module (8.7 MB → 11.4 MB), still smaller than before (13.6 MB)
 - **Hillshade blended in bands of rows** - the PNG hillshade upsample and blend work on 64 rows at a time; same pixels, much less temporary memory at high dpi (600 dpi: 0.75 s → 0.26 s CPU)
+- **`--ocean` reads the water polygons without GDAL** - a small shapefile reader (`maptoposter/fetch/shapefile.py`, numpy and shapely only) streams the `.shp` out of the cached zip; `pyogrio` is no longer a direct dependency (it is still installed, because geopandas requires it). Same clipped polygons and same pixels
+  - Read of the global dataset for one city: about 4.3 s → 2.7 s CPU; first `--ocean` poster for Boston (`-d 8000`) from cached data: 5.5 s → 3.9 s CPU
 - Updated `.gitignore` with poster outputs, Python build artifacts, IDE files, and OS-specific files
 - **Faster street network build** - `street_network.py` builds the road network directly from the Overpass response, without a networkx graph
   - Same roads, draw order and coordinates as `osmnx.graph_from_point`; the download still goes through osmnx (settings, rate limit, response cache)
