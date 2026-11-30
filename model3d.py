@@ -70,6 +70,8 @@ WATER_FLOOR_MM: Final = 1.5
 
 # 80-byte STL header: no personal data (no place, no coordinates).
 STL_HEADER: Final = b"maptoposter terrain model".ljust(80, b" ")
+# Faces per write_stl chunk: bounds the float64 triangle and normal temporaries (about 150 B per face).
+STL_CHUNK_FACES: Final = 1 << 14
 STL_DTYPE: Final = np.dtype([("normal", "<f4", (3,)), ("vertices", "<f4", (3, 3)), ("attr", "<u2")])
 
 # Raster DPI: 1 point = 1 pixel, so line widths in points are pixel counts.
@@ -296,26 +298,31 @@ def facet_normals(triangles: NDArray[np.floating]) -> NDArray[np.float64]:
     return result
 
 
-def stl_bytes(triangles: NDArray[np.floating]) -> bytes:
-    """Binary STL of triangles (T, 3, 3): STL_HEADER, uint32 count, then per facet normal, 3 vertices and attr 0."""
-    records = np.zeros(len(triangles), dtype=STL_DTYPE)
-    records["normal"] = facet_normals(triangles)
-    records["vertices"] = triangles
-    return STL_HEADER + len(triangles).to_bytes(4, "little") + records.tobytes()
+def write_stl(path: Path, vertices: NDArray[np.floating], faces: NDArray[np.intp]) -> int:
+    """
+    Write the binary STL of vertices[faces] atomically (temporary file + os.replace; no file on failure).
 
-
-def write_stl(path: Path, triangles: NDArray[np.floating]) -> int:
-    """Write a binary STL atomically (temporary file + os.replace; no file on failure). Returns the file size in bytes."""
-    data = stl_bytes(triangles)
+    Faces go to the file STL_CHUNK_FACES at a time, so peak memory does not grow with the triangle count.
+    Returns the file size in bytes.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
-        tmp.write_bytes(data)
+        with tmp.open("wb") as out:
+            out.write(STL_HEADER)
+            out.write(len(faces).to_bytes(4, "little"))
+            for start in range(0, len(faces), STL_CHUNK_FACES):
+                triangles = vertices[faces[start : start + STL_CHUNK_FACES]]
+                records = np.zeros(len(triangles), dtype=STL_DTYPE)
+                records["normal"] = facet_normals(triangles)
+                records["vertices"] = triangles
+                out.write(records)
+            size = out.tell()
         os.replace(tmp, path)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
-    return len(data)
+    return size
 
 
 def read_stl(path: Path) -> tuple[bytes, NDArray[np.void]]:
@@ -365,5 +372,5 @@ def build_model(
     route_mask = line_mask(model, [MplPath(r) for r in routes], [ROUTE_WIDTH_MM] * len(routes)) if routes else None
     heights = feature_heights(surface, road_mask, water_mask, route_mask)
     vertices, faces = mesh(heights, model.width_mm, model.depth_mm)
-    size = write_stl(path, vertices[faces])
+    size = write_stl(path, vertices, faces)
     return ModelResult(model.width_mm, model.depth_mm, float(heights.max()), len(faces), size)
