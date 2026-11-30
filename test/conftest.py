@@ -97,7 +97,8 @@ def _stdout_logging() -> Iterator[None]:
     create_map_poster.configure_logging()
     yield
     # "__main__" is the logger of the script re-run through runpy in CLI tests.
-    for log in (create_map_poster.logger, font_management.logger, overpass_fallback.logger, postpass.logger, logging.getLogger("__main__")):
+    loggers = (create_map_poster.logger, font_management.logger, overpass_fallback.logger, postpass.logger, logging.getLogger("terrain"))
+    for log in (*loggers, logging.getLogger("__main__")):
         for handler in list(log.handlers):
             log.removeHandler(handler)
         log.setLevel(logging.NOTSET)

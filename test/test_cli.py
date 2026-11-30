@@ -480,7 +480,7 @@ def test_bad_gpx_is_a_one_line_error(
 # and the bundle holds a pickled pyproj CRS. xml.etree is for --gpx and --svg-layers only.
 COLD_PATH_MODULES = frozenset({
     "geopandas", "geopy", "matplotlib.pyplot", "networkx", "osmnx", "pandas", "pyogrio",
-    "requests", "scipy", "shapely", "street_network", "tqdm", "urllib3", "xml.etree.ElementTree",
+    "requests", "scipy", "shapely", "street_network", "terrain", "tqdm", "urllib3", "xml.etree.ElementTree",
 })
 
 # Runs the CLI (argv[1] is the script) with the network off, then prints the
@@ -524,3 +524,107 @@ def test_warm_render_does_not_import_cold_path_modules(env: _Env, capsys: pytest
     assert "✓ Done! Poster saved as" in result.stdout
     modules = set(json.loads(result.stdout.splitlines()[-1]))
     assert sorted(modules & COLD_PATH_MODULES) == []
+
+
+# --- --topo (synthetic elevation tiles; no network) ---
+
+
+def _fake_tile_fetch(env: _Env) -> list[tuple[int, int, int]]:
+    """Serve synthetic Terrarium tiles (a 50 m cone on the map center) instead of downloading; returns the fetch log."""
+    import terrain
+    from terrain_fixture import cone, tile_png, world_pixel
+
+    fetched: list[tuple[int, int, int]] = []
+
+    def fetch(tile: tuple[int, int, int], user_agent: str) -> bytes:
+        assert user_agent.startswith("maptoposter/")
+        fetched.append(tile)
+        center = world_pixel(POINT[1], POINT[0], tile[0])
+        return tile_png(tile, cone(*center, 50.0, 2.0 ** (tile[0] - 6)))
+
+    env.monkeypatch.setattr(terrain, "_fetch_tile", fetch)
+    return fetched
+
+
+def _refuse_tile_fetch(env: _Env) -> None:
+    import terrain
+
+    def refuse(*_args: Any) -> bytes:
+        raise AssertionError("elevation tile download attempted")
+
+    env.monkeypatch.setattr(terrain, "_fetch_tile", refuse)
+
+
+def test_topo_cli_render_then_offline_from_cache(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    env.cache_coordinates()
+    env.fake_osm()
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "-W", "1", "-H", "1")
+    assert env.run(*args) == 0
+    (plain,) = (env.work / "posters").glob("*.png")
+    plain_bytes = plain.read_bytes()
+    plain.unlink()
+    fetched = _fake_tile_fetch(env)
+
+    assert env.run(*args, "--topo") == 0
+    out = capsys.readouterr().out
+    assert "Downloading" in out and "elevation tiles" in out
+    assert "✓ Elevation grid ready (zoom" in out
+    assert fetched and len(fetched) == len(set(fetched))
+    tiles = sorted((env.cache / "terrain" / "terrarium").rglob("*.png"))
+    assert len(tiles) == len(fetched)
+    (grid_file,) = (env.cache / "terrain").glob("grid_v1_*.npz")
+    (poster,) = (env.work / "posters").glob("*.png")
+    topo_bytes = poster.read_bytes()
+    poster.unlink()
+    assert topo_bytes != plain_bytes
+
+    # Offline: the cached grid, then the cached tiles, give the same poster.
+    _refuse_tile_fetch(env)
+    env.forbid_network()
+    for _ in ("cached grid", "cached tiles"):
+        assert env.run(*args, "--topo") == 0
+        (poster,) = (env.work / "posters").glob("*.png")
+        assert poster.read_bytes() == topo_bytes
+        poster.unlink()
+        grid_file.unlink()
+    assert "Downloading" not in capsys.readouterr().out
+
+
+def test_topo_contour_interval_changes_the_poster(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    env.cache_coordinates()
+    env.fake_osm()
+    _fake_tile_fetch(env)
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "-W", "1", "-H", "1", "--topo")
+    posters: list[bytes] = []
+    for extra in ((), ("--contour-interval", "20")):
+        assert env.run(*args, *extra) == 0
+        (poster,) = (env.work / "posters").glob("*.png")
+        posters.append(poster.read_bytes())
+        poster.unlink()
+    capsys.readouterr()
+    assert posters[0] != posters[1]
+
+
+@pytest.mark.parametrize("value", ["0", "-5", "nan", "inf", "abc"])
+def test_contour_interval_must_be_positive(env: _Env, capsys: pytest.CaptureFixture[str], value: str) -> None:
+    assert env.run("-c", "Venice", "-C", "Italy", "--topo", "--dryrun", "--contour-interval", value) == 2
+    assert "--contour-interval" in capsys.readouterr().err
+
+
+def test_dryrun_topo_reports_tile_counts_without_network(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    env.cache_coordinates()
+    env.forbid_network()
+    _refuse_tile_fetch(env)
+    before = env.snapshot()
+
+    assert env.run("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "--topo", "--dryrun") == 0
+
+    out = capsys.readouterr().out
+    assert "Topo: on, contour interval automatic\n" in out
+    match = re.search(r"Elevation tiles \(zoom (\d+)\): 0 cached, (\d+) would be downloaded\n", out)
+    assert match, out
+    assert int(match[1]) <= 14 and int(match[2]) >= 1
+    assert env.snapshot() == before
+
+    assert env.run("-c", "Venice", "-C", "Italy", "--topo", "--contour-interval", "10", "--dryrun") == 0
+    assert "Topo: on, contour interval 10.0 m\n" in capsys.readouterr().out

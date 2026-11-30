@@ -97,6 +97,8 @@ python create_map_poster.py --city <city> --country <country> [options]
 | **OPTIONAL:** `--format` | `-f` | Output format: `png`, `svg`, or `pdf` | png |
 | **OPTIONAL:** `--svg-layers` | | With `--format svg` only: put each road class and map layer in its own named Inkscape layer. See [Output](#output) | off |
 | **OPTIONAL:** `--ocean` | | Fill open sea/ocean areas (downloads a ~800MB dataset to `cache/` on first use) | off |
+| **OPTIONAL:** `--topo` | | Draw contour lines and a subtle hillshade from AWS Terrain Tiles elevation data (tiles cached in `cache/terrain/`). See [Topographic layer](#topographic-layer---topo) | off |
+| **OPTIONAL:** `--contour-interval` | | Contour interval in meters for `--topo` (must be > 0) | automatic (about 10–25 contours) |
 | **OPTIONAL:** `--road-render` | | Road drawing: `combined` (one path per road class) or `separate` (one path per road edge). See [Road Rendering](#road-rendering) | combined |
 | **OPTIONAL:** `--gpx` | | Draw the tracks and routes of a GPX file on the map. Repeat it for more files. See [GPX Routes](#gpx-routes---gpx) | |
 | **OPTIONAL:** `--road-twins` | | Two-way streets: `drop` (draw each street once, thin roads slightly wider) or `keep` (draw once per direction). See [Road Rendering](#road-rendering) | drop |
@@ -265,6 +267,20 @@ python create_map_poster.py -c "Venice" -C "Italy" -t noir -d 3000 --gpx morning
 ```
 
 Each track segment and each route is one line. Waypoints are ignored. The line color is the theme's optional `route` key, or its `text` color. A bad file (no track or route points, a bad `lat`/`lon`, not XML, or a `DOCTYPE`) stops the run with a one-line error. If no route point is inside the map area, a warning is logged and the poster is still rendered.
+
+### Topographic layer (`--topo`)
+
+`--topo` draws contour lines and a subtle hillshade under the roads:
+
+```bash
+python create_map_poster.py -c "San Francisco" -C "USA" -t terracotta -d 8000 --topo
+python create_map_poster.py -c "San Francisco" -C "USA" -t terracotta -d 8000 --topo --contour-interval 20
+```
+
+- **Data:** the free [AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) dataset (Terrarium PNG tiles, no API key). The program uses at most 64 tiles per map, never above zoom 14, and at most 4 downloads at a time. The full set of source credits is in the [Terrain Tiles attribution](https://github.com/tilezen/joerd/blob/master/docs/attribution.md): Mapzen / AWS Terrain Tiles; contains SRTM, GMTED, ETOPO1 and other data. With `--topo` the poster credit line also shows "Elevation: Terrain Tiles".
+- **Contours:** one contour every `--contour-interval` meters. The default interval is automatic: a value of 1, 2, 2.5 or 5 × 10ⁿ m that gives about 10–25 contours across the elevation range in view (1 m minimum). Every 5th contour is slightly thicker. No contours are drawn at or below 0 m (sea).
+- **Colors:** the theme keys `contour` and `hillshade`. If a theme does not have them, both use the theme's `text` color (contours at 35% opacity).
+- **Cache:** tiles go to `cache/terrain/terrarium/{z}/{x}/{y}.png` (or `$CACHE_DIR/terrain/...`) and are never downloaded again. The elevation grid for each map is also cached there, so a warm run with `--topo` works offline. `--dryrun --topo` shows how many tiles are cached and how many would be downloaded.
 
 ### Overpass Endpoints
 

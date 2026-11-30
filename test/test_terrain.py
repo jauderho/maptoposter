@@ -1,4 +1,4 @@
-"""Offline tests for terrain.py (--topo elevation grids).
+"""Offline tests for terrain.py (--topo elevation grids) and the --topo render layers.
 
 Every tile is synthetic (test/terrain_fixture.py); requests.get is faked, and
 conftest blocks sockets as a safety net.
@@ -10,13 +10,19 @@ import threading
 import time
 from pathlib import Path
 
+import matplotlib.colors as mcolors
 import numpy as np
 import pytest
 import requests
+from matplotlib.axes import Axes
+from matplotlib.contour import ContourSet
+from matplotlib.figure import Figure
+from matplotlib.image import AxesImage
 from numpy.typing import NDArray
 from pyproj import Transformer
 from terrain_fixture import seed_tiles, tile_png, world_pixel
 
+import create_map_poster as cmp
 import terrain
 
 CRS = "EPSG:32633"
@@ -365,6 +371,110 @@ def test_contour_levels_empty_for_sea_flat_or_no_data(elevation: NDArray[np.floa
     assert levels.size == 0 and is_index.size == 0
 
 
+# --- rendering ---
+
+
+def _grid(elevation: NDArray[np.float64]) -> terrain.TerrainGrid:
+    ny, nx = elevation.shape
+    return terrain.TerrainGrid(
+        elevation.astype(np.float32), np.linspace(0.0, 10.0, nx), np.linspace(0.0, 10.0, ny), zoom=12
+    )
+
+
+def _cone_grid() -> terrain.TerrainGrid:
+    gx, gy = np.meshgrid(np.linspace(-1, 1, 40), np.linspace(-1, 1, 40))
+    return _grid(np.maximum(300.0 * (1 - np.hypot(gx, gy)), -10.0))
+
+
+def _hillshade_images(ax: Axes) -> list[AxesImage]:
+    """Images at the hillshade zorder (the top/bottom gradient fades are images too, at zorder 10)."""
+    return [im for im in ax.get_images() if isinstance(im, AxesImage) and im.get_zorder() == cmp.HILLSHADE_ZORDER]
+
+
+def _rendered_figure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, theme: cmp.Theme, grid: terrain.TerrainGrid | None
+) -> Figure:
+    """Run render_poster on a tiny fake bundle and return its figure instead of saving it."""
+    figures: list[Figure] = []
+    monkeypatch.setattr(cmp, "_save_png_rgb", lambda fig, *_args: figures.append(fig))
+    monkeypatch.setattr(cmp, "get_crop_limits", lambda *_args: ((0.0, 10.0), (0.0, 10.0)))
+    coords, offsets, codes = cmp._flat_roads([np.array([[1.0, 1.0], [9.0, 9.0]])], ["primary"])
+    prepared: cmp.PreparedData = {
+        "road_coords": coords,
+        "road_offsets": offsets,
+        "road_classes": codes,
+        "road_twins": cmp._road_twin_flags(coords, offsets, codes),
+        "polygons": {},
+        "lines": {},
+        "crs": CRS,
+    }
+    cmp.render_poster(
+        prepared, theme, (LAT, LON), 1000.0, str(tmp_path / "p.png"), "png", cmp.DEFAULT_LAYERS_CONFIG,
+        width=2, height=2, terrain_grid=grid,
+    )
+    (fig,) = figures
+    return fig
+
+
+def test_render_with_grid_adds_hillshade_and_contours(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    theme = cmp.load_theme("noir")
+    assert "contour" not in theme and "hillshade" not in theme
+    ax = _rendered_figure(monkeypatch, tmp_path, theme, _cone_grid()).axes[0]
+
+    (image,) = _hillshade_images(ax)
+    assert image.get_zorder() == cmp.HILLSHADE_ZORDER == 0.4
+    rgba = np.asarray(image.get_array())
+    np.testing.assert_allclose(rgba[..., :3], np.broadcast_to(mcolors.to_rgb(theme["text"]), rgba[..., :3].shape))
+    assert 0.0 <= rgba[..., 3].min() and rgba[..., 3].max() <= cmp.HILLSHADE_MAX_ALPHA
+    assert rgba[..., 3].max() > 0.05, "the cone's south-east flank is in shade"
+
+    (contours,) = [c for c in ax.collections if isinstance(c, ContourSet)]
+    assert contours.get_zorder() == cmp.CONTOUR_ZORDER == 0.9
+    assert contours.get_alpha() == cmp.CONTOUR_FALLBACK_ALPHA
+    assert tuple(np.asarray(contours.get_edgecolor())[0, :3]) == pytest.approx(mcolors.to_rgb(theme["text"]))
+    assert all(level > 0 for level in contours.levels)
+    widths = np.asarray(contours.get_linewidth())
+    assert set(np.round(widths, 6)) == {round(cmp.CONTOUR_WIDTH * 2 / 12, 6), round(cmp.INDEX_CONTOUR_WIDTH * 2 / 12, 6)}
+
+    credits = [t.get_text() for t in ax.texts if "OpenStreetMap" in t.get_text()]
+    assert credits == ["© OpenStreetMap contributors · Elevation: Terrain Tiles"]
+
+
+def test_render_uses_theme_contour_and_hillshade_keys(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    theme: cmp.Theme = {**cmp.load_theme("noir"), "contour": "#ff0000", "hillshade": "#0000ff"}
+    ax = _rendered_figure(monkeypatch, tmp_path, theme, _cone_grid()).axes[0]
+    (image,) = _hillshade_images(ax)
+    assert tuple(np.asarray(image.get_array())[0, 0, :3]) == (0.0, 0.0, 1.0)
+    (contours,) = [c for c in ax.collections if isinstance(c, ContourSet)]
+    assert contours.get_alpha() == 1.0
+    assert tuple(np.asarray(contours.get_edgecolor())[0, :3]) == (1.0, 0.0, 0.0)
+
+
+def test_render_flat_or_sea_grid_draws_no_contours(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    for elevation in (np.full((8, 8), 20.0), np.full((8, 8), -40.0)):
+        ax = _rendered_figure(monkeypatch, tmp_path, cmp.load_theme("noir"), _grid(elevation)).axes[0]
+        assert not [c for c in ax.collections if isinstance(c, ContourSet)]
+        (image,) = _hillshade_images(ax)
+        assert np.asarray(image.get_array())[..., 3].max() == 0.0
+
+
+def test_render_without_grid_is_unchanged(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    ax = _rendered_figure(monkeypatch, tmp_path, cmp.load_theme("noir"), None).axes[0]
+    assert _hillshade_images(ax) == []
+    assert not [c for c in ax.collections if isinstance(c, ContourSet)]
+    assert [t.get_text() for t in ax.texts if "OpenStreetMap" in t.get_text()] == ["© OpenStreetMap contributors"]
+
+
+def test_hillshade_lights_the_north_west() -> None:
+    """Light from azimuth 315: a north-west-facing slope is lit, a south-east-facing one is in shade."""
+    x = np.linspace(-1000.0, 1000.0, 21)
+    gx, gy = np.meshgrid(x, x)
+    ridge = 200.0 - 0.1 * np.hypot(gx, gy)  # a cone, row 0 = south
+    alpha = cmp._hillshade_alpha(terrain.TerrainGrid(ridge.astype(np.float32), x, x, 12))
+    north_west, south_east = alpha[15, 5], alpha[5, 15]
+    assert north_west == 0.0 < south_east
+
+
 def test_corrupt_grid_cache_is_rebuilt(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     plan = terrain.plan_terrain(CRS, XLIM, YLIM, tmp_path, CELLS)
     seed_tiles(tmp_path, plan.tiles, _linear)
@@ -374,3 +484,13 @@ def test_corrupt_grid_cache_is_rebuilt(tmp_path: Path, capsys: pytest.CaptureFix
     second = terrain.load_terrain(CRS, XLIM, YLIM, tmp_path, cells=CELLS, download=False)
     np.testing.assert_array_equal(first.elevation, second.elevation)
     assert "Unreadable elevation grid cache" in capsys.readouterr().out
+
+
+def test_grid_pickles_for_all_themes_workers() -> None:
+    """--all-themes pickles the grid into each ProcessPoolExecutor task."""
+    import pickle
+
+    grid = _cone_grid()
+    back = pickle.loads(pickle.dumps(grid))
+    np.testing.assert_array_equal(back.elevation, grid.elevation)
+    assert (back.zoom, back.extent) == (grid.zoom, grid.extent)

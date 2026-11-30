@@ -71,6 +71,10 @@ Switches (short forms in parentheses):
                               the divider line. The OpenStreetMap attribution stays.
   --gpx PATH                  Draw the tracks and routes of a GPX file on the map, in the
                               theme's "route" color (else its "text" color). Repeatable.
+  --topo                      Draw contour lines and a subtle hillshade from AWS Terrain
+                              Tiles elevation data (tiles cached in CACHE_DIR/terrain).
+  --contour-interval METRES   Contour interval for --topo (> 0; default: automatic,
+                              a nice value giving about 10-25 levels in view).
   --list-themes               List available themes and exit.
   --verbose (-v)              Log DEBUG detail: coordinate source, compensated distance,
                               layers hash, cache hits/misses, CRS, feature counts,
@@ -153,6 +157,8 @@ lazy from concurrent.futures import ThreadPoolExecutor
 lazy import street_network
 # --svg-layers (post-processing of the saved SVG file) and --gpx only.
 lazy import xml.etree.ElementTree as ET
+# --topo only: elevation tiles, contours and hillshade.
+lazy import terrain
 
 import matplotlib
 
@@ -191,6 +197,8 @@ if TYPE_CHECKING:
     from networkx import MultiDiGraph
     from pyproj import CRS
 
+    from terrain import TerrainGrid
+
 
 logger = logging.getLogger(__name__)
 
@@ -217,7 +225,7 @@ class _StdoutHandler(logging.Handler):
 
 def configure_logging(verbose: bool = False) -> None:
     """
-    Send this program's log records (this module's, font_management's, overpass_fallback's and postpass's) to stdout.
+    Send this program's log records (this module's, font_management's, overpass_fallback's, postpass's and terrain's) to stdout.
 
     Call only from an entry point (the __main__ block, a worker-process
     initializer, a test fixture); importing this module never configures logging.
@@ -228,7 +236,8 @@ def configure_logging(verbose: bool = False) -> None:
     Args:
         verbose: DEBUG level when True, INFO otherwise.
     """
-    for log in (logger, font_management.logger, overpass_fallback.logger, postpass.logger):
+    # The terrain logger by name: terrain.logger would import the --topo-only module.
+    for log in (logger, font_management.logger, overpass_fallback.logger, postpass.logger, logging.getLogger("terrain")):
         # Match by name, not isinstance: re-running this file as __main__ (runpy)
         # defines a new _StdoutHandler class each time.
         for old in [h for h in log.handlers if h.get_name() == _LOG_HANDLER_NAME]:
@@ -305,6 +314,9 @@ class Theme(TypedDict):
     ocean: NotRequired[ReadOnly[str]]
     # Optional --gpx route color; falls back to "text".
     route: NotRequired[ReadOnly[str]]
+    # --topo colors; both fall back to "text".
+    contour: NotRequired[ReadOnly[str]]
+    hillshade: NotRequired[ReadOnly[str]]
 
 
 class PolygonLayer(TypedDict):
@@ -2005,6 +2017,75 @@ def _add_route_artists(
     )
 
 
+# --topo drawing. Hillshade: a single-color overlay whose alpha grows with the
+# shade (0 on flat ground and slopes facing the light), above the background
+# and below water (0.5). Contours: above the polygon layers, below roads (1).
+HILLSHADE_AZIMUTH_DEG = 315.0
+HILLSHADE_ALTITUDE_DEG = 45.0
+HILLSHADE_MAX_ALPHA = 0.25
+# Real slopes at poster scale are shallow; exaggerate them so hills show.
+HILLSHADE_VERT_EXAG = 3.0
+HILLSHADE_ZORDER = 0.4
+CONTOUR_ZORDER = 0.9
+# Alpha of contours drawn in the theme "text" color (no "contour" key).
+CONTOUR_FALLBACK_ALPHA = 0.35
+# Line widths before scale_factor, as for roads.
+CONTOUR_WIDTH = 0.25
+INDEX_CONTOUR_WIDTH = 0.5
+
+
+def _hillshade_alpha(grid: TerrainGrid) -> NDArray[np.float64]:
+    """
+    Overlay alpha (0..HILLSHADE_MAX_ALPHA) of a terrain grid: shade relative to flat ground.
+
+    Same normals and light direction as matplotlib's LightSource.hillshade,
+    without its per-image contrast stretch (which would tint flat ground).
+    Sea (< 0 m) is drawn flat.
+    """
+    light = mcolors.LightSource(azdeg=HILLSHADE_AZIMUTH_DEG, altdeg=HILLSHADE_ALTITUDE_DEG)
+    elevation = np.maximum(grid.elevation.astype(np.float64), 0.0) * HILLSHADE_VERT_EXAG
+    # Row 0 is south, so the y spacing is positive (LightSource assumes north-up rows).
+    e_dy, e_dx = np.gradient(elevation, float(grid.y[1] - grid.y[0]), float(grid.x[1] - grid.x[0]))
+    normal = np.stack([-e_dx, -e_dy, np.ones_like(elevation)], axis=-1)
+    normal /= np.linalg.norm(normal, axis=-1, keepdims=True)
+    direction = light.direction
+    intensity = normal @ direction
+    shade = np.clip(1.0 - intensity / direction[2], 0.0, 1.0)
+    alpha: NDArray[np.float64] = shade * HILLSHADE_MAX_ALPHA
+    return alpha
+
+
+def _add_terrain_artists(
+    ax: Axes,
+    grid: TerrainGrid,
+    theme: Theme,
+    scale_factor: float,
+    contour_interval: float | None,
+    gids: tuple[str | None, str | None] = (None, None),
+) -> None:
+    """Hillshade image and contour lines of a terrain grid (--topo). gids: SVG ids (hillshade, contours)."""
+    rgba = np.empty((*grid.elevation.shape, 4))
+    rgba[..., :3] = mcolors.to_rgb(theme.get("hillshade") or theme["text"])
+    rgba[..., 3] = _hillshade_alpha(grid)
+    ax.imshow(rgba, extent=grid.extent, origin="lower", interpolation="bilinear", zorder=HILLSHADE_ZORDER, gid=gids[0])
+
+    levels, is_index = terrain.contour_levels(grid.elevation, contour_interval)
+    if not levels.size:
+        return
+    contour_color = theme.get("contour")
+    ax.contour(
+        grid.x,
+        grid.y,
+        grid.elevation,
+        levels=levels,
+        colors=contour_color or theme["text"],
+        alpha=1.0 if contour_color else CONTOUR_FALLBACK_ALPHA,
+        linewidths=np.where(is_index, INDEX_CONTOUR_WIDTH, CONTOUR_WIDTH) * scale_factor,
+        zorder=CONTOUR_ZORDER,
+        gid=gids[1],
+    )
+
+
 def render_poster(
     prepared: PreparedData,
     theme: Theme,
@@ -2027,6 +2108,8 @@ def render_poster(
     no_text: bool = False,
     svg_layers: bool = False,
     routes: list[NDArray[np.float64]] | None = None,
+    terrain_grid: TerrainGrid | None = None,
+    contour_interval: float | None = None,
 ) -> None:
     """
     Render a complete map poster (roads, polygon/line layers, typography) from
@@ -2062,6 +2145,10 @@ def render_poster(
             drawn layer (each road class, polygon and line layer, fade and text).
             Ignored for png and pdf.
         routes: Optional --gpx polylines of (lat, lon) points (load_gpx); see _add_route_artists.
+        terrain_grid: Elevation grid for --topo (terrain.load_terrain); None
+            (default) draws no hillshade or contours.
+        contour_interval: Contour interval in meters; None picks one from the
+            elevation range (terrain.auto_contour_interval).
     """
     # --svg-layers: gid (SVG group id) and layer label of each artist.
     svg_layers = svg_layers and output_format.lower() == "svg"
@@ -2134,6 +2221,13 @@ def render_poster(
     # Calculate scale factor based on smaller dimension (reference 12 inches).
     # Used both for text sizing and for road/line-layer linewidth scaling (issue #125).
     scale_factor = min(height, width) / 12.0
+
+    # Layer 1b: --topo hillshade and contours
+    if terrain_grid is not None:
+        _add_terrain_artists(
+            ax, terrain_grid, theme, scale_factor, contour_interval,
+            (svg_gid("hillshade", "Hillshade"), svg_gid("contours", "Contours")),
+        )
 
     # Layer 2: Roads with hierarchy coloring
     _add_road_artists(ax, prepared, theme, scale_factor, road_render, road_twins, svg_layers)
@@ -2320,10 +2414,13 @@ def render_poster(
     else:
         font_attr = FontProperties(family="monospace", size=8)
 
+    credit = "© OpenStreetMap contributors"
+    if terrain_grid is not None:
+        credit += f" · {terrain.ATTRIBUTION}"
     ax.text(
         0.98,
         0.02,
-        "© OpenStreetMap contributors",
+        credit,
         transform=ax.transAxes,
         color=theme["text"],
         alpha=0.5,
@@ -2409,6 +2506,8 @@ def _render_worker(
     no_text: bool,
     svg_layers: bool = False,
     routes: list[NDArray[np.float64]] | None = None,
+    terrain_grid: TerrainGrid | None = None,
+    contour_interval: float | None = None,
 ) -> str:
     """
     Module-level worker for ProcessPoolExecutor (--all-themes).
@@ -2423,6 +2522,7 @@ def _render_worker(
     every theme JSON once up front, so workers skip that file I/O and the
     "✓ Loaded theme: ..." print entirely. `layers_config` is likewise the already-
     parsed layers.json, passed through instead of re-read per worker.
+    `terrain_grid` (--topo) is small (about 1 MB) and pickled into each task.
     """
     prepared = _PREPARED_CACHE_MEMO.get(prepared_key)
     if prepared is None:
@@ -2453,6 +2553,8 @@ def _render_worker(
         no_text=no_text,
         svg_layers=svg_layers,
         routes=routes,
+        terrain_grid=terrain_grid,
+        contour_interval=contour_interval,
     )
     return output_file
 
@@ -2499,6 +2601,8 @@ def _dry_run_report(
     logger.info("No text: %s", "yes (attribution only)" if args.no_text else "no")
     for gpx_path, file_routes in gpx_routes:
         logger.info("GPX: %s (%d lines, %d points)", gpx_path, len(file_routes), sum(len(r) for r in file_routes))
+    if args.topo:
+        logger.info("Topo: on, contour interval %s", f"{args.contour_interval} m" if args.contour_interval else "automatic")
     if args.font_family:
         logger.info("Font: Google Font '%s' would be loaded (downloaded into %s if not cached)", args.font_family, font_management.FONTS_CACHE_DIR)
 
@@ -2507,6 +2611,8 @@ def _dry_run_report(
         logger.info("Graph, layers and prepared bundle: cache state unknown until coordinates are known")
         logger.info("Overpass endpoints: %s", overpass_fallback.describe_endpoints(None))
         logger.info("Postpass: %s", postpass.describe())
+        if args.topo:
+            logger.info("Elevation tiles: cache state unknown until coordinates are known")
     else:
         logger.info("Coordinates: %s, %s", point[0], point[1])
         prepared_key = _prepared_key(point, compensated_dist, layers_hash, args.ocean)
@@ -2537,6 +2643,18 @@ def _dry_run_report(
         if args.ocean:
             zip_state = "cached" if (CACHE_DIR / WATER_POLYGONS_ZIP_NAME).exists() else "missing (would download ~800MB)"
             logger.info("Ocean water-polygons dataset: %s", zip_state)
+        if args.topo:
+            # The map CRS is in the prepared bundle, which a dry run does not
+            # read: a local azimuthal equidistant CRS gives about the same tiles.
+            local_crs = f"+proj=aeqd +lat_0={point[0]} +lon_0={point[1]} +units=m +datum=WGS84"
+            xlim, ylim = get_crop_limits(local_crs, point, Figure(figsize=(args.width, args.height)), compensated_dist)
+            plan = terrain.plan_terrain(local_crs, xlim, ylim, CACHE_DIR / "terrain")
+            logger.info(
+                "Elevation tiles (zoom %d): %d cached, %d would be downloaded",
+                plan.zoom,
+                len(plan.tiles) - len(plan.missing),
+                len(plan.missing),
+            )
 
     logger.info("Would write %d poster(s):", len(themes_to_generate))
     for theme_name in themes_to_generate:
@@ -2630,6 +2748,17 @@ def list_themes() -> None:
         if description:
             print(f"    {description}")
         print()
+
+
+def _positive_float(value: str) -> float:
+    """argparse type: a finite float > 0."""
+    try:
+        number = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {value!r}") from None
+    if not math.isfinite(number) or number <= 0:
+        raise argparse.ArgumentTypeError(f"must be greater than 0: {value!r}")
+    return number
 
 
 def main() -> None:
@@ -2748,6 +2877,21 @@ Examples:
         action="append",
         metavar="PATH",
         help='GPX file whose tracks and routes are drawn on the map (theme color "route", else "text"); repeatable',
+    )
+    parser.add_argument(
+        "--topo",
+        action="store_true",
+        help=(
+            "Draw contour lines and a subtle hillshade from AWS Terrain Tiles elevation data "
+            "(free, no key; tiles are downloaded once into the cache directory)"
+        ),
+    )
+    parser.add_argument(
+        "--contour-interval",
+        dest="contour_interval",
+        type=_positive_float,
+        metavar="METRES",
+        help="Contour interval in meters for --topo (default: automatic, about 10-25 levels in view)",
     )
     parser.add_argument(
         "--display-city",
@@ -2927,6 +3071,18 @@ Examples:
         _log_prepared_summary(prepared)
         prepared_key = _prepared_key(coords, compensated_dist, layers_hash, args.ocean)
 
+        # --topo: elevation grid over the same crop limits render_poster uses
+        # (they depend only on the figure size), loaded once for every theme.
+        terrain_grid: TerrainGrid | None = None
+        if args.topo:
+            crop_xlim, crop_ylim = get_crop_limits(
+                prepared["crs"], coords, Figure(figsize=(args.width, args.height)), compensated_dist
+            )
+            terrain_grid = terrain.load_terrain(prepared["crs"], crop_xlim, crop_ylim, CACHE_DIR / "terrain")
+            logger.info(
+                "✓ Elevation grid ready (zoom %d, %dx%d cells)", terrain_grid.zoom, len(terrain_grid.x), len(terrain_grid.y)
+            )
+
         # Ocean is not an Overpass-fetched layer, so it's never added to
         # layers.json/DEFAULT_LAYERS_CONFIG (that would create a bogus fetch_layers
         # job and shift layers_hash, invalidating every existing prepared cache).
@@ -2978,6 +3134,8 @@ Examples:
                     no_text=args.no_text,
                     svg_layers=args.svg_layers,
                     routes=routes,
+                    terrain_grid=terrain_grid,
+                    contour_interval=args.contour_interval,
                 )
                 logger.info("✓ Rendered %s", output_file)
         elif args.all_themes:
@@ -3017,6 +3175,8 @@ Examples:
                             args.no_text,
                             args.svg_layers,
                             routes,
+                            terrain_grid,
+                            args.contour_interval,
                         )
                     )
 
@@ -3052,6 +3212,8 @@ Examples:
                 no_text=args.no_text,
                 svg_layers=args.svg_layers,
                 routes=routes,
+                terrain_grid=terrain_grid,
+                contour_interval=args.contour_interval,
             )
 
         print("\n" + "=" * 50)
