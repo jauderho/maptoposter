@@ -163,6 +163,7 @@ lazy from maptoposter import model3d
 lazy from maptoposter.geocode import get_coordinates
 # --gpx only.
 lazy from maptoposter.gpx import GpxError, load_gpx
+lazy from maptoposter.render.routes import _add_route_artists
 
 from maptoposter import config
 from maptoposter.config import FILE_ENCODING
@@ -207,7 +208,6 @@ import matplotlib.colors as mcolors  # noqa: E402
 import numpy as np  # noqa: E402
 from numpy.typing import NDArray  # noqa: E402
 from lat_lon_parser import parse  # noqa: E402
-from matplotlib.axes import Axes  # noqa: E402
 from matplotlib.backends.backend_agg import FigureCanvasAgg  # noqa: E402
 from matplotlib.collections import LineCollection, PathCollection  # noqa: E402
 from matplotlib.figure import Figure  # noqa: E402
@@ -385,51 +385,6 @@ def _add_svg_layers(svg_file: str, labels: Mapping[str, str]) -> None:
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
-
-
-# Route line width in points at the 12 in reference size (scaled like roads).
-ROUTE_LINEWIDTH = 2.0
-# Above roads (1) and line layers (~1.05), below the gradient fades (10) and text (11).
-ROUTE_ZORDER = 9
-
-
-def _add_route_artists(
-    ax: Axes,
-    routes: list[NDArray[np.float64]],
-    crs: Any,
-    theme: Theme,
-    scale_factor: float,
-    xlim: tuple[float, float],
-    ylim: tuple[float, float],
-    gid: str | None = None,
-) -> None:
-    """
-    Add the --gpx routes ((lat, lon) arrays from load_gpx) as one LineCollection at ROUTE_ZORDER.
-
-    Color: theme "route", else theme "text". Logs a warning when no route point
-    is inside xlim/ylim (the map area); the routes are still drawn.
-    """
-    lat = np.concatenate([route[:, 0] for route in routes])
-    lon = np.concatenate([route[:, 1] for route in routes])
-    x, y = Transformer.from_crs("EPSG:4326", crs, always_xy=True).transform(lon, lat)
-    x = np.asarray(x, dtype=np.float64)
-    y = np.asarray(y, dtype=np.float64)
-    inside = (x >= xlim[0]) & (x <= xlim[1]) & (y >= ylim[0]) & (y <= ylim[1])
-    if not inside.any():
-        logger.warning("⚠ No GPX route point is inside the map area; check the map center and --distance.")
-    segments = np.split(np.column_stack((x, y)), np.cumsum([len(route) for route in routes])[:-1])
-    ax.add_collection(
-        LineCollection(
-            segments,
-            colors=theme.get("route") or theme["text"],
-            linewidths=ROUTE_LINEWIDTH * scale_factor,
-            capstyle="round",
-            joinstyle="round",
-            zorder=ROUTE_ZORDER,
-            gid=gid,
-        ),
-        autolim=False,
-    )
 
 
 def render_poster(

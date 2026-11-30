@@ -17,6 +17,7 @@ from maptoposter import gpx as gpx_lib
 from maptoposter import layers as layers_lib
 from maptoposter import prepare
 from maptoposter import themes as theme_lib
+from maptoposter.render import routes as render_routes
 
 GPX11 = "http://www.topografix.com/GPX/1/1"
 GPX10 = "http://www.topografix.com/GPX/1/0"
@@ -176,15 +177,15 @@ def test_route_artists_color_width_zorder_and_projection(caplog: pytest.LogCaptu
     ax = Figure().add_subplot()
     xlim, ylim = _limits()
     theme = theme_lib.load_theme("noir")
-    with caplog.at_level("WARNING", logger=cmp.logger.name):
-        cmp._add_route_artists(ax, [route, route[:2]], CRS, {**theme, "route": "#FF0000"}, 1.5, xlim, ylim)
+    with caplog.at_level("WARNING", logger=render_routes.logger.name):
+        render_routes._add_route_artists(ax, [route, route[:2]], CRS, {**theme, "route": "#FF0000"}, 1.5, xlim, ylim)
     assert "No GPX route point" not in caplog.text
     (collection,) = ax.collections
     assert isinstance(collection, LineCollection)
-    assert collection.get_zorder() == cmp.ROUTE_ZORDER
-    assert 1.05 < cmp.ROUTE_ZORDER < 10
+    assert collection.get_zorder() == render_routes.ROUTE_ZORDER
+    assert 1.05 < render_routes.ROUTE_ZORDER < 10
     assert np.array_equal(collection.get_color(), mcolors.to_rgba_array("#FF0000"))
-    assert np.array_equal(collection.get_linewidth(), [cmp.ROUTE_LINEWIDTH * 1.5])
+    assert np.array_equal(collection.get_linewidth(), [render_routes.ROUTE_LINEWIDTH * 1.5])
     assert collection.get_capstyle() == "round" and collection.get_joinstyle() == "round"
     segments = collection.get_segments()
     assert [len(s) for s in segments] == [3, 2]
@@ -196,15 +197,15 @@ def test_route_color_falls_back_to_text() -> None:
     ax = Figure().add_subplot()
     theme = theme_lib.load_theme("noir")
     assert "route" not in theme
-    cmp._add_route_artists(ax, [_route_near_center()], CRS, theme, 1.0, *_limits())
+    render_routes._add_route_artists(ax, [_route_near_center()], CRS, theme, 1.0, *_limits())
     assert np.array_equal(ax.collections[0].get_edgecolor(), mcolors.to_rgba_array(theme["text"]))
 
 
 def test_route_outside_the_map_warns_and_is_drawn(caplog: pytest.LogCaptureFixture) -> None:
     ax = Figure().add_subplot()
     far = np.array([[CENTER[0] + 1.0, CENTER[1]], [CENTER[0] + 1.1, CENTER[1]]])
-    with caplog.at_level("WARNING", logger=cmp.logger.name):
-        cmp._add_route_artists(ax, [far], CRS, theme_lib.load_theme("noir"), 1.0, *_limits())
+    with caplog.at_level("WARNING", logger=render_routes.logger.name):
+        render_routes._add_route_artists(ax, [far], CRS, theme_lib.load_theme("noir"), 1.0, *_limits())
     assert "No GPX route point is inside the map area" in caplog.text
     assert len(ax.collections) == 1
 
@@ -247,10 +248,10 @@ def _rendered_collections(
 def test_render_poster_adds_routes_only_when_given(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     without = _rendered_collections(monkeypatch, tmp_path, None)
     assert without == [("PathCollection", 1)]
-    assert ("LineCollection", cmp.ROUTE_ZORDER) not in without
+    assert ("LineCollection", render_routes.ROUTE_ZORDER) not in without
     assert _rendered_collections(monkeypatch, tmp_path, []) == without
     with_routes = _rendered_collections(monkeypatch, tmp_path, [_route_near_center()])
-    assert with_routes == [*without, ("LineCollection", cmp.ROUTE_ZORDER)]
+    assert with_routes == [*without, ("LineCollection", render_routes.ROUTE_ZORDER)]
 
 
 def test_render_poster_route_changes_the_poster(tmp_path: Path) -> None:

@@ -486,6 +486,7 @@ COLD_PATH_MODULES = frozenset({
     "geopandas", "geopy", "matplotlib.pyplot", "maptoposter.model3d", "networkx", "osmnx", "pandas", "pyogrio",
     "requests", "scipy", "shapely", "maptoposter.fetch.street_network", "maptoposter.terrain", "tqdm", "urllib3", "xml.etree.ElementTree",
     "maptoposter.gpx", "maptoposter.fetch.osm", "maptoposter.fetch.ocean", "maptoposter.render.terrain",
+    "maptoposter.render.routes",
 })
 
 # Runs the CLI (argv[1] is the script) with the network off, then prints the

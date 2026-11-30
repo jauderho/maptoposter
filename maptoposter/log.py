@@ -31,6 +31,7 @@ _PROGRAM_LOGGERS: tuple[str, ...] = (
     "maptoposter.fetch.ocean",
     "maptoposter.prepare",
     "maptoposter.render.roads",
+    "maptoposter.render.routes",
 )
 
 
