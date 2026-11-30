@@ -59,6 +59,7 @@ only-include = [
     "overpass_fallback.py",
     "postpass.py",
     "street_network.py",
+    "terrain.py",
     "fonts/Roboto-Bold.ttf",
     "fonts/Roboto-Light.ttf",
     "fonts/Roboto-Regular.ttf",
@@ -78,6 +79,7 @@ only-include = [
     "overpass_fallback.py",
     "postpass.py",
     "street_network.py",
+    "terrain.py",
 ]
 
 [tool.hatch.build.targets.wheel.force-include]

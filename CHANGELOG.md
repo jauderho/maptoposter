@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `--road-render separate --road-twins keep` gives the output of earlier versions
 - **No-text option** - `--no-text` leaves out the city, country and coordinates text and the divider line; the OpenStreetMap attribution stays
 - **GPX route overlay** - `--gpx PATH` (repeatable) draws GPX 1.0/1.1 tracks and routes on the poster, in the optional theme key `route` (fallback `text`). DOCTYPE declarations are rejected, so entity expansion attacks fail fast (idea from upstream [PR #224](https://github.com/originalankur/maptoposter/pull/224))
+- **Topographic layer** - `--topo` draws contour lines and a hillshade from AWS Terrain Tiles elevation data (cached in `cache/terrain/`), and `--contour-interval METRES` sets the contour interval (default: automatic). See README, Topographic layer
 
 - **Overpass fallback endpoints** - `overpass-api.de` stays the primary; failed requests go to `ovp.dresel.systems` (regional), `overpass.private.coffee` and `api.overpass.ch` (with `OVERPASS_CH_TOKEN`)
   - Per-endpoint concurrency and rate limits, `Retry-After` backoff, and a circuit breaker per run
