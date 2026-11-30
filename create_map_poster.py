@@ -153,7 +153,6 @@ lazy import geopandas as gpd
 lazy import osmnx as ox
 lazy import pyogrio
 lazy import requests
-lazy from geopy.geocoders import Nominatim
 # osmnx 2.2.0 does not re-export this as ox.InsufficientResponseError.
 lazy from osmnx._errors import InsufficientResponseError
 lazy from pyproj import Transformer
@@ -169,6 +168,8 @@ lazy import xml.etree.ElementTree as ET
 lazy from maptoposter import terrain
 # --format stl only: the 3D-printable terrain model.
 lazy from maptoposter import model3d
+# Geocoding, unless --latitude/--longitude are given.
+lazy from maptoposter.geocode import get_coordinates
 
 from maptoposter import config
 from maptoposter.config import FILE_ENCODING
@@ -570,47 +571,6 @@ def _theme_road_colors(theme: Theme) -> dict[str, str]:
         "residential": theme["road_residential"],
         "default": theme["road_default"],
     }
-
-
-def get_coordinates(city: str, country: str) -> tuple[float, float]:
-    """
-    Fetches coordinates for a given city and country using geopy.
-    Includes rate limiting to be respectful to the geocoding service.
-    """
-    coords = _coords_key(city, country)
-    cached = cache_get(coords)
-    if cached:
-        logger.info("✓ Using cached coordinates for %s, %s", city, country)
-        logger.debug("Coordinate source: cache (%s) -> %s", coords, cached)
-        return cast("tuple[float, float]", cached)
-
-    logger.info("Looking up coordinates...")
-    logger.debug("Coordinate source: Nominatim geocoder (cache key %s)", coords)
-    geolocator = Nominatim(user_agent="city_map_poster", timeout=10)
-
-    # Add a small delay to respect Nominatim's usage policy
-    time.sleep(1)
-
-    try:
-        location = geolocator.geocode(f"{city}, {country}")
-    except Exception as e:
-        raise ValueError(f"Geocoding failed for {city}, {country}: {e}") from e
-
-    if location:
-        # Use getattr to safely access address (helps static analyzers)
-        addr = getattr(location, "address", None)
-        if addr:
-            logger.info("✓ Found: %s", addr)
-        else:
-            logger.info("✓ Found location (address not available)")
-        logger.info("✓ Coordinates: %s, %s", location.latitude, location.longitude)
-        try:
-            cache_set(coords, (location.latitude, location.longitude))
-        except CacheError as e:
-            logger.warning("%s", e)
-        return (location.latitude, location.longitude)
-
-    raise ValueError(f"Could not find coordinates for {city}, {country}")
 
 
 def get_crop_limits(
