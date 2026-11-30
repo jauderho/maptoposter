@@ -93,8 +93,9 @@ def _stdout_logging() -> Iterator[None]:
     from maptoposter import fonts as font_management
     from maptoposter.fetch import overpass as overpass_fallback
     from maptoposter.fetch import postpass
+    from maptoposter.log import configure_logging
 
-    create_map_poster.configure_logging()
+    configure_logging()
     yield
     # "__main__" is the logger of the script re-run through runpy in CLI tests.
     loggers = (create_map_poster.logger, font_management.logger, overpass_fallback.logger, postpass.logger, logging.getLogger("maptoposter.terrain"))

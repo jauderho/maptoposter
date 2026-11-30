@@ -174,6 +174,7 @@ lazy from maptoposter import terrain
 lazy from maptoposter import model3d
 
 from maptoposter import config
+from maptoposter.log import _init_worker_logging, configure_logging
 
 import matplotlib
 
@@ -218,58 +219,9 @@ if TYPE_CHECKING:
     from maptoposter.terrain import TerrainGrid
 
 
-logger = logging.getLogger(__name__)
-
-_LOG_HANDLER_NAME = "maptoposter-stdout"
-
-
-class _StdoutHandler(logging.Handler):
-    """
-    Log handler that writes the bare message to the *current* sys.stdout.
-
-    sys.stdout is looked up on every emit (not captured at construction), so it
-    keeps working when a caller (pytest capsys, contextlib.redirect_stdout)
-    swaps sys.stdout after logging was configured.
-    """
-
-    @override
-    def emit(self, record: logging.LogRecord) -> None:
-        try:
-            sys.stdout.write(self.format(record) + "\n")
-            sys.stdout.flush()
-        except Exception:
-            self.handleError(record)
-
-
-def configure_logging(verbose: bool = False) -> None:
-    """
-    Send this program's log records (this module's, font_management's, overpass_fallback's, postpass's and terrain's) to stdout.
-
-    Call only from an entry point (the __main__ block, a worker-process
-    initializer, a test fixture); importing this module never configures logging.
-    Attaches one "%(message)s" handler to the two program loggers only, never to
-    the root logger, so third-party libraries (matplotlib, urllib3, osmnx) stay
-    quiet even with verbose=True. Idempotent: replaces a previous handler.
-
-    Args:
-        verbose: DEBUG level when True, INFO otherwise.
-    """
-    # The terrain logger by name: terrain.logger would import the --topo-only module.
-    for log in (logger, font_management.logger, overpass_fallback.logger, postpass.logger, logging.getLogger("maptoposter.terrain")):
-        # Match by name, not isinstance: re-running this file as __main__ (runpy)
-        # defines a new _StdoutHandler class each time.
-        for old in [h for h in log.handlers if h.get_name() == _LOG_HANDLER_NAME]:
-            log.removeHandler(old)
-        handler = _StdoutHandler()
-        handler.set_name(_LOG_HANDLER_NAME)
-        handler.setFormatter(logging.Formatter("%(message)s"))
-        log.addHandler(handler)
-        log.setLevel(logging.DEBUG if verbose else logging.INFO)
-
-
-def _init_worker_logging(verbose: bool) -> None:
-    """ProcessPoolExecutor initializer: spawned workers do not inherit logging config."""
-    configure_logging(verbose)
+# A fixed name, not __name__: maptoposter.log configures this logger by name,
+# also when this file runs as __main__ (or __mp_main__ in a spawned worker).
+logger = logging.getLogger("create_map_poster")
 
 
 class CacheError(Exception):
