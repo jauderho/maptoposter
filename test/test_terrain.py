@@ -1,0 +1,376 @@
+"""Offline tests for terrain.py (--topo elevation grids).
+
+Every tile is synthetic (test/terrain_fixture.py); requests.get is faked, and
+conftest blocks sockets as a safety net.
+"""
+
+import math
+import os
+import threading
+import time
+from pathlib import Path
+
+import numpy as np
+import pytest
+import requests
+from numpy.typing import NDArray
+from pyproj import Transformer
+from terrain_fixture import seed_tiles, tile_png, world_pixel
+
+import terrain
+
+CRS = "EPSG:32633"
+LON, LAT = 13.4, 52.5
+CENTER_X, CENTER_Y = Transformer.from_crs("EPSG:4326", CRS, always_xy=True).transform(LON, LAT)
+XLIM = (CENTER_X - 1500.0, CENTER_X + 1500.0)
+YLIM = (CENTER_Y - 2000.0, CENTER_Y + 2000.0)
+
+
+# --- tile math ---
+
+
+@pytest.mark.parametrize("zoom", [0, 5, 10, 14])
+@pytest.mark.parametrize(("lon", "lat"), [(0.0, 0.0), (LON, LAT), (-122.4, 37.8), (151.2, -33.9), (179.9, 85.0)])
+def test_tile_math_round_trip(lon: float, lat: float, zoom: int) -> None:
+    x, y = terrain.lonlat_to_tile(lon, lat, zoom)
+    back_lon, back_lat = terrain.tile_to_lonlat(x, y, zoom)
+    assert back_lon == pytest.approx(lon, abs=1e-9)
+    assert back_lat == pytest.approx(lat, abs=1e-9)
+
+
+def test_tile_math_known_values() -> None:
+    assert terrain.lonlat_to_tile(0.0, 0.0, 1) == pytest.approx((1.0, 1.0))
+    assert terrain.tile_to_lonlat(0, 0, 0) == pytest.approx((-180.0, terrain.MAX_MERCATOR_LAT))
+    # Latitude is clamped to the Web-Mercator limit.
+    assert terrain.lonlat_to_tile(0.0, 90.0, 3)[1] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_tiles_for_bbox_rows_and_boundaries() -> None:
+    # Exactly one zoom-1 tile: its edges on tile boundaries do not pull in neighbours.
+    west, north = terrain.tile_to_lonlat(1, 0, 1)
+    east, south = terrain.tile_to_lonlat(2, 1, 1)
+    assert terrain.tiles_for_bbox((west, south, east, north), 1) == [(1, 1, 0)]
+    tiles = terrain.tiles_for_bbox((-1.0, -1.0, 1.0, 1.0), 2)
+    assert tiles == [(2, 1, 1), (2, 2, 1), (2, 1, 2), (2, 2, 2)]
+
+
+def test_choose_zoom_respects_tile_cap() -> None:
+    bbox = (LON - 1.0, LAT - 0.5, LON + 1.0, LAT + 0.5)
+    zoom = terrain.choose_zoom(bbox)
+    assert zoom < terrain.MAX_ZOOM
+    assert len(terrain.tiles_for_bbox(bbox, zoom)) <= terrain.MAX_TILES
+    assert len(terrain.tiles_for_bbox(bbox, zoom + 1)) > terrain.MAX_TILES
+
+
+def test_choose_zoom_never_above_max_zoom() -> None:
+    tiny = (LON, LAT, LON + 1e-5, LAT + 1e-5)
+    assert terrain.choose_zoom(tiny) == terrain.MAX_ZOOM == 14
+    assert terrain.choose_zoom(tiny, max_zoom=9) == 9
+
+
+def test_choose_zoom_stops_at_target_resolution() -> None:
+    tiny = (LON, LAT, LON + 1e-5, LAT + 1e-5)
+    zoom = terrain.choose_zoom(tiny, resolution_m=100.0)
+    assert terrain.pixel_size_m(LAT, zoom) <= 100.0 < terrain.pixel_size_m(LAT, zoom - 1)
+
+
+def test_grid_shape_square_cells() -> None:
+    nx, ny, cell = terrain.grid_shape(XLIM, YLIM, 400)
+    assert (nx, ny, cell) == (300, 400, 10.0)
+    assert terrain.grid_shape((0.0, 1.0), (0.0, 1000.0), 10)[:2] == (2, 10)
+
+
+def test_bbox_of_limits_covers_the_rectangle() -> None:
+    west, south, east, north = terrain.bbox_of_limits(CRS, XLIM, YLIM)
+    assert west < LON < east and south < LAT < north
+    # Grid convergence of UTM tilts the rectangle a little, so the bbox is slightly taller.
+    assert (north - south) * 111_320 == pytest.approx(4000, rel=0.03)
+
+
+def test_bbox_across_the_antimeridian_is_an_error() -> None:
+    crs = "+proj=aeqd +lat_0=-17 +lon_0=180 +units=m"
+    with pytest.raises(terrain.TerrainError, match="antimeridian"):
+        terrain.bbox_of_limits(crs, (-5000.0, 5000.0), (-5000.0, 5000.0))
+
+
+# --- Terrarium decode ---
+
+
+def test_decode_terrarium_known_values() -> None:
+    rgb = np.array([[[128, 0, 0], [0, 0, 0], [128, 100, 128], [127, 255, 0], [134, 160, 64]]], dtype=np.uint8)
+    decoded = terrain.decode_terrarium(rgb)
+    assert decoded.dtype == np.float32
+    assert decoded.tolist() == [[0.0, -32768.0, 100.5, -1.0, 1696.25]]
+
+
+def test_encode_decode_round_trip() -> None:
+    values = np.array([-10_000.0, -0.5, 0.0, 1.25, 8848.0])
+    assert terrain.decode_terrarium(terrain.encode_terrarium(values)).tolist() == values.tolist()
+
+
+# --- mosaic, resample and grid cache ---
+
+
+def _linear(px: NDArray[np.float64], py: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Linear in world pixels at the plan zoom: bilinear resampling is exact for it."""
+    zoom_px, zoom_py = world_pixel(LON, LAT, ZOOM)
+    result: NDArray[np.float64] = 100.0 + 0.5 * (px - zoom_px) - 0.25 * (py - zoom_py)
+    return result
+
+
+# Grid cells along the longer side in these tests (zoom 11 here: few, small tiles).
+CELLS = 64
+ZOOM = terrain.plan_terrain(CRS, XLIM, YLIM, Path("/nonexistent"), CELLS).zoom
+
+
+def test_plan_lists_missing_tiles(tmp_path: Path) -> None:
+    plan = terrain.plan_terrain(CRS, XLIM, YLIM, tmp_path, CELLS)
+    assert plan.missing == plan.tiles and 0 < len(plan.tiles) <= terrain.MAX_TILES
+    seed_tiles(tmp_path, plan.tiles[:1], _linear)
+    assert terrain.plan_terrain(CRS, XLIM, YLIM, tmp_path, CELLS).missing == plan.tiles[1:]
+
+
+def test_load_terrain_resamples_synthetic_tiles(tmp_path: Path) -> None:
+    plan = terrain.plan_terrain(CRS, XLIM, YLIM, tmp_path, CELLS)
+    seed_tiles(tmp_path, plan.tiles, _linear)
+
+    grid = terrain.load_terrain(CRS, XLIM, YLIM, tmp_path, cells=CELLS, download=False)
+
+    assert grid.zoom == plan.zoom == ZOOM
+    assert grid.elevation.dtype == np.float32
+    assert grid.elevation.shape == (64, 48) == (len(grid.y), len(grid.x))
+    assert grid.extent == pytest.approx((*XLIM, *YLIM))
+    assert np.all(np.diff(grid.x) > 0) and np.all(np.diff(grid.y) > 0)
+    # Expected value at every cell centre, from its own lon/lat.
+    gx, gy = np.meshgrid(grid.x, grid.y)
+    lon, lat = Transformer.from_crs(CRS, "EPSG:4326", always_xy=True).transform(gx, gy)
+    expected = np.empty_like(gx)
+    for index in np.ndindex(gx.shape):
+        px, py = world_pixel(float(lon[index]), float(lat[index]), ZOOM)
+        expected[index] = float(_linear(np.array(px), np.array(py)))
+    np.testing.assert_allclose(grid.elevation, expected, atol=0.01)
+    # North is up: the linear field falls by 0.25 m per pixel southwards (py grows).
+    assert grid.elevation[-1].mean() > grid.elevation[0].mean()
+
+
+def test_resample_clamps_outside_points() -> None:
+    mosaic = np.arange(16, dtype=np.float32).reshape(4, 4)
+    lon0, lat0 = terrain.tile_to_lonlat(0, 0, 0)
+    out = terrain.resample(mosaic, 0, 0, 0, np.array([lon0 - 10.0]), np.array([lat0]))
+    assert out.tolist() == [0.0]
+
+
+def test_grid_cache_skips_tile_decode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    plan = terrain.plan_terrain(CRS, XLIM, YLIM, tmp_path, CELLS)
+    seed_tiles(tmp_path, plan.tiles, _linear)
+    first = terrain.load_terrain(CRS, XLIM, YLIM, tmp_path, cells=CELLS, download=False)
+    (cached,) = tmp_path.glob("grid_v1_*.npz")
+    assert str(int(XLIM[0])) not in cached.name, "no coordinates in the cache file name"
+    assert not list(tmp_path.glob(".*tmp"))
+
+    def no_decode(_path: Path) -> NDArray[np.float32]:
+        raise AssertionError("tile decoded despite a cached grid")
+
+    monkeypatch.setattr(terrain, "read_tile", no_decode)
+    second = terrain.load_terrain(CRS, XLIM, YLIM, tmp_path, cells=CELLS, download=False)
+    np.testing.assert_array_equal(first.elevation, second.elevation)
+    np.testing.assert_array_equal(first.x, second.x)
+    assert second.zoom == first.zoom
+    # Other crop limits are another grid.
+    with pytest.raises(AssertionError, match="tile decoded"):
+        terrain.load_terrain(CRS, XLIM, (YLIM[0], YLIM[1] - 1.0), tmp_path, cells=CELLS, download=False)
+
+
+def test_missing_tiles_without_download_is_an_error(tmp_path: Path) -> None:
+    with pytest.raises(terrain.TerrainError, match="not cached"):
+        terrain.load_terrain(CRS, XLIM, YLIM, tmp_path, cells=CELLS, download=False)
+
+
+def test_corrupt_tile_is_a_clear_error(tmp_path: Path) -> None:
+    plan = terrain.plan_terrain(CRS, XLIM, YLIM, tmp_path, CELLS)
+    seed_tiles(tmp_path, plan.tiles, _linear)
+    terrain.tile_path(tmp_path, plan.tiles[0]).write_bytes(b"not a png")
+    with pytest.raises(terrain.TerrainError, match="Cannot read elevation tile"):
+        terrain.load_terrain(CRS, XLIM, YLIM, tmp_path, cells=CELLS, download=False)
+
+
+# --- download ---
+
+
+class _Response:
+    def __init__(self, status_code: int, content: bytes = b"") -> None:
+        self.status_code = status_code
+        self.content = content
+
+
+TILE: terrain.Tile = (3, 4, 2)
+PNG = tile_png(TILE, lambda px, py: px * 0.0 + 12.0)
+
+
+@pytest.fixture
+def no_sleep(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    sleeps: list[float] = []
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+    return sleeps
+
+
+def test_download_writes_tiles_and_skips_cached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, dict[str, str]]] = []
+
+    def fake_get(url: str, headers: dict[str, str], timeout: tuple[float, float]) -> _Response:
+        assert timeout == (terrain.CONNECT_TIMEOUT_S, terrain.READ_TIMEOUT_S)
+        calls.append((url, headers))
+        return _Response(200, PNG)
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    tiles: list[terrain.Tile] = [TILE, (3, 5, 2)]
+    assert terrain.download_tiles(tiles, tmp_path) == 2
+    assert sorted(url for url, _ in calls) == [
+        "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/3/4/2.png",
+        "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/3/5/2.png",
+    ]
+    assert all(h["User-Agent"].startswith("maptoposter/") for _, h in calls)
+    assert all(h.keys() == {"User-Agent"} for _, h in calls)
+    assert terrain.tile_path(tmp_path, TILE).read_bytes() == PNG
+    assert terrain.tile_path(tmp_path, TILE) == tmp_path / "terrarium" / "3" / "4" / "2.png"
+
+    calls.clear()
+    assert terrain.download_tiles(tiles, tmp_path) == 0
+    assert calls == []
+
+
+def test_download_retries_5xx_and_timeouts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_sleep: list[float]) -> None:
+    answers: list[_Response | Exception] = [_Response(503), requests.Timeout("slow"), _Response(200, PNG)]
+
+    def fake_get(url: str, headers: dict[str, str], timeout: tuple[float, float]) -> _Response:
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    assert terrain.download_tiles([TILE], tmp_path) == 1
+    assert no_sleep == [terrain.BACKOFF_S, 2 * terrain.BACKOFF_S]
+    assert terrain.tile_path(tmp_path, TILE).read_bytes() == PNG
+
+
+def test_download_gives_up_after_max_attempts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_sleep: list[float]) -> None:
+    calls: list[str] = []
+
+    def fake_get(url: str, headers: dict[str, str], timeout: tuple[float, float]) -> _Response:
+        calls.append(url)
+        return _Response(500)
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    with pytest.raises(terrain.TerrainError, match=r"HTTP 500 after 3 attempts"):
+        terrain.download_tiles([TILE], tmp_path)
+    assert len(calls) == terrain.MAX_ATTEMPTS == 3
+    assert not terrain.tile_path(tmp_path, TILE).exists()
+
+
+@pytest.mark.parametrize("status", [403, 404])
+def test_download_4xx_is_a_clear_error_without_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_sleep: list[float], status: int
+) -> None:
+    calls: list[str] = []
+
+    def fake_get(url: str, headers: dict[str, str], timeout: tuple[float, float]) -> _Response:
+        calls.append(url)
+        return _Response(status)
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    with pytest.raises(terrain.TerrainError, match=rf"tile 3/4/2: HTTP {status}"):
+        terrain.download_tiles([TILE], tmp_path)
+    assert len(calls) == 1 and no_sleep == []
+
+
+def test_download_rejects_a_non_png_body(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_sleep: list[float]) -> None:
+    monkeypatch.setattr(requests, "get", lambda *_a, **_k: _Response(200, b"<html>"))
+    with pytest.raises(terrain.TerrainError, match="not a PNG"):
+        terrain.download_tiles([TILE], tmp_path)
+    assert not terrain.tile_path(tmp_path, TILE).exists()
+
+
+def test_failed_write_leaves_no_partial_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(requests, "get", lambda *_a, **_k: _Response(200, PNG))
+
+    def failing_replace(_src: object, _dst: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", failing_replace)
+    with pytest.raises(OSError, match="disk full"):
+        terrain.download_tiles([TILE], tmp_path)
+    directory = terrain.tile_path(tmp_path, TILE).parent
+    assert list(directory.iterdir()) == []
+
+
+def test_download_runs_at_most_four_requests_at_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lock = threading.Lock()
+    active, peak = 0, 0
+
+    def fake_get(url: str, headers: dict[str, str], timeout: tuple[float, float]) -> _Response:
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        time.sleep(0.02)
+        with lock:
+            active -= 1
+        return _Response(200, PNG)
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    tiles: list[terrain.Tile] = [(5, x, 3) for x in range(12)]
+    assert terrain.download_tiles(tiles, tmp_path) == 12
+    assert 1 <= peak <= terrain.MAX_PARALLEL_DOWNLOADS == 4
+
+
+# --- contour levels ---
+
+
+@pytest.mark.parametrize(
+    ("span", "interval"),
+    [(100.0, 5.0), (60.0, 2.5), (1000.0, 50.0), (3000.0, 200.0), (250.0, 10.0), (8848.0, 500.0), (10.0, 1.0), (0.0, 1.0)],
+)
+def test_auto_contour_interval_known_values(span: float, interval: float) -> None:
+    assert terrain.auto_contour_interval(span) == pytest.approx(interval)
+
+
+@pytest.mark.parametrize("span", [30.0, 47.0, 99.0, 123.0, 640.0, 999.0, 1234.5, 2600.0, 5100.0, 8000.0])
+def test_auto_contour_interval_is_nice_and_gives_10_to_25_levels(span: float) -> None:
+    interval = terrain.auto_contour_interval(span)
+    mantissa = interval / 10 ** math.floor(math.log10(interval))
+    assert round(mantissa, 9) in (1.0, 2.0, 2.5, 5.0)
+    assert 10 <= span / interval <= 25
+
+
+def test_contour_levels_skip_sea_and_mark_index_contours() -> None:
+    elevation = np.array([[-50.0, -1.0], [3.0, 107.0]], dtype=np.float32)
+    levels, is_index = terrain.contour_levels(elevation, 5.0)
+    assert levels.tolist() == [5.0 * k for k in range(1, 22)]
+    assert levels.min() > 0
+    assert [lv for lv, idx in zip(levels, is_index) if idx] == [25.0, 50.0, 75.0, 100.0]
+
+
+def test_contour_levels_auto_interval() -> None:
+    levels, _ = terrain.contour_levels(np.array([0.0, 200.0]))
+    assert levels.tolist() == [10.0 * k for k in range(1, 20)]
+
+
+@pytest.mark.parametrize(
+    "elevation",
+    [np.full((4, 4), -30.0), np.full((4, 4), 12.0), np.zeros((3, 3)), np.array([np.nan, np.nan]), np.empty(0)],
+)
+def test_contour_levels_empty_for_sea_flat_or_no_data(elevation: NDArray[np.float64]) -> None:
+    levels, is_index = terrain.contour_levels(elevation)
+    assert levels.size == 0 and is_index.size == 0
+
+
+def test_corrupt_grid_cache_is_rebuilt(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    plan = terrain.plan_terrain(CRS, XLIM, YLIM, tmp_path, CELLS)
+    seed_tiles(tmp_path, plan.tiles, _linear)
+    first = terrain.load_terrain(CRS, XLIM, YLIM, tmp_path, cells=CELLS, download=False)
+    (cached,) = tmp_path.glob("grid_v1_*.npz")
+    cached.write_bytes(b"truncated")
+    second = terrain.load_terrain(CRS, XLIM, YLIM, tmp_path, cells=CELLS, download=False)
+    np.testing.assert_array_equal(first.elevation, second.elevation)
+    assert "Unreadable elevation grid cache" in capsys.readouterr().out
