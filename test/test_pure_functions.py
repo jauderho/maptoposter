@@ -32,7 +32,9 @@ from maptoposter import themes as theme_lib
 from maptoposter.fetch import ocean
 from maptoposter.render import fades
 from maptoposter.render import png as render_png
+from maptoposter.render import poster
 from maptoposter.render import roads
+from maptoposter.render import text as render_text
 
 ROAD_CLASSES = ("motorway", "primary", "secondary", "tertiary", "residential", "default")
 THEME_KEYS = ("bg", "text", "gradient_color", "water", "parks", *(f"road_{c}" for c in ROAD_CLASSES))
@@ -48,20 +50,20 @@ PINNED_REPO_LAYERS_HASH = "a1409fc7"
 
 @pytest.mark.parametrize("text", ["", "Paris", "São Paulo", "12345", "!!! 42 ???"])
 def test_is_latin_script_true(text: str) -> None:
-    assert cmp.is_latin_script(text) is True
+    assert render_text.is_latin_script(text) is True
 
 
 @pytest.mark.parametrize("text", ["東京", "กรุงเทพมหานคร", "القاهرة"])
 def test_is_latin_script_false_for_non_latin(text: str) -> None:
-    assert cmp.is_latin_script(text) is False
+    assert render_text.is_latin_script(text) is False
 
 
 def test_is_latin_script_ratio_exactly_080_is_false() -> None:
-    assert cmp.is_latin_script("abcd東") is False
+    assert render_text.is_latin_script("abcd東") is False
 
 
 def test_is_latin_script_ratio_090_is_true() -> None:
-    assert cmp.is_latin_script("abcdefghi東") is True
+    assert render_text.is_latin_script("abcdefghi東") is True
 
 
 # --- _classify_highway ---
@@ -166,7 +168,7 @@ def test_ocean_bbox_lon_span_wider_at_high_latitude() -> None:
 
 def _crop_halves(size: tuple[float, float], dist: float) -> tuple[float, float]:
     lat, lon = 40.0, -74.0
-    xlim, ylim = cmp.get_crop_limits("EPSG:3857", (lat, lon), Figure(figsize=size), dist)
+    xlim, ylim = poster.get_crop_limits("EPSG:3857", (lat, lon), Figure(figsize=size), dist)
     return (xlim[1] - xlim[0]) / 2, (ylim[1] - ylim[0]) / 2
 
 
@@ -190,7 +192,7 @@ def test_crop_limits_square() -> None:
 
 def test_crop_limits_centered_on_projected_point() -> None:
     lat, lon = 35.68, 139.69
-    xlim, ylim = cmp.get_crop_limits("EPSG:3857", (lat, lon), Figure(figsize=(12, 16)), 500.0)
+    xlim, ylim = poster.get_crop_limits("EPSG:3857", (lat, lon), Figure(figsize=(12, 16)), 500.0)
     cx, cy = Transformer.from_crs("EPSG:4326", "EPSG:3857", always_xy=True).transform(lon, lat)
     assert (xlim[0] + xlim[1]) / 2 == pytest.approx(cx)
     assert (ylim[0] + ylim[1]) / 2 == pytest.approx(cy)
@@ -576,7 +578,7 @@ def test_render_poster_png_drops_alpha_only_for_opaque_background(tmp_path: Path
     })
     theme = cast(theme_lib.Theme, {**theme_lib.load_theme("noir"), "bg": bg})
     out = tmp_path / "poster.png"
-    cmp.render_poster(prepared, theme, (45.0, 12.3), 500.0, str(out), "png", layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2)
+    poster.render_poster(prepared, theme, (45.0, 12.3), 500.0, str(out), "png", layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2)
     with Image.open(out) as im:
         assert im.mode == mode
 
@@ -590,7 +592,7 @@ def test_render_poster_no_text(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, 
             super().__init__(*args, **kwargs)
             figures.append(self)
 
-    monkeypatch.setattr(cmp, "Figure", RecordingFigure)
+    monkeypatch.setattr(poster, "Figure", RecordingFigure)
     prepared = cast(prepare.PreparedData, {
         "road_coords": np.array([[0.0, 0.0], [1.0, 1.0]]),
         "road_offsets": np.array([0, 2]),
@@ -601,8 +603,8 @@ def test_render_poster_no_text(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, 
         "crs": "EPSG:32633",
     })
     out = tmp_path / "poster.png"
-    cmp.render_poster(prepared, theme_lib.load_theme("noir"), (45.0, 12.3), 500.0, str(out), "png",
-                      layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2, city="Venice", country="Italy", no_text=no_text)
+    poster.render_poster(prepared, theme_lib.load_theme("noir"), (45.0, 12.3), 500.0, str(out), "png",
+                         layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2, city="Venice", country="Italy", no_text=no_text)
 
     (ax,) = figures[0].axes
     texts = [t.get_text() for t in ax.texts]

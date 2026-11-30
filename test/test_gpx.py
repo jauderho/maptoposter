@@ -17,6 +17,7 @@ from maptoposter import gpx as gpx_lib
 from maptoposter import layers as layers_lib
 from maptoposter import prepare
 from maptoposter import themes as theme_lib
+from maptoposter.render import poster
 from maptoposter.render import routes as render_routes
 
 GPX11 = "http://www.topografix.com/GPX/1/1"
@@ -239,8 +240,8 @@ def _rendered_collections(
     out = tmp_path / f"{routes is None}.png"
     with monkeypatch.context() as patch:
         patch.setattr(Axes, "add_collection", spy)
-        cmp.render_poster(_prepared(), theme_lib.load_theme("noir"), CENTER, 500.0, str(out), "png",
-                          layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2, routes=routes)
+        poster.render_poster(_prepared(), theme_lib.load_theme("noir"), CENTER, 500.0, str(out), "png",
+                             layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2, routes=routes)
     assert out.exists()
     return seen
 
@@ -258,8 +259,8 @@ def test_render_poster_route_changes_the_poster(tmp_path: Path) -> None:
     outputs = []
     for name, routes in (("none.png", None), ("route.png", [_route_near_center()])):
         out = tmp_path / name
-        cmp.render_poster(_prepared(), theme_lib.load_theme("noir"), CENTER, 500.0, str(out), "png",
-                          layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2, routes=routes)
+        poster.render_poster(_prepared(), theme_lib.load_theme("noir"), CENTER, 500.0, str(out), "png",
+                             layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2, routes=routes)
         outputs.append(out.read_bytes())
     assert outputs[0] != outputs[1]
 

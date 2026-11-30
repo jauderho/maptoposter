@@ -20,6 +20,7 @@ from maptoposter import layers as layers_lib
 from maptoposter import prepare
 from maptoposter import road_classes
 from maptoposter import themes as theme_lib
+from maptoposter.render import poster
 from maptoposter.render import roads
 from maptoposter.render import svg as render_svg
 
@@ -261,8 +262,8 @@ def test_render_poster_combined_is_deterministic(tmp_path: Path) -> None:
     outputs = []
     for name, data in (("a.png", prepared), ("b.png", prepared), ("empty.png", _prepared([], []))):
         out = tmp_path / name
-        cmp.render_poster(data, theme_lib.load_theme("noir"), (45.0, 12.3), 500.0, str(out), "png",
-                          layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2, road_render="combined")
+        poster.render_poster(data, theme_lib.load_theme("noir"), (45.0, 12.3), 500.0, str(out), "png",
+                             layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2, road_render="combined")
         outputs.append(out.read_bytes())
     assert outputs[0] == outputs[1]
     assert outputs[0] != outputs[2], "roads were drawn"
@@ -281,9 +282,9 @@ def test_render_poster_defaults_are_combined_and_drop(tmp_path: Path) -> None:
         out = tmp_path / f"{options}.png"
         args = (prepared, theme, (45.0, 12.3), 500.0, str(out), "png", layers_lib.DEFAULT_LAYERS_CONFIG)
         if options is None:
-            cmp.render_poster(*args, width=2, height=2)
+            poster.render_poster(*args, width=2, height=2)
         else:
-            cmp.render_poster(*args, width=2, height=2, road_render=options[0], road_twins=options[1])
+            poster.render_poster(*args, width=2, height=2, road_render=options[0], road_twins=options[1])
         return out.read_bytes()
 
     default = render(None)
@@ -434,9 +435,9 @@ def test_render_poster_road_twins(tmp_path: Path) -> None:
         args = (_prepared(segments, ["primary"] * len(segments)), theme, (45.0, 12.3), 500.0, str(out), "png",
                 layers_lib.DEFAULT_LAYERS_CONFIG)
         if road_twins is None:
-            cmp.render_poster(*args, width=2, height=2)
+            poster.render_poster(*args, width=2, height=2)
         else:
-            cmp.render_poster(*args, width=2, height=2, road_twins=road_twins)
+            poster.render_poster(*args, width=2, height=2, road_twins=road_twins)
         return out.read_bytes()
 
     two_way = [street, oneway, street[::-1].copy()]
@@ -495,8 +496,8 @@ def test_v4_twin_flags_render_like_removing_the_twins(tmp_path: Path, road_rende
     )
     for name, data, twins in cases:
         out = tmp_path / f"{name}.png"
-        cmp.render_poster(data, theme, (45.0, 12.3), 500.0, str(out), "png", layers_lib.DEFAULT_LAYERS_CONFIG,
-                          width=2, height=2, road_render=road_render, road_twins=twins)
+        poster.render_poster(data, theme, (45.0, 12.3), 500.0, str(out), "png", layers_lib.DEFAULT_LAYERS_CONFIG,
+                             width=2, height=2, road_render=road_render, road_twins=twins)
         outputs.append(out.read_bytes())
     assert outputs[0] == outputs[1]
     assert outputs[0] != outputs[2]
@@ -535,9 +536,9 @@ def _svg_poster(tmp_path: Path, road_render: roads.RoadRender, svg_layers: bool)
     prepared["lines"] = {"rail": [_seg((x, y), (x + 200, y + 10))]}
     theme: theme_lib.Theme = {**theme_lib.load_theme("noir"), "rail_core": "#ff0000"}
     out = tmp_path / f"{road_render}_{svg_layers}.svg"
-    cmp.render_poster(prepared, theme, (45.0, 12.3), 500.0, str(out), "svg", layers_lib.DEFAULT_LAYERS_CONFIG,
-                      width=2, height=2, city="Venice", country="Italy", road_render=road_render,
-                      road_twins="keep", svg_layers=svg_layers)
+    poster.render_poster(prepared, theme, (45.0, 12.3), 500.0, str(out), "svg", layers_lib.DEFAULT_LAYERS_CONFIG,
+                         width=2, height=2, city="Venice", country="Italy", road_render=road_render,
+                         road_twins="keep", svg_layers=svg_layers)
     return out
 
 
@@ -630,8 +631,8 @@ def test_svg_layers_does_not_change_png(tmp_path: Path, road_render: roads.RoadR
     outputs = []
     for svg_layers in (False, True):
         out = tmp_path / f"{svg_layers}.png"
-        cmp.render_poster(prepared, theme_lib.load_theme("noir"), (45.0, 12.3), 500.0, str(out), "png",
-                          layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2, road_render=road_render, svg_layers=svg_layers)
+        poster.render_poster(prepared, theme_lib.load_theme("noir"), (45.0, 12.3), 500.0, str(out), "png",
+                             layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2, road_render=road_render, svg_layers=svg_layers)
         outputs.append(out.read_bytes())
     assert outputs[0] == outputs[1]
 

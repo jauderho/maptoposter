@@ -24,12 +24,12 @@ from numpy.typing import NDArray
 from pyproj import Transformer
 from terrain_fixture import seed_tiles, tile_png, world_pixel
 
-import create_map_poster as cmp
 from maptoposter import layers as layers_lib
 from maptoposter import prepare
 from maptoposter import terrain
 from maptoposter import themes as theme_lib
 from maptoposter.render import png as render_png
+from maptoposter.render import poster
 from maptoposter.render import terrain as render_terrain
 
 CRS = "EPSG:32633"
@@ -447,7 +447,7 @@ def _rendered_figure(
     """Run render_poster on a tiny fake bundle and return its figure instead of saving it."""
     figures: list[Figure] = []
     monkeypatch.setattr(render_png, "_save_png_rgb", lambda fig, *_args: figures.append(fig))
-    monkeypatch.setattr(cmp, "get_crop_limits", lambda *_args: ((0.0, 10.0), (0.0, 10.0)))
+    monkeypatch.setattr(poster, "get_crop_limits", lambda *_args: ((0.0, 10.0), (0.0, 10.0)))
     coords, offsets, codes = prepare._flat_roads([np.array([[1.0, 1.0], [9.0, 9.0]])], ["primary"])
     prepared: prepare.PreparedData = {
         "road_coords": coords,
@@ -458,7 +458,7 @@ def _rendered_figure(
         "lines": {},
         "crs": CRS,
     }
-    cmp.render_poster(
+    poster.render_poster(
         prepared, theme, (LAT, LON), 1000.0, str(tmp_path / "p.png"), "png", layers_lib.DEFAULT_LAYERS_CONFIG,
         width=2, height=2, terrain_grid=grid,
     )
