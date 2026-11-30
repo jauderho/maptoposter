@@ -14,6 +14,7 @@ from numpy.typing import NDArray
 from pyproj import Transformer
 
 import create_map_poster as cmp
+from maptoposter import config
 
 M, L = int(MplPath.MOVETO), int(MplPath.LINETO)
 
@@ -460,7 +461,7 @@ def _random_network(seed: int) -> tuple[list[NDArray[np.float64]], list[str]]:
 
 
 def test_prepared_v4_bundle_round_trip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cmp, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(config, "CACHE_DIR", tmp_path)
     prepared = _prepared(*_random_network(5))
     cmp.cache_set("prepared_v4_test", prepared)
     loaded = cmp.cache_get("prepared_v4_test")

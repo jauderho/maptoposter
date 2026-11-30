@@ -23,6 +23,7 @@ from shapely.geometry import Point
 from street_fixture import install_fake_download
 
 import create_map_poster as cmp
+from maptoposter import config
 from maptoposter.fetch import street_network
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -60,7 +61,7 @@ def _no_sleep(_seconds: float) -> None:
 
 @pytest.fixture
 def cache_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    monkeypatch.setattr(cmp, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(config, "CACHE_DIR", tmp_path)
     monkeypatch.setattr(time, "sleep", _no_sleep)
     return tmp_path
 
@@ -183,6 +184,7 @@ def test_all_themes_renders_when_layer_failed(
     shutil.copyfile(REPO_ROOT / "layers.json", work / "layers.json")
     cache = tmp_path / "cache"
     monkeypatch.setenv("CACHE_DIR", str(cache))
+    monkeypatch.setattr(config, "CACHE_DIR", cache)
     monkeypatch.chdir(work)
     monkeypatch.setattr(time, "sleep", _no_sleep)
 

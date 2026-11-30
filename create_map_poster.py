@@ -173,6 +173,8 @@ lazy from maptoposter import terrain
 # --format stl only: the 3D-printable terrain model.
 lazy from maptoposter import model3d
 
+from maptoposter import config
+
 import matplotlib
 
 matplotlib.use("Agg")  # noqa: E402 - must be set before importing pyplot; also needed by spawned workers
@@ -273,9 +275,6 @@ def _init_worker_logging(verbose: bool) -> None:
 class CacheError(Exception):
     """Raised when a cache operation fails."""
 
-
-CACHE_DIR_PATH = os.environ.get("CACHE_DIR", "cache")
-CACHE_DIR = Path(CACHE_DIR_PATH)
 
 THEMES_DIR = font_management.resource_path("themes")
 FONTS_DIR = "fonts"
@@ -504,7 +503,7 @@ def _cache_path(key: str) -> str:
         Path to cache file with .pkl extension
     """
     safe = key.replace(os.sep, "_")
-    return str(Path(CACHE_DIR) / f"{safe}.pkl")
+    return str(Path(config.CACHE_DIR) / f"{safe}.pkl")
 
 
 def _coords_key(city: str, country: str) -> str:
@@ -611,8 +610,8 @@ def cache_set(key: str, value: object) -> None:
         CacheError: If cache write operation fails
     """
     try:
-        if not Path(CACHE_DIR).exists():
-            Path(CACHE_DIR).mkdir(parents=True, exist_ok=True)
+        if not Path(config.CACHE_DIR).exists():
+            Path(config.CACHE_DIR).mkdir(parents=True, exist_ok=True)
         path = Path(_cache_path(key))
         # Unique per process and thread; not a .pkl name, so never read as an entry.
         tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
@@ -1494,17 +1493,17 @@ def _ensure_water_polygons_zip() -> Path:
     place on success, so an interrupted download never leaves a corrupt file
     that a later run would mistake for a complete one.
     """
-    zip_path = CACHE_DIR / WATER_POLYGONS_ZIP_NAME
+    zip_path = config.CACHE_DIR / WATER_POLYGONS_ZIP_NAME
     if zip_path.exists():
         return zip_path
 
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    config.CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
-    free_bytes = shutil.disk_usage(CACHE_DIR).free
+    free_bytes = shutil.disk_usage(config.CACHE_DIR).free
     if free_bytes < MIN_FREE_BYTES_FOR_OCEAN_DOWNLOAD:
         raise RuntimeError(
             "Not enough free disk space to download the OSM water-polygons dataset: "
-            f"{free_bytes / 1_073_741_824:.2f}GiB free in '{CACHE_DIR}', need at least "
+            f"{free_bytes / 1_073_741_824:.2f}GiB free in '{config.CACHE_DIR}', need at least "
             f"{MIN_FREE_BYTES_FOR_OCEAN_DOWNLOAD / 1_073_741_824:.0f}GiB."
         )
 
@@ -2926,7 +2925,7 @@ def _dry_run_report(
         return " (--max-quality)" if name in from_max_quality else ""
 
     logger.info("\nDry run: no network access, cache writes or poster writes.")
-    logger.info("Cache directory: %s", CACHE_DIR)
+    logger.info("Cache directory: %s", config.CACHE_DIR)
     logger.info("Themes (%d): %s", len(themes_to_generate), ", ".join(themes_to_generate))
     logger.info("Poster: %sx%s in, %s, radius %s m (fetch radius %.1f m)", args.width, args.height, args.format, args.distance, compensated_dist)
     logger.info("Layers config hash: %s", layers_hash)
@@ -2994,7 +2993,7 @@ def _dry_run_report(
         )
         logger.info("Postpass: %s", postpass.describe())
         if args.ocean:
-            zip_state = "cached" if (CACHE_DIR / WATER_POLYGONS_ZIP_NAME).exists() else "missing (would download ~800MB)"
+            zip_state = "cached" if (config.CACHE_DIR / WATER_POLYGONS_ZIP_NAME).exists() else "missing (would download ~800MB)"
             logger.info("Ocean water-polygons dataset: %s", zip_state)
         if args.topo or args.format == "stl":
             # The map CRS is in the prepared bundle, which a dry run does not
@@ -3002,7 +3001,7 @@ def _dry_run_report(
             local_crs = f"+proj=aeqd +lat_0={point[0]} +lon_0={point[1]} +units=m +datum=WGS84"
             xlim, ylim = get_crop_limits(local_crs, point, Figure(figsize=(args.width, args.height)), compensated_dist)
             plan = terrain.plan_terrain(
-                local_crs, xlim, ylim, CACHE_DIR / "terrain", args.terrain_cells, args.terrain_max_tiles, args.terrain_max_zoom
+                local_crs, xlim, ylim, config.CACHE_DIR / "terrain", args.terrain_cells, args.terrain_max_tiles, args.terrain_max_zoom
             )
             logger.info(
                 "Elevation tiles (zoom %d): %d cached, %d would be downloaded",
@@ -3627,7 +3626,7 @@ Examples:
                 prepared["crs"], coords, Figure(figsize=(args.width, args.height)), compensated_dist
             )
             terrain_grid = terrain.load_terrain(
-                prepared["crs"], crop_xlim, crop_ylim, CACHE_DIR / "terrain", args.terrain_cells,
+                prepared["crs"], crop_xlim, crop_ylim, config.CACHE_DIR / "terrain", args.terrain_cells,
                 max_tiles=args.terrain_max_tiles, max_zoom=args.terrain_max_zoom,
             )
             logger.info(

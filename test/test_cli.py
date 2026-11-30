@@ -26,6 +26,8 @@ import pytest
 from osmnx._errors import InsufficientResponseError
 from street_fixture import install_fake_download
 
+from maptoposter import config
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 POINT = (45.4371908, 12.3345898)
 TIMESTAMP = re.compile(r"\d{8}_\d{6}")
@@ -50,6 +52,7 @@ class _Env:
         self.cache = tmp_path / "cache"
         self.monkeypatch = monkeypatch
         monkeypatch.setenv("CACHE_DIR", str(self.cache))
+        monkeypatch.setattr(config, "CACHE_DIR", self.cache)
         monkeypatch.chdir(self.work)
         monkeypatch.setattr(time, "sleep", _no_sleep)
 

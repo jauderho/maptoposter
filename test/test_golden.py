@@ -48,6 +48,7 @@ import pytest
 from numpy.typing import NDArray
 
 import create_map_poster as cmp
+from maptoposter import config
 from maptoposter.fetch import street_network
 from street_fixture import load_venice_overpass
 
@@ -132,7 +133,7 @@ def test_venice_golden(
 
     cache_dir = tmp_path / "cache"
     cache_dir.mkdir()
-    monkeypatch.setattr(cmp, "CACHE_DIR", cache_dir)
+    monkeypatch.setattr(config, "CACHE_DIR", cache_dir)
     monkeypatch.setattr(cmp, "fetch_streets", fake_streets)
     monkeypatch.setattr(cmp, "fetch_features", fake_features)
 

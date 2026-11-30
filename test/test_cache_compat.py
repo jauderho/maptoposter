@@ -20,6 +20,7 @@ import numpy as np
 import pytest
 
 import create_map_poster as cmp
+from maptoposter import config
 from maptoposter.fetch import street_network
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -48,7 +49,7 @@ def fixture_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     """A tmp copy of the fixture dir as the cache dir."""
     cache = tmp_path / "cache"
     shutil.copytree(FIXTURE_DIR, cache)
-    monkeypatch.setattr(cmp, "CACHE_DIR", cache)
+    monkeypatch.setattr(config, "CACHE_DIR", cache)
     return cache
 
 

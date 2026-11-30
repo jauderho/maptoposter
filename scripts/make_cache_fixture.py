@@ -44,6 +44,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 import create_map_poster as cmp  # noqa: E402
+from maptoposter import config  # noqa: E402
 from maptoposter.fetch import street_network  # noqa: E402
 
 STREET_FIXTURE = REPO_ROOT / "test" / "street_fixture.py"
@@ -76,7 +77,7 @@ def _build_streets() -> street_network.StreetNetwork:
 @contextmanager
 def _cache_dir(path: Path) -> Generator[None]:
     """Point the program's cache at `path` for the block."""
-    with mock.patch.object(cmp, "CACHE_DIR", path):
+    with mock.patch.object(config, "CACHE_DIR", path):
         yield
 
 
