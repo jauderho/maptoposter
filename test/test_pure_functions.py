@@ -30,6 +30,7 @@ from maptoposter import prepare
 from maptoposter import road_classes
 from maptoposter import themes as theme_lib
 from maptoposter.fetch import ocean
+from maptoposter.render import fades
 from maptoposter.render import png as render_png
 
 ROAD_CLASSES = ("motorway", "primary", "secondary", "tertiary", "residential", "default")
@@ -359,7 +360,7 @@ def _fade_column(location: str, height_in: float) -> np.ndarray:
     ax.set_ylim(0, 1)
     ax.axis("off")
     ax.add_patch(Rectangle((0, 0), 1, 1, color="#ffffff"))
-    cmp.create_gradient_fade(ax, "#000000", location=location)
+    fades.create_gradient_fade(ax, "#000000", location=location)
     buf = io.BytesIO()
     fig.savefig(buf, format="raw", dpi=300)
     return np.frombuffer(buf.getvalue(), dtype=np.uint8).reshape(-1, 300, 4)[:, 150, 0].astype(int)
@@ -421,7 +422,7 @@ def _fade_render(location: str | None, fast: bool, geometry: str, bg: str = "#20
     ax.set_xlim(0, 1)
     ax.set_ylim(0, 1)
     if location is not None:
-        cmp.create_gradient_fade(ax, "#c04020", location=location)
+        fades.create_gradient_fade(ax, "#c04020", location=location)
         if not fast:
             ax.images[-1].__class__ = AxesImage
     buf = io.BytesIO()
@@ -436,7 +437,7 @@ def _count_plain_fade_draws(monkeypatch: pytest.MonkeyPatch) -> list[object]:
     plain_draw = AxesImage.draw
 
     def counting_draw(self: AxesImage, renderer: RendererBase) -> None:
-        if isinstance(self, cmp._FadeImage):
+        if isinstance(self, fades._FadeImage):
             calls.append(self)
         plain_draw(self, renderer)
 
