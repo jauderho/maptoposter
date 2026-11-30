@@ -39,6 +39,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Prepared render bundle `prepared_v4`** - road edges are stored as flat arrays (coordinates, offsets, class codes) with one reverse-twin flag per edge
   - Tokyo (`-d 18000`): bundle 30.3 MB → 20.5 MB, load 0.61 s → 0.02 s CPU, write 1.25 s → 0.03 s CPU, memory added by the load 304 MB → 29 MB
   - Old `prepared_v3_*` bundles are not read. The next run builds `prepared_v4` from the cached raw data, with no download. You can delete `cache/prepared_v3_*.pkl`
+- **Faster, smaller PNG output** - the PNG is encoded with zlib and no PNG row filter, not with Pillow's adaptive filter
+  - Same pixels; files are about 35% smaller (Tokyo `-d 18000`, noir: 13.6 MB → 8.7 MB)
+  - Encode after the draw: 0.31 s → 0.23 s CPU for Tokyo, 0.26 s → 0.18 s for Boston
 - Updated `.gitignore` with poster outputs, Python build artifacts, IDE files, and OS-specific files
 - **Faster street network build** - `street_network.py` builds the road network directly from the Overpass response, without a networkx graph
   - Same roads, draw order and coordinates as `osmnx.graph_from_point`; the download still goes through osmnx (settings, rate limit, response cache)

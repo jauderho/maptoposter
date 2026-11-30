@@ -2,6 +2,8 @@
 
 import math
 import re
+import struct
+import zlib
 from pathlib import Path
 from typing import cast
 
@@ -351,6 +353,43 @@ def test_save_png_rgb_matches_matplotlib_rgba_png(tmp_path: Path) -> None:
         rgba, rgb = np.asarray(rgba_im), np.asarray(rgb_im)
     assert (rgba[..., 3] == 255).all()
     assert np.array_equal(rgb, rgba[..., :3])
+
+
+def _png_chunks(data: bytes) -> list[tuple[bytes, bytes, int]]:
+    """(type, data, stored CRC) of each chunk of a PNG file."""
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    chunks = []
+    pos = 8
+    while pos < len(data):
+        (length,) = struct.unpack(">I", data[pos:pos + 4])
+        chunk_type, body = data[pos + 4:pos + 8], data[pos + 8:pos + 8 + length]
+        (crc,) = struct.unpack(">I", data[pos + 8 + length:pos + 12 + length])
+        chunks.append((chunk_type, body, crc))
+        pos += 12 + length
+    assert pos == len(data)
+    return chunks
+
+
+def test_save_png_rgb_writes_valid_chunks_with_matplotlib_metadata(tmp_path: Path) -> None:
+    """Every CRC is right, rows use filter 0, and dpi and Software text match matplotlib's PNG writer."""
+    fig = Figure(figsize=(2.03, 1.37), facecolor="#123456")
+    fig.add_subplot().plot([0, 1], [0, 1], color="#ffcc00")
+    fig.set_dpi(300)
+    bbox = fig.get_tightbbox().padded(0.05)
+    fig.savefig(tmp_path / "rgba.png", format="png", facecolor="#123456", bbox_inches=bbox, dpi=300)
+    cmp._save_png_rgb(fig, str(tmp_path / "rgb.png"), "#123456", bbox, 300)
+
+    chunks = _png_chunks((tmp_path / "rgb.png").read_bytes())
+    assert [c[0] for c in chunks] == [b"IHDR", b"tEXt", b"pHYs", b"IDAT", b"IEND"]
+    for chunk_type, body, crc in chunks:
+        assert zlib.crc32(chunk_type + body) == crc, chunk_type
+    reference = {c[0]: c[1] for c in _png_chunks((tmp_path / "rgba.png").read_bytes())}
+    assert chunks[1][1] == reference[b"tEXt"]
+    assert chunks[2][1] == reference[b"pHYs"]
+    width, height = struct.unpack(">II", chunks[0][1][:8])
+    rows = zlib.decompress(chunks[3][1])
+    assert len(rows) == height * (1 + 3 * width)
+    assert rows[::1 + 3 * width] == bytes(height)  # filter type 0 on every row
 
 
 @pytest.mark.parametrize("name", ["poster.png", "POSTER.PNG", "poster.out", "poster"])
