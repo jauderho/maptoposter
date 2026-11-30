@@ -481,6 +481,7 @@ map_poster/
 │   ├── road_classes.py     # OSM highway tag → road class, base road widths
 │   ├── geocode.py          # City → lat/lon via Nominatim
 │   ├── gpx.py              # GPX file parser (--gpx)
+│   ├── prepare.py          # Projection, flat road arrays, twin flags; the prepared bundle
 │   ├── terrain.py          # Elevation tiles (--topo)
 │   ├── model3d.py          # 3D-printable model (--format stl)
 │   └── fetch/
@@ -536,7 +537,7 @@ Warm runs (cached prepared bundle) skip stages 1-2 entirely — they never even 
 | `geocode.get_coordinates()` | City → lat/lon via Nominatim | Switching geocoding provider |
 | `fetch.osm.fetch_layers()` | Concurrent OSM downloads (street network + every configured layer) | Changing how data is fetched/cached |
 | `maptoposter/fetch/street_network.py` | Builds the road network from the Overpass response, as `ox.graph_from_point(..., network_type='all')` would, without networkx | Changing which roads are kept (other network types need `ox.graph_from_point`) |
-| `prepare_render_data()` | Projection, road classification, polygon/line extraction; builds the cached bundle | Adding data that rendering needs |
+| `prepare.prepare_render_data()` | Projection, road classification, polygon/line extraction; builds the cached bundle | Adding data that rendering needs |
 | `render_poster()` | Pure matplotlib rendering from the bundle | Changing visual output |
 | `road_classes._classify_highway()` | Road class label by OSM highway tag | Changing road hierarchy |
 | `_theme_road_colors()` / `road_classes._BASE_ROAD_WIDTHS` | Road class → color / width | Changing road styling or weights |
