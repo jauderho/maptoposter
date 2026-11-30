@@ -52,6 +52,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Falls back to `osmnx.graph_from_point` with a warning if osmnx is not 2.2.x or networkx is not 3.7.x, if osmnx lacks a private function or setting that the builder uses, or if the builder fails with an internal error
   - A partial Overpass response (with a `remark`) is now an error and is not cached; so is an element with a wrongly typed id, coordinate or node list
   - An unreadable street network cache file is ignored with a warning and fetched again
+- Removed unused `pytz`, `six` and `scipy` pins; no dependency requires them on Python 3.15
+- CI uses `actions/checkout@v7` and `astral-sh/setup-uv@v10`, and installs the locked environment with `uv sync --locked --all-groups` instead of pip
+  - Lint and type-check tools (flake8, pylint, mypy, ty, types-requests) are in a locked `lint` dependency group
+  - pip-audit checks the exported, hashed lock file
+- Dependabot (`.github/dependabot.yml`) updates the uv dependencies and GitHub Actions weekly; Python releases must be at least 2 days old
+  - `[tool.uv] exclude-newer = "2 days"` applies the same 2-day gate to `uv lock` and keeps `uv.lock` valid with or without a user uv config
+- Dependencies use version ranges instead of exact pins, so minor and patch releases install automatically
+  - Packages at 1.0 or later: `>=X.Y.Z,<X+1` (for example `matplotlib>=3.11.2,<4`)
+  - 0.x packages: patch releases only, `>=0.Y.Z,<0.(Y+1)` (for example `pyogrio>=0.13.0,<0.14`)
+  - Calendar-versioned `certifi` and `tzdata`: no upper bound
+  - `uv.lock` still pins exact versions for reproducible local installs
 
 ---
 
