@@ -183,6 +183,9 @@ def main(argv: list[str] | None = None) -> int:
             theme = importlib.import_module("maptoposter.themes").load_theme(args.theme)
             prepare_render_data = importlib.import_module("maptoposter.prepare").prepare_render_data
             render_poster = importlib.import_module("maptoposter.render.poster").render_poster
+            options = importlib.import_module("maptoposter.options").RenderOptions(
+                point, dist, "png", layers, width=args.width, height=args.height, city="Bench", country="Bench",
+            )
             out_file = out_dir / "bench.png"
             prep: tuple[list[float], list[float]] = ([], [])
             rend: tuple[list[float], list[float]] = ([], [])
@@ -194,10 +197,7 @@ def main(argv: list[str] | None = None) -> int:
                 prep[0].append(time.perf_counter() - w0)
                 prep[1].append(time.process_time() - c0)
                 w0, c0 = time.perf_counter(), time.process_time()
-                render_poster(
-                    prepared, theme, point, dist, str(out_file), "png", layers,
-                    width=args.width, height=args.height, city="Bench", country="Bench",
-                )
+                render_poster(prepared, theme, str(out_file), options)
                 rend[0].append(time.perf_counter() - w0)
                 rend[1].append(time.process_time() - c0)
                 log(v, f"rep {i + 1}: prepare wall={prep[0][-1]:.3f}s cpu={prep[1][-1]:.3f}s; "

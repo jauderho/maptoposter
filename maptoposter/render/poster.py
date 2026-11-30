@@ -10,7 +10,7 @@ modules are lazy imports, used only when that option is on.
 import logging
 import time
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 lazy from pyproj import Transformer
 # --svg-layers only (post-processing of the saved SVG file).
@@ -22,25 +22,19 @@ lazy from maptoposter.render.routes import _add_route_artists
 
 import matplotlib
 import matplotlib.colors as mcolors
-import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
-from numpy.typing import NDArray
 
-from maptoposter.layers import LayersConfig
+from maptoposter.options import RenderOptions
 from maptoposter.prepare import PreparedData
 from maptoposter.render import png
 from maptoposter.render.areas import _add_line_artists, _add_polygon_artists
 from maptoposter.render.fades import _add_fade_artists
-from maptoposter.render.roads import RoadRender, RoadTwins, _add_road_artists, _road_layer_id
+from maptoposter.render.roads import _add_road_artists, _road_layer_id
 from maptoposter.render.text import _add_attribution_artist, _add_text_artists
 from maptoposter.road_classes import ROAD_CLASSES
 from maptoposter.themes import Theme
-
-if TYPE_CHECKING:
-    # Only used for type hints.
-    from maptoposter.terrain import TerrainGrid
 
 logger = logging.getLogger(__name__)
 
@@ -91,32 +85,7 @@ def get_crop_limits(
     )
 
 
-def render_poster(
-    prepared: PreparedData,
-    theme: Theme,
-    point: tuple[float, float],
-    dist: float,
-    output_file: str,
-    output_format: str,
-    layers_config: LayersConfig,
-    width: float = 12,
-    height: float = 16,
-    city: str = "",
-    country: str = "",
-    country_label: str | None = None,
-    name_label: str | None = None,
-    display_city: str | None = None,
-    display_country: str | None = None,
-    fonts: dict[str, str] | None = None,
-    road_render: RoadRender = "combined",
-    road_twins: RoadTwins = "drop",
-    no_text: bool = False,
-    svg_layers: bool = False,
-    routes: list[NDArray[np.float64]] | None = None,
-    terrain_grid: TerrainGrid | None = None,
-    contour_interval: float | None = None,
-    dpi: int = 300,
-) -> None:
+def render_poster(prepared: PreparedData, theme: Theme, output_file: str, options: RenderOptions) -> None:
     """
     Render a complete map poster (roads, polygon/line layers, typography) from
     prepared data.
@@ -127,38 +96,11 @@ def render_poster(
     Args:
         prepared: Bundle returned by prepare_render_data().
         theme: Theme dict (as returned by load_theme()).
-        point: (latitude, longitude) tuple for map center.
-        dist: Compensated map radius in meters (same value passed to prepare_render_data).
         output_file: Path where poster will be saved.
-        output_format: File format ('png', 'svg', or 'pdf').
-        layers_config: Parsed layers.json (or DEFAULT_LAYERS_CONFIG). Cheap JSON, so it's
-            re-read/passed in at render time rather than baked into the prepared bundle;
-            supplies per-layer zorder/color-key/linewidth/core config.
-        width: Poster width in inches (default: 12).
-        height: Poster height in inches (default: 16).
-        city: City name for display on poster.
-        country: Country name for display on poster.
-        country_label: Optional override for country text on poster.
-        name_label: Optional override for city name.
-        display_city: Optional explicit display name for city (i18n).
-        display_country: Optional explicit display name for country (i18n).
-        fonts: Optional font paths dict; falls back to module-level FONTS.
-        road_render: "combined" (default) or "separate"; see _add_road_artists.
-        road_twins: "drop" (default) or "keep"; see _road_twin_flags.
-        no_text: Leave out the city, country and coordinates text and the divider line.
-            The OpenStreetMap attribution always stays.
-        svg_layers: SVG only: one Inkscape layer (labelled <g>, stable id) per
-            drawn layer (each road class, polygon and line layer, fade and text).
-            Ignored for png and pdf.
-        routes: Optional --gpx polylines of (lat, lon) points (load_gpx); see _add_route_artists.
-        terrain_grid: Elevation grid for --topo (terrain.load_terrain); None
-            (default) draws no hillshade or contours.
-        contour_interval: Contour interval in meters; None picks one from the
-            elevation range (terrain.auto_contour_interval).
-        dpi: PNG resolution (default: 300). Ignored for svg and pdf.
+        options: The render settings of the run (RenderOptions), the same for every theme.
     """
     # --svg-layers: gid (SVG group id) and layer label of each artist.
-    svg_layers = svg_layers and output_format.lower() == "svg"
+    svg_layers = options.svg_layers and options.output_format.lower() == "svg"
     svg_labels: dict[str, str] = {}
 
     def svg_gid(gid: str, label: str) -> str | None:
@@ -170,50 +112,50 @@ def render_poster(
 
     # Handle display names for i18n support
     # Priority: display_city/display_country > name_label/country_label > city/country
-    display_city = display_city or name_label or city
-    display_country = display_country or country_label or country
+    display_city = options.display_city or options.name_label or options.city
+    display_country = options.display_country or options.country_label or options.country
 
     render_start = time.perf_counter()
-    logger.info("Rendering '%s' poster for %s, %s...", theme.get("name", "theme"), city, country)
-    logger.debug("Render: format=%s size=%sx%s in output=%s", output_format, width, height, output_file)
+    logger.info("Rendering '%s' poster for %s, %s...", theme.get("name", "theme"), options.city, options.country)
+    logger.debug("Render: format=%s size=%sx%s in output=%s", options.output_format, options.width, options.height, output_file)
 
-    fig, ax = _new_figure(theme, width, height, svg_gid)
+    fig, ax = _new_figure(theme, options.width, options.height, svg_gid)
 
-    _add_polygon_artists(ax, prepared, theme, layers_config, svg_gid)
+    _add_polygon_artists(ax, prepared, theme, options.layers_config, svg_gid)
 
     # Calculate scale factor based on smaller dimension (reference 12 inches).
     # Used both for text sizing and for road/line-layer linewidth scaling (issue #125).
-    scale_factor = min(height, width) / 12.0
+    scale_factor = min(options.height, options.width) / 12.0
 
     # Layer 1b: --topo hillshade and contours
-    if terrain_grid is not None:
+    if options.terrain_grid is not None:
         _add_terrain_artists(
-            ax, terrain_grid, theme, scale_factor, contour_interval,
+            ax, options.terrain_grid, theme, scale_factor, options.contour_interval,
             (svg_gid("hillshade", "Hillshade"), svg_gid("contours", "Contours")),
         )
 
     # Layer 2: Roads with hierarchy coloring
-    _add_road_artists(ax, prepared, theme, scale_factor, road_render, road_twins, svg_layers)
+    _add_road_artists(ax, prepared, theme, scale_factor, options.road_render, options.road_twins, svg_layers)
     for road_class in ROAD_CLASSES:
         svg_gid(_road_layer_id(road_class), f"Roads: {road_class}")
 
-    _add_line_artists(ax, prepared, theme, layers_config, scale_factor, svg_gid)
+    _add_line_artists(ax, prepared, theme, options.layers_config, scale_factor, svg_gid)
 
-    crop_xlim, crop_ylim = _set_map_limits(ax, fig, prepared, point, dist)
+    crop_xlim, crop_ylim = _set_map_limits(ax, fig, prepared, options.point, options.dist)
 
     # Layer 2c: --gpx routes
-    if routes:
-        _add_route_artists(ax, routes, prepared["crs"], theme, scale_factor, crop_xlim, crop_ylim, svg_gid("route", "Route"))
+    if options.routes:
+        _add_route_artists(ax, options.routes, prepared["crs"], theme, scale_factor, crop_xlim, crop_ylim, svg_gid("route", "Route"))
 
     # Layer 3: Gradients (Top and Bottom)
     _add_fade_artists(ax, theme, svg_gid)
 
     # The text is skipped for --no-text; the attribution below stays (OSM licence).
-    if not no_text:
-        _add_text_artists(ax, theme, point, display_city, display_country, fonts, scale_factor, svg_gid)
-    _add_attribution_artist(ax, theme, terrain_grid, svg_gid)
+    if not options.no_text:
+        _add_text_artists(ax, theme, options.point, display_city, display_country, options.fonts, scale_factor, svg_gid)
+    _add_attribution_artist(ax, theme, options.terrain_grid, svg_gid)
 
-    _save_poster(fig, theme, output_file, output_format, svg_layers, svg_labels, dpi)
+    _save_poster(fig, theme, output_file, options.output_format, svg_layers, svg_labels, options.dpi)
 
     logger.info("✓ Done! Poster saved as %s", output_file)
     logger.debug("Render stage took %.2fs", time.perf_counter() - render_start)

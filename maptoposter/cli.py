@@ -171,6 +171,7 @@ from maptoposter.cache import (
 )
 from maptoposter.layers import LayersConfig, _layers_config_hash, load_layers_config
 from maptoposter.log import _init_worker_logging, configure_logging
+from maptoposter.options import RenderOptions
 from maptoposter.prepare import PreparedData, prepare_render_data
 from maptoposter.render.poster import get_crop_limits, render_poster
 from maptoposter.render.roads import ROAD_RENDER_MODES, ROAD_TWIN_MODES, RoadRender, RoadTwins, _combined_road_paths
@@ -1021,6 +1022,30 @@ Examples:
                 ],
             }
 
+        # The render settings of the run: the same for every theme.
+        options = RenderOptions(
+            coords,
+            compensated_dist,
+            args.format,
+            render_layers_config,
+            width=args.width,
+            height=args.height,
+            city=args.city,
+            country=args.country,
+            country_label=args.country_label,
+            display_city=args.display_city,
+            display_country=args.display_country,
+            fonts=custom_fonts,
+            road_render=args.road_render,
+            road_twins=args.road_twins,
+            no_text=args.no_text,
+            svg_layers=args.svg_layers,
+            routes=routes,
+            terrain_grid=terrain_grid,
+            contour_interval=args.contour_interval,
+            dpi=args.dpi,
+        )
+
         if args.all_themes and not Path(_cache_path(prepared_key)).exists():
             # Workers load the bundle from the cache file, which is not written
             # when a layer fetch failed (or the cache write failed). Render from
@@ -1028,31 +1053,7 @@ Examples:
             logger.info("Rendering %d themes sequentially (prepared data not cached)...", len(themes_to_generate))
             for theme_name in themes_to_generate:
                 output_file = generate_output_filename(args.city, theme_name, args.format)
-                render_poster(
-                    prepared,
-                    load_theme(theme_name),
-                    coords,
-                    compensated_dist,
-                    output_file,
-                    args.format,
-                    render_layers_config,
-                    width=args.width,
-                    height=args.height,
-                    city=args.city,
-                    country=args.country,
-                    country_label=args.country_label,
-                    display_city=args.display_city,
-                    display_country=args.display_country,
-                    fonts=custom_fonts,
-                    road_render=args.road_render,
-                    road_twins=args.road_twins,
-                    no_text=args.no_text,
-                    svg_layers=args.svg_layers,
-                    routes=routes,
-                    terrain_grid=terrain_grid,
-                    contour_interval=args.contour_interval,
-                    dpi=args.dpi,
-                )
+                render_poster(prepared, load_theme(theme_name), output_file, options)
                 logger.info("✓ Rendered %s", output_file)
         elif args.all_themes:
             from concurrent.futures import ProcessPoolExecutor
@@ -1068,34 +1069,7 @@ Examples:
                 futures = []
                 for theme_name in themes_to_generate:
                     output_file = generate_output_filename(args.city, theme_name, args.format)
-                    futures.append(
-                        executor.submit(
-                            _render_worker,
-                            theme_objs[theme_name],
-                            prepared_key,
-                            coords,
-                            compensated_dist,
-                            output_file,
-                            args.format,
-                            render_layers_config,
-                            args.width,
-                            args.height,
-                            args.city,
-                            args.country,
-                            args.country_label,
-                            args.display_city,
-                            args.display_country,
-                            custom_fonts,
-                            args.road_render,
-                            args.road_twins,
-                            args.no_text,
-                            args.svg_layers,
-                            routes,
-                            terrain_grid,
-                            args.contour_interval,
-                            args.dpi,
-                        )
-                    )
+                    futures.append(executor.submit(_render_worker, theme_objs[theme_name], prepared_key, output_file, options))
 
                 for future in tqdm(
                     as_completed(futures),
@@ -1108,31 +1082,7 @@ Examples:
         else:
             theme = load_theme(args.theme)
             output_file = generate_output_filename(args.city, args.theme, args.format)
-            render_poster(
-                prepared,
-                theme,
-                coords,
-                compensated_dist,
-                output_file,
-                args.format,
-                render_layers_config,
-                width=args.width,
-                height=args.height,
-                city=args.city,
-                country=args.country,
-                country_label=args.country_label,
-                display_city=args.display_city,
-                display_country=args.display_country,
-                fonts=custom_fonts,
-                road_render=args.road_render,
-                road_twins=args.road_twins,
-                no_text=args.no_text,
-                svg_layers=args.svg_layers,
-                routes=routes,
-                terrain_grid=terrain_grid,
-                contour_interval=args.contour_interval,
-                dpi=args.dpi,
-            )
+            render_poster(prepared, theme, output_file, options)
 
         print("\n" + "=" * 50)
         print("✓ Poster generation complete!")

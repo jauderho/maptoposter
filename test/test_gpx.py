@@ -14,6 +14,7 @@ from pyproj import Transformer
 
 from maptoposter import gpx as gpx_lib
 from maptoposter import layers as layers_lib
+from maptoposter.options import RenderOptions
 from maptoposter import parallel
 from maptoposter import prepare
 from maptoposter import themes as theme_lib
@@ -240,8 +241,9 @@ def _rendered_collections(
     out = tmp_path / f"{routes is None}.png"
     with monkeypatch.context() as patch:
         patch.setattr(Axes, "add_collection", spy)
-        poster.render_poster(_prepared(), theme_lib.load_theme("noir"), CENTER, 500.0, str(out), "png",
-                             layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2, routes=routes)
+        poster.render_poster(_prepared(), theme_lib.load_theme("noir"), str(out), RenderOptions(
+            CENTER, 500.0, "png", layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2, routes=routes
+        ))
     assert out.exists()
     return seen
 
@@ -259,8 +261,9 @@ def test_render_poster_route_changes_the_poster(tmp_path: Path) -> None:
     outputs = []
     for name, routes in (("none.png", None), ("route.png", [_route_near_center()])):
         out = tmp_path / name
-        poster.render_poster(_prepared(), theme_lib.load_theme("noir"), CENTER, 500.0, str(out), "png",
-                             layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2, routes=routes)
+        poster.render_poster(_prepared(), theme_lib.load_theme("noir"), str(out), RenderOptions(
+            CENTER, 500.0, "png", layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2, routes=routes
+        ))
         outputs.append(out.read_bytes())
     assert outputs[0] != outputs[1]
 
@@ -268,16 +271,18 @@ def test_render_poster_route_changes_the_poster(tmp_path: Path) -> None:
 def test_render_worker_passes_routes(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[object] = []
 
-    def fake_render(*_args: object, **kwargs: object) -> None:
-        seen.append(kwargs.get("routes"))
+    def fake_render(_prepared: object, _theme: object, _output_file: object, options: RenderOptions) -> None:
+        seen.append(options.routes)
 
     monkeypatch.setattr(parallel, "render_poster", fake_render)
     monkeypatch.setitem(parallel._PREPARED_CACHE_MEMO, "key", _prepared())
     routes = [_route_near_center()]
     theme = theme_lib.load_theme("noir")
     for given in (routes, None):
-        parallel._render_worker(theme, "key", CENTER, 500.0, "x.png", "png", layers_lib.DEFAULT_LAYERS_CONFIG,
-                                2, 2, "c", "C", None, None, None, None, "combined", "drop", False, False, given)
-    parallel._render_worker(theme, "key", CENTER, 500.0, "x.png", "png", layers_lib.DEFAULT_LAYERS_CONFIG,
-                            2, 2, "c", "C", None, None, None, None, "combined", "drop", False)
+        parallel._render_worker(theme, "key", "x.png", RenderOptions(
+            CENTER, 500.0, "png", layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2, city="c", country="C", routes=given
+        ))
+    parallel._render_worker(theme, "key", "x.png", RenderOptions(
+        CENTER, 500.0, "png", layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2, city="c", country="C"
+    ))
     assert seen == [routes, None, None]
