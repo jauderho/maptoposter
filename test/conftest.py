@@ -7,10 +7,12 @@ relative to the CWD, so both are fixed here before the module is imported.
 import atexit
 import os
 import shutil
+import socket
 import sys
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 
@@ -29,6 +31,50 @@ if str(REPO_ROOT) not in sys.path:
 def _repo_cwd(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Run every test with CWD = repo root."""
     monkeypatch.chdir(REPO_ROOT)
+    yield
+
+
+def _refuse_network(*_args: object, **_kwargs: object) -> NoReturn:
+    raise OSError("network access is disabled in tests")
+
+
+@pytest.fixture(autouse=True)
+def _offline(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Safety net: no test may reach the network or osmnx's response cache in ./cache.
+
+    A test that forgets to fake a download fails at once instead of querying
+    Overpass. Tests that need their own socket patch still apply it on top.
+    """
+    import osmnx as ox
+
+    monkeypatch.setattr(socket, "getaddrinfo", _refuse_network)
+    monkeypatch.setattr(socket, "create_connection", _refuse_network)
+    monkeypatch.setattr(ox.settings, "cache_folder", str(tmp_path_factory.mktemp("osmnx-cache")))
+    yield
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line("markers", "real_version_gate: keep street_network's verified version series as shipped")
+
+
+@pytest.fixture(autouse=True)
+def _open_version_gate(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Let the street builder run on the installed osmnx/networkx, whatever their series.
+
+    Tests of the builder path then still run on a new minor release. Only
+    tests marked real_version_gate see the shipped series:
+    test_installed_versions_are_in_the_verified_series is the one test that
+    must fail on a new minor (widen the series once the parity tests pass).
+    """
+    if request.node.get_closest_marker("real_version_gate") is None:
+        import importlib.metadata
+
+        import street_network
+
+        for package in list(street_network.VERIFIED_SERIES):
+            series = street_network._series(importlib.metadata.version(package))
+            if series is not None:
+                monkeypatch.setitem(street_network.VERIFIED_SERIES, package, series)
     yield
 
 

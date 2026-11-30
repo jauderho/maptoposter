@@ -1,5 +1,7 @@
-"""Offline tests for fetch_features caching of empty and failed layers, and for
-prepare_render_data / --all-themes when a layer fetch failed."""
+"""Offline tests for fetch_features caching of empty and failed layers, for
+fetch_streets caching (street network, legacy graph pickle, osmnx fallback,
+partial Overpass responses), and for prepare_render_data / --all-themes when a
+layer fetch failed."""
 
 import os
 import runpy
@@ -12,11 +14,14 @@ from typing import Any
 import geopandas as gpd
 import networkx as nx
 import osmnx as ox
+from osmnx import _overpass
 import pytest
 from osmnx._errors import InsufficientResponseError
 from shapely.geometry import Point
+from street_fixture import install_fake_download
 
 import create_map_poster as cmp
+import street_network
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GRAPH_FIXTURE = REPO_ROOT / "test" / "fixtures" / "venice" / "graph.graphml.gz"
@@ -125,7 +130,7 @@ def _patch_prepare_inputs(monkeypatch: pytest.MonkeyPatch, failed: set[str]) -> 
     def fake_features(point: tuple[float, float], dist: float, tags: dict[str, Any], name: str) -> gpd.GeoDataFrame | None:
         return None if name in failed else _empty_gdf()
 
-    monkeypatch.setattr(cmp, "fetch_graph", fake_graph)
+    monkeypatch.setattr(cmp, "fetch_streets", fake_graph)
     monkeypatch.setattr(cmp, "fetch_features", fake_features)
 
 
@@ -179,17 +184,13 @@ def test_all_themes_renders_when_layer_failed(
     monkeypatch.chdir(work)
     monkeypatch.setattr(time, "sleep", _no_sleep)
 
-    graph: nx.MultiDiGraph = ox.load_graphml(GRAPH_FIXTURE)
-
-    def fake_graph_from_point(point: tuple[float, float], **_kwargs: Any) -> nx.MultiDiGraph:
-        return graph
+    install_fake_download(monkeypatch)
 
     def fake_features_from_point(point: tuple[float, float], tags: dict[str, Any], dist: float) -> gpd.GeoDataFrame:
         if "leisure" in tags:  # the parks layer
             raise ConnectionError("network down")
         raise InsufficientResponseError("No matching features. Check query location, tags, and log.")
 
-    monkeypatch.setattr(ox, "graph_from_point", fake_graph_from_point)
     monkeypatch.setattr(ox, "features_from_point", fake_features_from_point)
     monkeypatch.setattr(
         sys,
@@ -206,3 +207,222 @@ def test_all_themes_renders_when_layer_failed(
     themes = cmp.get_available_themes()
     assert len(list((work / "posters").glob("*.png"))) == len(themes)
     assert list(cache.glob(f"{cmp.PREPARED_CACHE_VERSION}_*.pkl")) == []
+
+
+# --- street network cache (fetch_streets) ---
+
+STREETS_KEY = f"streets_v1_{POINT[0]}_{POINT[1]}_{DIST}"
+GRAPH_KEY = f"graph_{POINT[0]}_{POINT[1]}_{DIST}"
+
+
+def _refuse_graph_from_point(*_args: Any, **_kwargs: Any) -> nx.MultiDiGraph:
+    raise AssertionError("ox.graph_from_point must not be called")
+
+
+def test_streets_are_built_then_read_from_cache(monkeypatch: pytest.MonkeyPatch, cache_dir: Path) -> None:
+    download = install_fake_download(monkeypatch)
+    monkeypatch.setattr(ox, "graph_from_point", _refuse_graph_from_point)
+
+    first = cmp.fetch_streets(POINT, DIST)
+    assert isinstance(first, street_network.StreetNetwork)
+    assert os.path.exists(cmp._cache_path(STREETS_KEY))
+    assert not os.path.exists(cmp._cache_path(GRAPH_KEY))
+
+    second = cmp.fetch_streets(POINT, DIST)
+    assert isinstance(second, street_network.StreetNetwork)
+    assert download.calls == 1
+    assert second.edge_highways() == first.edge_highways()
+    assert (second.edge_coords == first.edge_coords).all()
+
+
+def test_legacy_graph_pickle_is_used_without_fetch(monkeypatch: pytest.MonkeyPatch, cache_dir: Path) -> None:
+    graph: nx.MultiDiGraph = ox.load_graphml(GRAPH_FIXTURE)
+    cmp.cache_set(GRAPH_KEY, graph)
+    download = install_fake_download(monkeypatch)
+    monkeypatch.setattr(ox, "graph_from_point", _refuse_graph_from_point)
+
+    streets = cmp.fetch_streets(POINT, DIST)
+
+    assert isinstance(streets, nx.MultiDiGraph)
+    assert len(streets.edges) == len(graph.edges)
+    assert download.calls == 0
+    assert not os.path.exists(cmp._cache_path(STREETS_KEY))
+
+
+def test_fallback_to_graph_from_point_without_private_api(
+    monkeypatch: pytest.MonkeyPatch, cache_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    graph: nx.MultiDiGraph = ox.load_graphml(GRAPH_FIXTURE)
+    calls: list[tuple[float, float]] = []
+
+    def fake_graph_from_point(point: tuple[float, float], **_kwargs: Any) -> nx.MultiDiGraph:
+        calls.append(point)
+        return graph
+
+    monkeypatch.delattr(_overpass, "_download_overpass_network")
+    monkeypatch.setattr(ox, "graph_from_point", fake_graph_from_point)
+
+    streets = cmp.fetch_streets(POINT, DIST)
+
+    assert streets is graph
+    assert calls == [POINT]
+    assert os.path.exists(cmp._cache_path(GRAPH_KEY))
+    assert not os.path.exists(cmp._cache_path(STREETS_KEY))
+    assert "builder unavailable" in capsys.readouterr().out
+
+
+def test_partial_overpass_response_is_not_used_or_cached(
+    monkeypatch: pytest.MonkeyPatch, cache_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def partial() -> list[dict[str, Any]]:
+        from street_fixture import load_venice_overpass
+
+        data = load_venice_overpass()
+        data["remark"] = 'runtime error: Query timed out in "recurse" at line 1 after 181 seconds.'
+        return [data]
+
+    download = install_fake_download(monkeypatch, partial)
+
+    assert cmp.fetch_streets(POINT, DIST) is None
+    assert cmp.fetch_streets(POINT, DIST) is None
+    assert download.calls == 2  # nothing cached, so every run retries
+    assert list(cache_dir.iterdir()) == []
+    assert "remark" in capsys.readouterr().out
+
+
+def test_prepare_from_streets_matches_legacy_graph(monkeypatch: pytest.MonkeyPatch, cache_dir: Path) -> None:
+    """The same area prepared from the StreetNetwork and from the legacy graph pickle."""
+    install_fake_download(monkeypatch)
+    monkeypatch.setattr(cmp, "fetch_features", lambda point, dist, tags, name: _empty_gdf())
+    layers = cmp.load_layers_config()
+    built = cmp.prepare_render_data(POINT, DIST, layers)
+    for f in cache_dir.iterdir():
+        f.unlink()
+    graph: nx.MultiDiGraph = ox.load_graphml(GRAPH_FIXTURE)
+    cmp.cache_set(GRAPH_KEY, graph)
+    legacy = cmp.prepare_render_data(POINT, DIST, layers)
+
+    assert built["crs"] == legacy["crs"]
+    assert len(built["segments"]) == len(legacy["segments"])
+    assert all((a == b).all() for a, b in zip(built["segments"], legacy["segments"]))
+
+    # Road classes: equal, except that a merged edge with mixed highway values
+    # (a list in osmnx) gets the class of its best value, ties by value.
+    edges = list(graph.edges(data=True))
+    rank: dict[int, int] = {}
+    for u, v, _d in edges:
+        rank.setdefault(u, len(rank))
+        rank.setdefault(v, len(rank))
+    edges.sort(key=lambda e: rank[e[0]])  # draw order, as _project_road_segments
+    highways = [d.get("highway", "unclassified") for _u, _v, d in edges]
+    expected = [
+        cmp._classify_highway(min(h, key=lambda x: (cmp._highway_rank(x), x)) if isinstance(h, list) else h) for h in highways
+    ]
+    assert any(isinstance(h, list) for h in highways), "the fixture must have mixed-value edges"
+    assert built["classes"] == expected
+    assert [c for c, h in zip(legacy["classes"], highways) if not isinstance(h, list)] == [
+        c for c, h in zip(built["classes"], highways) if not isinstance(h, list)
+    ]
+
+
+@pytest.mark.parametrize(
+    "setting", ["all_oneway", "bidirectional_network_types", "default_crs", "useful_tags_way", "cache_only_mode"]
+)
+def test_missing_osmnx_setting_falls_back_to_graph_from_point(
+    monkeypatch: pytest.MonkeyPatch, cache_dir: Path, capsys: pytest.CaptureFixture[str], setting: str
+) -> None:
+    graph: nx.MultiDiGraph = ox.load_graphml(GRAPH_FIXTURE)
+    monkeypatch.delattr(ox.settings, setting)
+    monkeypatch.setattr(ox, "graph_from_point", lambda point, **_kwargs: graph)
+
+    assert setting in (street_network.builder_unavailable_reason() or "")
+    assert cmp.fetch_streets(POINT, DIST) is graph
+    assert "builder unavailable" in capsys.readouterr().out
+
+
+def test_unverified_osmnx_version_falls_back_to_graph_from_point(
+    monkeypatch: pytest.MonkeyPatch, cache_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    graph: nx.MultiDiGraph = ox.load_graphml(GRAPH_FIXTURE)
+    download = install_fake_download(monkeypatch)
+    monkeypatch.setattr(ox, "graph_from_point", lambda point, **_kwargs: graph)
+    monkeypatch.setitem(street_network.VERIFIED_SERIES, "osmnx", (9, 9))
+
+    assert cmp.fetch_streets(POINT, DIST) is graph
+    assert download.calls == 0
+    assert capsys.readouterr().out.count("builder unavailable") == 1
+
+
+@pytest.mark.parametrize("key", [STREETS_KEY, GRAPH_KEY], ids=["streets", "graph"])
+def test_corrupt_street_cache_is_a_miss(
+    monkeypatch: pytest.MonkeyPatch, cache_dir: Path, capsys: pytest.CaptureFixture[str], key: str
+) -> None:
+    Path(cmp._cache_path(key)).write_bytes(b"not a pickle")
+    download = install_fake_download(monkeypatch)
+    monkeypatch.setattr(ox, "graph_from_point", _refuse_graph_from_point)
+
+    streets = cmp.fetch_streets(POINT, DIST)
+
+    assert isinstance(streets, street_network.StreetNetwork)
+    assert download.calls == 1
+    assert isinstance(cmp.cache_get(STREETS_KEY), street_network.StreetNetwork)
+    out = capsys.readouterr().out
+    assert "Ignoring an unreadable street network cache" in out
+    assert str(POINT[0]) not in out
+
+
+def test_unexpected_builder_error_falls_back_to_graph_from_point(
+    monkeypatch: pytest.MonkeyPatch, cache_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    graph: nx.MultiDiGraph = ox.load_graphml(GRAPH_FIXTURE)
+    download = install_fake_download(monkeypatch)
+    calls: list[tuple[float, float]] = []
+
+    def broken_build(*_args: Any, **_kwargs: Any) -> street_network.StreetNetwork:
+        raise IndexError("internal builder bug")
+
+    def fake_graph_from_point(point: tuple[float, float], **_kwargs: Any) -> nx.MultiDiGraph:
+        calls.append(point)
+        return graph
+
+    monkeypatch.setattr(street_network, "build_street_network", broken_build)
+    monkeypatch.setattr(ox, "graph_from_point", fake_graph_from_point)
+
+    assert cmp.fetch_streets(POINT, DIST) is graph
+    assert download.calls == 1 and calls == [POINT]
+    assert os.path.exists(cmp._cache_path(GRAPH_KEY))
+    assert not os.path.exists(cmp._cache_path(STREETS_KEY))
+    out = capsys.readouterr().out
+    assert "IndexError: internal builder bug" in out and "osmnx.graph_from_point" in out
+
+
+@pytest.mark.parametrize(
+    "error",
+    [ConnectionError("network down"), InsufficientResponseError("'overpass-api.de' responded: 200 OK <html>")],
+    ids=["network", "non-json-body"],
+)
+def test_download_error_fails_without_fallback(monkeypatch: pytest.MonkeyPatch, cache_dir: Path, error: Exception) -> None:
+    def failing(*_args: Any) -> Any:
+        raise error
+
+    monkeypatch.setattr(_overpass, "_download_overpass_network", failing)
+    monkeypatch.setattr(ox, "graph_from_point", _refuse_graph_from_point)
+
+    assert cmp.fetch_streets(POINT, DIST) is None
+    assert list(cache_dir.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "responses",
+    [[{"elements": []}], [{"elements": [{"type": "node", "id": "x", "lat": 45.0, "lon": 12.0}]}]],
+    ids=["no-elements", "malformed-element"],
+)
+def test_street_data_error_fails_without_fallback(
+    monkeypatch: pytest.MonkeyPatch, cache_dir: Path, responses: list[dict[str, Any]]
+) -> None:
+    """StreetNetworkError and OverpassResponseError from the builder return None; nothing is cached."""
+    install_fake_download(monkeypatch, lambda: responses)
+    monkeypatch.setattr(ox, "graph_from_point", _refuse_graph_from_point)
+
+    assert cmp.fetch_streets(POINT, DIST) is None
+    assert list(cache_dir.iterdir()) == []

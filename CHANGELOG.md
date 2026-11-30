@@ -31,6 +31,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Updated `.gitignore` with poster outputs, Python build artifacts, IDE files, and OS-specific files
+- **Faster street network build** - `street_network.py` builds the road network directly from the Overpass response, without a networkx graph
+  - Same roads, draw order and coordinates as `osmnx.graph_from_point`; the download still goes through osmnx (settings, rate limit, response cache)
+  - First poster for Tokyo (`-d 18000`) from cached data: 34.3 s → 5.2 s CPU, peak memory 1.7 GB → 1.1 GB
+  - Posters are now reproducible: a road with mixed `highway` tags after simplification gets its highest road class, where osmnx picked one at random per process
+  - New raw cache `streets_v1_*`; existing `graph_*` caches are still used, with no new download
+  - Falls back to `osmnx.graph_from_point` with a warning if osmnx is not 2.2.x or networkx is not 3.7.x, if osmnx lacks a private function or setting that the builder uses, or if the builder fails with an internal error
+  - A partial Overpass response (with a `remark`) is now an error and is not cached; so is an element with a wrongly typed id, coordinate or node list
+  - An unreadable street network cache file is ignored with a warning and fetched again
 - Removed unused `pytz`, `six` and `scipy` pins; no dependency requires them on Python 3.15
 - CI uses `actions/checkout@v7` and `astral-sh/setup-uv@v10`, and installs the locked environment with `uv sync --locked --all-groups` instead of pip
   - Lint and type-check tools (flake8, pylint, mypy, ty, types-requests) are in a locked `lint` dependency group

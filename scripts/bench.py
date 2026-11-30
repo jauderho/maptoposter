@@ -9,9 +9,10 @@ This is a PROJECT script, not a standalone PEP 723 script: it imports
 
 It deliberately has no PEP 723 block (that would make `uv run` ignore the
 project env). The user's cache is never modified: its contents are copied to
-a temp dir and CACHE_DIR is pointed there before the module is imported. The
-raw graph cache for the point must already exist; the benchmark never uses
-the network. Warm it by running the main CLI once with the same
+a temp dir and CACHE_DIR is pointed there before the module is imported. A
+raw street cache for the point must already exist: the street network
+(streets_v1_*.pkl) or a legacy osmnx graph pickle (graph_*.pkl). The benchmark
+never uses the network. Warm it by running the main CLI once with the same
 --latitude/--longitude/-d (and the same width/height).
 
 Network lookups are disabled in-process; feature layers with no cached
@@ -33,6 +34,10 @@ CLI switches
 --cache-dir PATH   Source cache directory (default cache).
 --out-dir PATH     Where PNGs go (default: fresh temp dir, removed at exit).
 --json PATH        Also write the JSON result to PATH.
+--street-cache S   Which raw street cache prepare uses: auto (default: the
+                   street network if present, else the graph pickle, as the
+                   CLI does), streets, or graph. The other one is removed
+                   from the temp copy.
 -v, --verbose      Per-rep timings to stderr.
 --dryrun           Validate inputs and print the plan; copy/import/write nothing.
 
@@ -98,6 +103,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--cache-dir", type=Path, default=Path("cache"))
     p.add_argument("--out-dir", type=Path, default=None)
     p.add_argument("--json", type=Path, default=None, dest="json_out")
+    p.add_argument("--street-cache", choices=("auto", "streets", "graph"), default="auto")
     p.add_argument("-v", "--verbose", action="store_true")
     p.add_argument("--dryrun", action="store_true")
     args = p.parse_args(argv)
@@ -114,10 +120,19 @@ def main(argv: list[str] | None = None) -> int:
 
     # Same formula as the create_map_poster.py __main__ block.
     dist = args.distance * (max(args.height, args.width) / min(args.height, args.width)) / 4
-    graph_pkl = args.cache_dir / f"graph_{args.lat}_{args.lon}_{dist}.pkl"
-    if not graph_pkl.is_file():
+    # Same key formats as create_map_poster._streets_key / _graph_key.
+    street_pkls = {
+        "streets": f"streets_v1_{args.lat}_{args.lon}_{dist}.pkl",
+        "graph": f"graph_{args.lat}_{args.lon}_{dist}.pkl",
+    }
+    present = [kind for kind, name in street_pkls.items() if (args.cache_dir / name).is_file()]
+    source: str = args.street_cache
+    if source == "auto":
+        source = present[0] if present else "auto"
+    if source not in present:
+        wanted = [k for k in street_pkls if source in ("auto", k)]
         print(
-            f"error: raw graph cache missing: {graph_pkl}\n"
+            "error: raw street cache missing: " + " or ".join(str(args.cache_dir / street_pkls[k]) for k in wanted) + "\n"
             "Warm the cache by running the main CLI once with the same "
             "--latitude/--longitude/-d (and width/height).",
             file=sys.stderr,
@@ -129,6 +144,7 @@ def main(argv: list[str] | None = None) -> int:
             f"plan: copy {args.cache_dir} -> temp dir; compensated_dist={dist}\n"
             f"  stages: import, prepare_render_data, render_poster x {args.reps} reps\n"
             f"  theme={args.theme} size={args.width}x{args.height} out-dir={args.out_dir or '<temp>'}\n"
+            f"  street cache={source} ({street_pkls[source]})\n"
             f"  json={args.json_out or '-'}; nothing written (dryrun)"
         )
         return 0
@@ -137,6 +153,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         cache_tmp = tmp_root / "cache"
         shutil.copytree(args.cache_dir, cache_tmp)
+        for kind, name in street_pkls.items():
+            if kind != source:
+                (cache_tmp / name).unlink(missing_ok=True)
         out_dir: Path = args.out_dir if args.out_dir else tmp_root / "out"
         out_dir.mkdir(parents=True, exist_ok=True)
         os.environ["CACHE_DIR"] = str(cache_tmp)
@@ -186,7 +205,7 @@ def main(argv: list[str] | None = None) -> int:
             "inputs": {
                 "lat": args.lat, "lon": args.lon, "distance": args.distance,
                 "compensated_dist": dist, "width": args.width, "height": args.height,
-                "theme": args.theme, "reps": args.reps,
+                "theme": args.theme, "reps": args.reps, "street_cache": source,
             },
             "stages": {
                 "import": {k: round(x, 3) for k, x in (

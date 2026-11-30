@@ -21,9 +21,9 @@ import networkx as nx
 import osmnx as ox
 import pytest
 from osmnx._errors import InsufficientResponseError
+from street_fixture import install_fake_download
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-GRAPH_FIXTURE = REPO_ROOT / "test" / "fixtures" / "venice" / "graph.graphml.gz"
 POINT = (45.4371908, 12.3345898)
 TIMESTAMP = re.compile(r"\d{8}_\d{6}")
 # The program prints OS-native paths (backslashes on Windows).
@@ -62,10 +62,11 @@ class _Env:
         self.monkeypatch.setattr(socket, "create_connection", refuse)
 
     def fake_osm(self) -> None:
-        graph: nx.MultiDiGraph = ox.load_graphml(GRAPH_FIXTURE)
+        """Replay the Venice Overpass street response; no feature layers."""
+        install_fake_download(self.monkeypatch)
 
         def graph_from_point(_point: tuple[float, float], **_kwargs: Any) -> nx.MultiDiGraph:
-            return graph
+            raise AssertionError("the street network builder must be used, not ox.graph_from_point")
 
         def features_from_point(_point: tuple[float, float], tags: dict[str, Any], dist: float) -> gpd.GeoDataFrame:
             raise InsufficientResponseError("No matching features. Check query location, tags, and log.")
@@ -101,7 +102,8 @@ def test_dryrun_with_cached_coordinates_writes_nothing(env: _Env, capsys: pytest
     assert code == 0
     assert "Dry run" in out
     assert f"Coordinates: {POINT[0]}, {POINT[1]}" in out
-    assert "Prepared bundle: missing" in out
+    assert "Prepared bundle: missing (prepared_v3)" in out
+    assert f"_{POINT[0]}_{POINT[1]}_" not in out, "no cache key (it has the coordinates) in the log"
     assert "Would fetch (network): street network" in out
     assert os.path.join("posters", "venice_noir_") in out
     assert not (env.work / "posters").exists()
@@ -147,6 +149,7 @@ def test_verbose_emits_debug_lines_and_default_does_not(env: _Env, capsys: pytes
         "Coordinate source: cache",
         "Distance: requested 2000 m, compensated fetch radius",
         "Layers config hash:",
+        "cache miss: streets_v1",
         "cache miss: graph",
         "cache miss: prepared_v3",
         "cache miss: feature layer",
@@ -204,3 +207,20 @@ def test_list_themes_output_format(env: _Env, capsys: pytest.CaptureFixture[str]
     out = capsys.readouterr().out
     assert out.startswith("\nAvailable Themes:\n" + "-" * 60 + "\n  autumn\n")
     assert "  noir\n    Noir\n    Pure black background with white/gray roads - modern gallery aesthetic\n\n" in out
+
+
+def test_dryrun_counts_a_legacy_graph_pickle_as_cached_streets(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    env.cache_coordinates()
+    env.forbid_network()
+    dist = 2000 * (16 / 12) / 4  # compensated, as the __main__ block computes it
+    (env.cache / f"graph_{POINT[0]}_{POINT[1]}_{dist}.pkl").write_bytes(b"")
+    before = env.snapshot()
+
+    assert env.run("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "--dryrun", "--verbose") == 0
+
+    out = capsys.readouterr().out
+    assert "street network cached" in out
+    assert "Street network cache: graph" in out
+    assert "Would fetch (network): street network" not in out
+    assert not any(str(POINT[0]) in ln for ln in out.splitlines() if "Street network cache" in ln)
+    assert env.snapshot() == before

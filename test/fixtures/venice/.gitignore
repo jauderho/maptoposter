@@ -1,2 +1,3 @@
-# Re-include the gzipped GraphML fixture if a global gitignore excludes *.gz.
+# Re-include the gzipped fixtures if a global gitignore excludes *.gz.
 !*.graphml.gz
+!*.json.gz
