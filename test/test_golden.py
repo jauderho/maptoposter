@@ -49,6 +49,7 @@ from numpy.typing import NDArray
 
 from maptoposter import config
 from maptoposter import layers as layers_lib
+from maptoposter.options import RenderOptions
 from maptoposter import prepare
 from maptoposter import road_classes
 from maptoposter import themes as theme_lib
@@ -146,14 +147,15 @@ def test_venice_golden(
     layers = layers_lib.load_layers_config()
     prepared = prepare.prepare_render_data(POINT, DIST, layers)
     actual = tmp_path / f"venice_{THEME}{suffix}.png"
-    args = (prepared, theme_lib.load_theme(THEME), POINT, DIST, str(actual), "png", layers)
+    args = (prepared, theme_lib.load_theme(THEME), str(actual))
     options = ROAD_OPTIONS[suffix]
     if options is None:
-        poster.render_poster(*args, width=WIDTH, height=HEIGHT, city="Venice", country="Italy")
+        poster.render_poster(*args, RenderOptions(POINT, DIST, "png", layers, width=WIDTH, height=HEIGHT, city="Venice", country="Italy"))
     else:
-        poster.render_poster(
-            *args, width=WIDTH, height=HEIGHT, city="Venice", country="Italy", road_render=options[0], road_twins=options[1]
-        )
+        poster.render_poster(*args, RenderOptions(
+            POINT, DIST, "png", layers, width=WIDTH, height=HEIGHT, city="Venice", country="Italy",
+            road_render=options[0], road_twins=options[1],
+        ))
 
     golden = GOLDEN_DIR / actual.name
     if os.environ.get("UPDATE_GOLDEN") == "1" and make_streets is _legacy_graph:

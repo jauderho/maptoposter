@@ -25,6 +25,7 @@ from pyproj import Transformer
 from terrain_fixture import seed_tiles, tile_png, world_pixel
 
 from maptoposter import layers as layers_lib
+from maptoposter.options import RenderOptions
 from maptoposter import prepare
 from maptoposter import terrain
 from maptoposter import themes as theme_lib
@@ -459,8 +460,8 @@ def _rendered_figure(
         "crs": CRS,
     }
     poster.render_poster(
-        prepared, theme, (LAT, LON), 1000.0, str(tmp_path / "p.png"), "png", layers_lib.DEFAULT_LAYERS_CONFIG,
-        width=2, height=2, terrain_grid=grid,
+        prepared, theme, str(tmp_path / "p.png"),
+        RenderOptions((LAT, LON), 1000.0, "png", layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2, terrain_grid=grid),
     )
     (fig,) = figures
     return fig

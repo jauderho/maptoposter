@@ -26,6 +26,7 @@ from maptoposter import cache as pickle_cache
 from maptoposter import cli
 from maptoposter import config
 from maptoposter import layers as layers_lib
+from maptoposter.options import RenderOptions
 from maptoposter import prepare
 from maptoposter import road_classes
 from maptoposter import themes as theme_lib
@@ -578,7 +579,7 @@ def test_render_poster_png_drops_alpha_only_for_opaque_background(tmp_path: Path
     })
     theme = cast(theme_lib.Theme, {**theme_lib.load_theme("noir"), "bg": bg})
     out = tmp_path / "poster.png"
-    poster.render_poster(prepared, theme, (45.0, 12.3), 500.0, str(out), "png", layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2)
+    poster.render_poster(prepared, theme, str(out), RenderOptions((45.0, 12.3), 500.0, "png", layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2))
     with Image.open(out) as im:
         assert im.mode == mode
 
@@ -603,8 +604,9 @@ def test_render_poster_no_text(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, 
         "crs": "EPSG:32633",
     })
     out = tmp_path / "poster.png"
-    poster.render_poster(prepared, theme_lib.load_theme("noir"), (45.0, 12.3), 500.0, str(out), "png",
-                         layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2, city="Venice", country="Italy", no_text=no_text)
+    poster.render_poster(prepared, theme_lib.load_theme("noir"), str(out), RenderOptions(
+        (45.0, 12.3), 500.0, "png", layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2, city="Venice", country="Italy", no_text=no_text
+    ))
 
     (ax,) = figures[0].axes
     texts = [t.get_text() for t in ax.texts]
