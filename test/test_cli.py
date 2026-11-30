@@ -392,6 +392,30 @@ def test_no_text_all_themes_cli_render(env: _Env, capsys: pytest.CaptureFixture[
     assert all(posters["default"][k] != posters["no_text"][k] for k in posters["default"])
 
 
+def test_svg_layers_needs_svg_format(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    assert env.run("-c", "Venice", "-C", "Italy", "--svg-layers", "--dryrun") == 2
+    assert "--svg-layers needs --format svg" in capsys.readouterr().err
+    assert env.run("-c", "Venice", "-C", "Italy", "-f", "pdf", "--svg-layers", "--dryrun") == 2
+    capsys.readouterr()
+
+
+def test_svg_layers_cli_render(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    """The flag reaches render_poster: the SVG has Inkscape road layers only with --svg-layers."""
+    env.cache_coordinates()
+    env.fake_osm()
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "-W", "1", "-H", "1", "-f", "svg")
+    posters: dict[str, str] = {}
+    for name, extra in (("plain", ()), ("layers", ("--svg-layers",))):
+        assert env.run(*args, *extra) == 0
+        (poster,) = (env.work / "posters").glob("*.svg")
+        posters[name] = poster.read_text(encoding="utf-8")
+        poster.unlink()
+    capsys.readouterr()
+    assert "inkscape:groupmode" not in posters["plain"]
+    assert 'inkscape:groupmode="layer"' in posters["layers"]
+    assert re.search(r'<g id="roads-[a-z]+" inkscape:groupmode="layer" inkscape:label="Roads: [a-z]+"', posters["layers"])
+
+
 # Modules that a warm run (cached coordinates and prepared bundle) must not
 # import. pyproj is not here: get_crop_limits projects the map center with it,
 # and the bundle holds a pickled pyproj CRS.

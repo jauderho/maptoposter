@@ -95,6 +95,7 @@ python create_map_poster.py --city <city> --country <country> [options]
 | **OPTIONAL:** `--width` | `-W` | Image width in inches | 12 (max: 20) |
 | **OPTIONAL:** `--height` | `-H` | Image height in inches | 16 (max: 20) |
 | **OPTIONAL:** `--format` | `-f` | Output format: `png`, `svg`, or `pdf` | png |
+| **OPTIONAL:** `--svg-layers` | | With `--format svg` only: put each road class and map layer in its own named Inkscape layer. See [Output](#output) | off |
 | **OPTIONAL:** `--ocean` | | Fill open sea/ocean areas (downloads a ~800MB dataset to `cache/` on first use) | off |
 | **OPTIONAL:** `--road-render` | | Road drawing: `combined` (one path per road class) or `separate` (one path per road edge). See [Road Rendering](#road-rendering) | combined |
 | **OPTIONAL:** `--road-twins` | | Two-way streets: `drop` (draw each street once, thin roads slightly wider) or `keep` (draw once per direction). See [Road Rendering](#road-rendering) | drop |
@@ -339,6 +340,16 @@ Posters are saved to `posters/` directory with format:
 
 ```text
 {city}_{theme}_{YYYYMMDD_HHMMSS}.{png|svg|pdf}
+```
+
+For pen plotters, laser cutters, Inkscape and Illustrator, use `--format svg --svg-layers`.
+The SVG then has one layer per road class (for example `Roads: motorway`, id `roads-motorway`), per map layer (`water`, `parks`, `rail`, `rail-core`, ...), per fade and per text item.
+The layers are Inkscape layers (`inkscape:groupmode="layer"`); Illustrator shows the ids.
+You can then hide, select or plot each layer with its own pen.
+With `--road-render separate`, each road class is one group of per-edge paths, minor classes first.
+
+```bash
+python create_map_poster.py -c "Paris" -C "France" -t blueprint -f svg --svg-layers
 ```
 
 ## Post-Processing Scripts

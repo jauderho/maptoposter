@@ -1,6 +1,7 @@
 """Offline tests for --road-render: the compound path builder and the road artists."""
 
 import io
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import matplotlib.colors as mcolors
@@ -479,3 +480,133 @@ def test_drop_scales_widths_and_keep_does_not(road_render: cmp.RoadRender) -> No
     assert widths["drop"] == pytest.approx([cmp._BASE_ROAD_WIDTHS[c] * cmp._TWIN_DROP_WIDTH_SCALE[c] * 2.0 for c in order])
     assert cmp._TWIN_DROP_WIDTH_SCALE.keys() == cmp._BASE_ROAD_WIDTHS.keys()
     assert [cmp._TWIN_DROP_WIDTH_SCALE[c] for c in order] == [1.18, 1.18, 1.04, 1.04, 1.0, 1.0]
+
+
+# --- --svg-layers ---
+
+SVG_NS = "{http://www.w3.org/2000/svg}"
+INKSCAPE_NS = "{http://www.inkscape.org/namespaces/inkscape}"
+
+
+def _svg_poster(tmp_path: Path, road_render: cmp.RoadRender, svg_layers: bool) -> Path:
+    """SVG poster of a small network (every edge drawn: road_twins keep), with water and a two-stroke rail."""
+    x, y = Transformer.from_crs("EPSG:4326", "EPSG:32633", always_xy=True).transform(12.3, 45.0)
+    classes = ["primary", "motorway", "primary", "residential", "primary", "motorway"]
+    segments = [_seg((x - 100 + 10 * i, y - 100), (x + 100, y + 100 - 10 * i)) for i in range(len(classes))]
+    prepared = _prepared(segments, classes)
+    prepared["polygons"] = {"water": [MplPath([[x, y], [x + 50, y], [x, y + 50]])]}
+    prepared["lines"] = {"rail": [_seg((x, y), (x + 200, y + 10))]}
+    theme: cmp.Theme = {**cmp.load_theme("noir"), "rail_core": "#ff0000"}
+    out = tmp_path / f"{road_render}_{svg_layers}.svg"
+    cmp.render_poster(prepared, theme, (45.0, 12.3), 500.0, str(out), "svg", cmp.DEFAULT_LAYERS_CONFIG,
+                      width=2, height=2, city="Venice", country="Italy", road_render=road_render,
+                      road_twins="keep", svg_layers=svg_layers)
+    return out
+
+
+@pytest.mark.parametrize("road_render", cmp.ROAD_RENDER_MODES)
+def test_svg_layers_one_inkscape_layer_per_drawn_layer(tmp_path: Path, road_render: cmp.RoadRender) -> None:
+    text = _svg_poster(tmp_path, road_render, svg_layers=True).read_text(encoding="utf-8")
+    assert text.startswith('<?xml version="1.0" encoding="utf-8" standalone="no"?>\n<!DOCTYPE svg')
+    svg_start = text.index("<svg")
+    assert 'xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"' in text[svg_start:text.index(">", svg_start)]
+    root = ET.fromstring(text)
+    layers = [g for g in root.iter(f"{SVG_NS}g") if g.get(f"{INKSCAPE_NS}groupmode") == "layer"]
+    assert [(g.get("id"), g.get(f"{INKSCAPE_NS}label")) for g in layers] == [
+        ("poster", "Poster"),
+        ("background", "Background"),
+        ("map", "Map"),
+        ("map-background", "Map background"),
+        ("water", "Water"),
+        ("roads-residential", "Roads: residential"),
+        ("roads-primary", "Roads: primary"),
+        ("roads-motorway", "Roads: motorway"),
+        ("rail", "Rail"),
+        ("rail-core", "Rail: core"),
+        ("fade-bottom", "Fade: bottom"),
+        ("fade-top", "Fade: top"),
+        ("text-city", "Text: city"),
+        ("text-country", "Text: country"),
+        ("text-coordinates", "Text: coordinates"),
+        ("text-divider", "Text: divider"),
+        ("text-attribution", "Text: attribution"),
+    ]
+    ids = [e.get("id") for e in root.iter() if e.get("id")]
+    assert len(ids) == len(set(ids)), "ids are unique"
+    # Every drawn element is inside a layer: the poster and map layers hold only layers.
+    assert [child.get("id") for child in layers[0]] == ["background", "map"]
+    assert all(child.get(f"{INKSCAPE_NS}groupmode") == "layer" for child in layers[2])
+    for fade in ("fade-bottom", "fade-top"):
+        (image,) = next(g for g in layers if g.get("id") == fade)
+        assert image.tag == f"{SVG_NS}image" and image.get("id") == f"{fade}-image"
+    # One path per drawn edge in separate mode, one compound path per class in combined mode.
+    edges = {"residential": 1, "primary": 3, "motorway": 2}
+    expected = edges if road_render == "separate" else dict.fromkeys(edges, 1)
+    paths = {g.get("id"): len(g.findall(f"{SVG_NS}path")) for g in layers}
+    assert {c: paths[cmp._road_layer_id(c)] for c in edges} == expected
+
+
+def test_add_svg_layers_wraps_an_unclipped_image(tmp_path: Path) -> None:
+    out = tmp_path / "x.svg"
+    out.write_text(
+        '<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg">\n <g id="map">\n'
+        '  <image id="fade"/>\n  <g clip-path="url(#c)">\n   <image id="clipped"/>\n  </g>\n </g>\n</svg>\n',
+        encoding="utf-8",
+    )
+    cmp._add_svg_layers(str(out), {"map": "Map", "fade": "Fade", "clipped": "Clipped"})
+    text = out.read_text(encoding="utf-8")
+    assert text.startswith('<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape=')
+    root = ET.fromstring(text)
+    (map_layer,) = root
+    assert [(g.get("id"), g.get(f"{INKSCAPE_NS}label"), g.get("clip-path")) for g in map_layer] == [
+        ("fade", "Fade", None), ("clipped", "Clipped", "url(#c)")
+    ]
+    assert [g[0].get("id") for g in map_layer] == ["fade-image", "clipped-image"]
+    assert map_layer.get(f"{INKSCAPE_NS}groupmode") == "layer"
+    assert not list(tmp_path.glob(".*.tmp"))
+
+
+def test_svg_without_layers_has_no_inkscape_attributes(tmp_path: Path) -> None:
+    for road_render in cmp.ROAD_RENDER_MODES:
+        text = _svg_poster(tmp_path, road_render, svg_layers=False).read_text(encoding="utf-8")
+        assert "inkscape" not in text
+        assert 'id="roads-' not in text
+
+
+def test_separate_svg_layers_draws_one_collection_per_class() -> None:
+    prepared = _prepared([A, _seg((5, 5), (6, 6)), A[::-1].copy(), _seg((1, 1), (2, 2))],
+                         ["residential", "motorway", "residential", "residential"])
+    fig = Figure()
+    ax = fig.add_axes((0.0, 0.0, 1.0, 1.0))
+    cmp._add_road_artists(ax, prepared, cmp.load_theme("noir"), 1.0, "separate", "drop", svg_layers=True)
+    assert [c.get_gid() for c in ax.collections] == ["roads-residential", "roads-motorway"]
+    residential, motorway = ax.collections
+    assert isinstance(residential, LineCollection) and residential.get_zorder() == 1
+    assert [np.asarray(p.vertices).tolist() for p in residential.get_paths()] == [A.tolist(), [[1, 1], [2, 2]]]
+    assert np.asarray(residential.get_linewidth()).tolist() == pytest.approx([0.4 * 1.18])
+    assert len(motorway.get_paths()) == 1
+
+
+@pytest.mark.parametrize("road_render", cmp.ROAD_RENDER_MODES)
+def test_svg_layers_does_not_change_png(tmp_path: Path, road_render: cmp.RoadRender) -> None:
+    prepared = _prepared(*_random_network(4))
+    outputs = []
+    for svg_layers in (False, True):
+        out = tmp_path / f"{svg_layers}.png"
+        cmp.render_poster(prepared, cmp.load_theme("noir"), (45.0, 12.3), 500.0, str(out), "png",
+                          cmp.DEFAULT_LAYERS_CONFIG, width=2, height=2, road_render=road_render, svg_layers=svg_layers)
+        outputs.append(out.read_bytes())
+    assert outputs[0] == outputs[1]
+
+
+def test_render_worker_passes_svg_layers(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[object] = []
+
+    def fake_render(*_args: object, **kwargs: object) -> None:
+        seen.append(kwargs.get("svg_layers"))
+
+    monkeypatch.setattr(cmp, "render_poster", fake_render)
+    monkeypatch.setitem(cmp._PREPARED_CACHE_MEMO, "key", _prepared([], []))
+    cmp._render_worker(cmp.load_theme("noir"), "key", (45.0, 12.3), 500.0, "x.svg", "svg", cmp.DEFAULT_LAYERS_CONFIG,
+                       2, 2, "c", "C", None, None, None, None, "combined", "drop", True)
+    assert seen == [True]

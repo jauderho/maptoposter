@@ -38,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`maptoposter` command** - `uvx --from git+https://github.com/jauderho/maptoposter maptoposter` or `uv tool install` (ideas from upstream [PR #145](https://github.com/originalankur/maptoposter/pull/145) and [PR #212](https://github.com/originalankur/maptoposter/pull/212))
   - The wheel includes the themes, the Roboto fonts and `layers.json`; the same files in the working directory are used in their place
   - Build backend is now hatchling
+- **SVG layers** - `--svg-layers` (with `--format svg`) puts each road class, map layer, fade and text item in its own named Inkscape layer with a stable id, for pen plotters, laser cutters and vector editors
 
 ### Fixed
 - **Wheel without program modules** - the wheel had only `create_map_poster.py`; it now also has `font_management`, `overpass_fallback`, `postpass` and `street_network` (relates to upstream [PR #237](https://github.com/originalankur/maptoposter/pull/237))
