@@ -1902,16 +1902,17 @@ def _add_road_artists(
                 )
         return
 
-    edge_classes = (classes if edges is None else classes[edges]).tolist()
-    edge_colors = [road_colors_by_class[ROAD_CLASSES[c]] for c in edge_classes]
+    edge_classes = classes if edges is None else classes[edges]
+    # One RGBA row per edge from the class colors: to_rgba_array converts each
+    # class color once, not once per edge.
+    edge_colors = mcolors.to_rgba_array([road_colors_by_class[c] for c in ROAD_CLASSES])[edge_classes]
     edge_widths = np.array([widths[c] for c in ROAD_CLASSES])[edge_classes] * scale_factor
 
-    line_collection = LineCollection(
-        _road_segments(prepared, edges),
-        colors=edge_colors,
-        linewidths=edge_widths,
-        zorder=1,
-    )
+    line_collection = LineCollection(_road_segments(prepared, edges), colors=edge_colors, zorder=1)
+    # Set after construction: the collection scales the dash pattern once per
+    # linewidth at each set_linewidth/set_linestyle call; the constructor
+    # calls both.
+    line_collection.set_linewidth(edge_widths)
     ax.add_collection(line_collection, autolim=False)
 
 
