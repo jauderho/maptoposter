@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Default `combined` + `drop`: one path per road class, each two-way street drawn once, thin roads slightly wider to keep the same visual weight
   - Tokyo (`-d 18000`) render step: about 2.2 s → 0.9 s CPU; warm re-render in total 3.6 s → 1.8 s CPU (with `prepared_v4`)
   - `--road-render separate --road-twins keep` gives the output of earlier versions
+- **No-text option** - `--no-text` leaves out the city, country and coordinates text and the divider line; the OpenStreetMap attribution stays
 
 - **Overpass fallback endpoints** - `overpass-api.de` stays the primary; failed requests go to `ovp.dresel.systems` (regional), `overpass.private.coffee` and `api.overpass.ch` (with `OVERPASS_CH_TOKEN`)
   - Per-endpoint concurrency and rate limits, `Retry-After` backoff, and a circuit breaker per run

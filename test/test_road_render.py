@@ -258,15 +258,15 @@ def test_render_worker_passes_road_options(monkeypatch: pytest.MonkeyPatch) -> N
     seen: list[object] = []
 
     def fake_render(*_args: object, **kwargs: object) -> None:
-        seen.append((kwargs.get("road_render"), kwargs.get("road_twins")))
+        seen.append((kwargs.get("road_render"), kwargs.get("road_twins"), kwargs.get("no_text")))
 
     monkeypatch.setattr(cmp, "render_poster", fake_render)
     monkeypatch.setitem(cmp._PREPARED_CACHE_MEMO, "key", _prepared([], []))
     theme = cmp.load_theme("noir")
     out = cmp._render_worker(theme, "key", (45.0, 12.3), 500.0, "x.png", "png", cmp.DEFAULT_LAYERS_CONFIG,
-                             2, 2, "c", "C", None, None, None, None, "combined", "drop")
+                             2, 2, "c", "C", None, None, None, None, "combined", "drop", True)
     assert out == "x.png"
-    assert seen == [("combined", "drop")]
+    assert seen == [("combined", "drop", True)]
 
 
 # --- --road-twins ---

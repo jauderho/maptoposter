@@ -64,6 +64,8 @@ Switches (short forms in parentheses):
                               weight) or keep (draw a two-way street once per
                               direction). --road-render separate --road-twins keep
                               gives the output of earlier versions.
+  --no-text                   Leave out the city, country and coordinates text and
+                              the divider line. The OpenStreetMap attribution stays.
   --list-themes               List available themes and exit.
   --verbose (-v)              Log DEBUG detail: coordinate source, compensated distance,
                               layers hash, cache hits/misses, CRS, feature counts,
@@ -1808,6 +1810,7 @@ def render_poster(
     fonts: dict[str, str] | None = None,
     road_render: RoadRender = "combined",
     road_twins: RoadTwins = "drop",
+    no_text: bool = False,
 ) -> None:
     """
     Render a complete map poster (roads, polygon/line layers, typography) from
@@ -1837,6 +1840,8 @@ def render_poster(
         fonts: Optional font paths dict; falls back to module-level FONTS.
         road_render: "combined" (default) or "separate"; see _add_road_artists.
         road_twins: "drop" (default) or "keep"; see _road_twin_flags.
+        no_text: Leave out the city, country and coordinates text and the divider line.
+            The OpenStreetMap attribution always stays.
     """
     # Handle display names for i18n support
     # Priority: display_city/display_country > name_label/country_label > city/country
@@ -1939,119 +1944,121 @@ def render_poster(
     create_gradient_fade(ax, theme["gradient_color"], location="bottom", zorder=10)
     create_gradient_fade(ax, theme["gradient_color"], location="top", zorder=10)
 
-    # Base font sizes (at 12 inches width)
-    base_main = 60
-    base_sub = 22
-    base_coords = 14
-    base_attr = 8
+    # The text is skipped for --no-text; the attribution below stays (OSM licence).
+    if not no_text:
+        # Base font sizes (at 12 inches width)
+        base_main = 60
+        base_sub = 22
+        base_coords = 14
+        base_attr = 8
 
-    # 4. Typography - use custom fonts if provided, otherwise use default FONTS
-    active_fonts = fonts or FONTS
-    if active_fonts:
-        # font_main is calculated dynamically later based on length
-        font_sub = FontProperties(
-            fname=active_fonts["light"], size=base_sub * scale_factor
+        # 4. Typography - use custom fonts if provided, otherwise use default FONTS
+        active_fonts = fonts or FONTS
+        if active_fonts:
+            # font_main is calculated dynamically later based on length
+            font_sub = FontProperties(
+                fname=active_fonts["light"], size=base_sub * scale_factor
+            )
+            font_coords = FontProperties(
+                fname=active_fonts["regular"], size=base_coords * scale_factor
+            )
+            font_attr = FontProperties(
+                fname=active_fonts["light"], size=base_attr * scale_factor
+            )
+        else:
+            # Fallback to system fonts
+            font_sub = FontProperties(
+                family="monospace", weight="normal", size=base_sub * scale_factor
+            )
+            font_coords = FontProperties(
+                family="monospace", size=base_coords * scale_factor
+            )
+            font_attr = FontProperties(family="monospace", size=base_attr * scale_factor)
+
+        # Format city name based on script type
+        # Latin scripts: apply uppercase and letter spacing for aesthetic
+        # Non-Latin scripts (CJK, Thai, Arabic, etc.): no spacing, preserve case structure
+        if is_latin_script(display_city):
+            # Latin script: uppercase with letter spacing (e.g., "P  A  R  I  S")
+            spaced_city = "  ".join(list(display_city.upper()))
+        else:
+            # Non-Latin script: no spacing, no forced uppercase
+            # For scripts like Arabic, Thai, Japanese, etc.
+            spaced_city = display_city
+
+        # Dynamically adjust font size based on city name length to prevent truncation
+        # We use the already scaled "main" font size as the starting point.
+        base_adjusted_main = base_main * scale_factor
+        city_char_count = len(display_city)
+
+        # Heuristic: If length is > 10, start reducing.
+        if city_char_count > 10:
+            length_factor = 10 / city_char_count
+            adjusted_font_size = max(base_adjusted_main * length_factor, 10 * scale_factor)
+        else:
+            adjusted_font_size = base_adjusted_main
+
+        if active_fonts:
+            font_main_adjusted = FontProperties(
+                fname=active_fonts["bold"], size=adjusted_font_size
+            )
+        else:
+            font_main_adjusted = FontProperties(
+                family="monospace", weight="bold", size=adjusted_font_size
+            )
+
+        # --- BOTTOM TEXT ---
+        ax.text(
+            0.5,
+            0.14,
+            spaced_city,
+            transform=ax.transAxes,
+            color=theme["text"],
+            ha="center",
+            fontproperties=font_main_adjusted,
+            zorder=11,
         )
-        font_coords = FontProperties(
-            fname=active_fonts["regular"], size=base_coords * scale_factor
-        )
-        font_attr = FontProperties(
-            fname=active_fonts["light"], size=base_attr * scale_factor
-        )
-    else:
-        # Fallback to system fonts
-        font_sub = FontProperties(
-            family="monospace", weight="normal", size=base_sub * scale_factor
-        )
-        font_coords = FontProperties(
-            family="monospace", size=base_coords * scale_factor
-        )
-        font_attr = FontProperties(family="monospace", size=base_attr * scale_factor)
 
-    # Format city name based on script type
-    # Latin scripts: apply uppercase and letter spacing for aesthetic
-    # Non-Latin scripts (CJK, Thai, Arabic, etc.): no spacing, preserve case structure
-    if is_latin_script(display_city):
-        # Latin script: uppercase with letter spacing (e.g., "P  A  R  I  S")
-        spaced_city = "  ".join(list(display_city.upper()))
-    else:
-        # Non-Latin script: no spacing, no forced uppercase
-        # For scripts like Arabic, Thai, Japanese, etc.
-        spaced_city = display_city
-
-    # Dynamically adjust font size based on city name length to prevent truncation
-    # We use the already scaled "main" font size as the starting point.
-    base_adjusted_main = base_main * scale_factor
-    city_char_count = len(display_city)
-
-    # Heuristic: If length is > 10, start reducing.
-    if city_char_count > 10:
-        length_factor = 10 / city_char_count
-        adjusted_font_size = max(base_adjusted_main * length_factor, 10 * scale_factor)
-    else:
-        adjusted_font_size = base_adjusted_main
-
-    if active_fonts:
-        font_main_adjusted = FontProperties(
-            fname=active_fonts["bold"], size=adjusted_font_size
-        )
-    else:
-        font_main_adjusted = FontProperties(
-            family="monospace", weight="bold", size=adjusted_font_size
+        ax.text(
+            0.5,
+            0.10,
+            display_country.upper(),
+            transform=ax.transAxes,
+            color=theme["text"],
+            ha="center",
+            fontproperties=font_sub,
+            zorder=11,
         )
 
-    # --- BOTTOM TEXT ---
-    ax.text(
-        0.5,
-        0.14,
-        spaced_city,
-        transform=ax.transAxes,
-        color=theme["text"],
-        ha="center",
-        fontproperties=font_main_adjusted,
-        zorder=11,
-    )
+        lat, lon = point
+        coords = (
+            f"{lat:.4f}° N / {lon:.4f}° E"
+            if lat >= 0
+            else f"{abs(lat):.4f}° S / {lon:.4f}° E"
+        )
+        if lon < 0:
+            coords = coords.replace("E", "W")
 
-    ax.text(
-        0.5,
-        0.10,
-        display_country.upper(),
-        transform=ax.transAxes,
-        color=theme["text"],
-        ha="center",
-        fontproperties=font_sub,
-        zorder=11,
-    )
+        ax.text(
+            0.5,
+            0.07,
+            coords,
+            transform=ax.transAxes,
+            color=theme["text"],
+            alpha=0.7,
+            ha="center",
+            fontproperties=font_coords,
+            zorder=11,
+        )
 
-    lat, lon = point
-    coords = (
-        f"{lat:.4f}° N / {lon:.4f}° E"
-        if lat >= 0
-        else f"{abs(lat):.4f}° S / {lon:.4f}° E"
-    )
-    if lon < 0:
-        coords = coords.replace("E", "W")
-
-    ax.text(
-        0.5,
-        0.07,
-        coords,
-        transform=ax.transAxes,
-        color=theme["text"],
-        alpha=0.7,
-        ha="center",
-        fontproperties=font_coords,
-        zorder=11,
-    )
-
-    ax.plot(
-        [0.4, 0.6],
-        [0.125, 0.125],
-        transform=ax.transAxes,
-        color=theme["text"],
-        linewidth=1 * scale_factor,
-        zorder=11,
-    )
+        ax.plot(
+            [0.4, 0.6],
+            [0.125, 0.125],
+            transform=ax.transAxes,
+            color=theme["text"],
+            linewidth=1 * scale_factor,
+            zorder=11,
+        )
 
     # --- ATTRIBUTION (bottom right) ---
     if FONTS:
@@ -2138,6 +2145,7 @@ def _render_worker(
     fonts: dict[str, str] | None,
     road_render: RoadRender,
     road_twins: RoadTwins,
+    no_text: bool,
 ) -> str:
     """
     Module-level worker for ProcessPoolExecutor (--all-themes).
@@ -2179,6 +2187,7 @@ def _render_worker(
         fonts=fonts,
         road_render=road_render,
         road_twins=road_twins,
+        no_text=no_text,
     )
     return output_file
 
@@ -2221,6 +2230,7 @@ def _dry_run_report(
     logger.info("Layers config hash: %s", layers_hash)
     logger.info("Road render: %s", args.road_render)
     logger.info("Road twins: %s", args.road_twins)
+    logger.info("No text: %s", "yes (attribution only)" if args.no_text else "no")
     if args.font_family:
         logger.info("Font: Google Font '%s' would be loaded (downloaded into %s if not cached)", args.font_family, font_management.FONTS_CACHE_DIR)
 
@@ -2461,6 +2471,11 @@ Examples:
         ),
     )
     parser.add_argument(
+        "--no-text",
+        action="store_true",
+        help="Leave out the city, country and coordinates text and the divider line (the OpenStreetMap attribution stays)",
+    )
+    parser.add_argument(
         "--display-city",
         "-dc",
         type=str,
@@ -2669,6 +2684,7 @@ Examples:
                     fonts=custom_fonts,
                     road_render=args.road_render,
                     road_twins=args.road_twins,
+                    no_text=args.no_text,
                 )
                 logger.info("✓ Rendered %s", output_file)
         elif args.all_themes:
@@ -2705,6 +2721,7 @@ Examples:
                             custom_fonts,
                             args.road_render,
                             args.road_twins,
+                            args.no_text,
                         )
                     )
 
@@ -2737,6 +2754,7 @@ Examples:
                 fonts=custom_fonts,
                 road_render=args.road_render,
                 road_twins=args.road_twins,
+                no_text=args.no_text,
             )
 
         print("\n" + "=" * 50)

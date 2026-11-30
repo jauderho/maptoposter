@@ -6,7 +6,7 @@ import re
 import struct
 import zlib
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import geopandas as gpd
 import networkx as nx
@@ -468,3 +468,39 @@ def test_render_poster_png_drops_alpha_only_for_opaque_background(tmp_path: Path
     cmp.render_poster(prepared, theme, (45.0, 12.3), 500.0, str(out), "png", cmp.DEFAULT_LAYERS_CONFIG, width=2, height=2)
     with Image.open(out) as im:
         assert im.mode == mode
+
+
+@pytest.mark.parametrize("no_text", [False, True])
+def test_render_poster_no_text(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, no_text: bool) -> None:
+    figures: list[Figure] = []
+
+    class RecordingFigure(Figure):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            figures.append(self)
+
+    monkeypatch.setattr(cmp, "Figure", RecordingFigure)
+    prepared = cast(cmp.PreparedData, {
+        "road_coords": np.array([[0.0, 0.0], [1.0, 1.0]]),
+        "road_offsets": np.array([0, 2]),
+        "road_classes": np.array([cmp.ROAD_CLASSES.index("primary")], dtype=np.uint8),
+        "road_twins": np.array([False]),
+        "polygons": {},
+        "lines": {},
+        "crs": "EPSG:32633",
+    })
+    out = tmp_path / "poster.png"
+    cmp.render_poster(prepared, cmp.load_theme("noir"), (45.0, 12.3), 500.0, str(out), "png",
+                      cmp.DEFAULT_LAYERS_CONFIG, width=2, height=2, city="Venice", country="Italy", no_text=no_text)
+
+    (ax,) = figures[0].axes
+    texts = [t.get_text() for t in ax.texts]
+    dividers = [line for line in ax.lines if np.asarray(line.get_xdata()).tolist() == [0.4, 0.6]]
+    assert "© OpenStreetMap contributors" in texts
+    if no_text:
+        assert texts == ["© OpenStreetMap contributors"]
+        assert dividers == []
+    else:
+        assert len(texts) == 4
+        assert "V  E  N  I  C  E" in texts and "ITALY" in texts
+        assert len(dividers) == 1

@@ -345,6 +345,53 @@ def test_road_twins_drop_cli_render(env: _Env, capsys: pytest.CaptureFixture[str
     assert posters["drop"] != posters["keep"]
 
 
+def test_dryrun_reports_no_text(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    env.cache_coordinates()
+    env.forbid_network()
+
+    assert env.run("-c", "Venice", "-C", "Italy", "-t", "noir", "--dryrun") == 0
+    assert "No text: no\n" in capsys.readouterr().out
+    assert env.run("-c", "Venice", "-C", "Italy", "-t", "noir", "--dryrun", "--no-text") == 0
+    assert "No text: yes (attribution only)\n" in capsys.readouterr().out
+
+
+def test_no_text_cli_render(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    """The flag reaches render_poster, and the default poster is unchanged."""
+    env.cache_coordinates()
+    env.fake_osm()
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "-W", "1", "-H", "1")
+    posters: dict[str, bytes] = {}
+    for name, extra in (("default", ()), ("no_text", ("--no-text",))):
+        assert env.run(*args, *extra) == 0
+        (poster,) = (env.work / "posters").glob("*.png")
+        posters[name] = poster.read_bytes()
+        poster.unlink()
+    capsys.readouterr()
+    assert posters["default"] != posters["no_text"]
+
+
+def test_no_text_all_themes_cli_render(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    """The flag reaches the --all-themes workers: every poster differs from its default."""
+    env.cache_coordinates()
+    env.fake_osm()
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-W", "1", "-H", "1")
+    assert env.run(*args, "-t", "noir") == 0  # builds the prepared bundle, so the workers can load it
+    for poster in (env.work / "posters").glob("*.png"):
+        poster.unlink()
+    posters: dict[str, dict[str, bytes]] = {}
+    for name, extra in (("default", ()), ("no_text", ("--no-text",))):
+        assert env.run(*args, "--all-themes", *extra) == 0
+        files = sorted((env.work / "posters").glob("*.png"))
+        posters[name] = {re.sub(TIMESTAMP, "TS", f.name): f.read_bytes() for f in files}
+        for f in files:
+            f.unlink()
+    out = capsys.readouterr().out
+    assert "in parallel" in out
+    assert len(posters["default"]) > 1
+    assert posters["default"].keys() == posters["no_text"].keys()
+    assert all(posters["default"][k] != posters["no_text"][k] for k in posters["default"])
+
+
 # Modules that a warm run (cached coordinates and prepared bundle) must not
 # import. pyproj is not here: get_crop_limits projects the map center with it,
 # and the bundle holds a pickled pyproj CRS.
