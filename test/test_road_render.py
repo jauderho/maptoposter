@@ -608,5 +608,5 @@ def test_render_worker_passes_svg_layers(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(cmp, "render_poster", fake_render)
     monkeypatch.setitem(cmp._PREPARED_CACHE_MEMO, "key", _prepared([], []))
     cmp._render_worker(cmp.load_theme("noir"), "key", (45.0, 12.3), 500.0, "x.svg", "svg", cmp.DEFAULT_LAYERS_CONFIG,
-                       2, 2, "c", "C", None, None, None, None, "combined", "drop", True)
+                       2, 2, "c", "C", None, None, None, None, "combined", "drop", False, True)
     assert seen == [True]
