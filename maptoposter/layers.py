@@ -10,9 +10,9 @@ every reader.
 import hashlib
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import NotRequired, ReadOnly, TypedDict, cast
+from typing import Final, NotRequired, ReadOnly, TypedDict, cast
 
 from maptoposter.config import FILE_ENCODING
 from maptoposter.fonts import resource_path
@@ -51,17 +51,17 @@ class LineLayer(TypedDict):
 
 
 class LayersConfig(TypedDict):
-    """Parsed layers.json."""
+    """Parsed layers.json. Read-only for the type checkers: no code changes a loaded config."""
 
-    polygon_layers: list[PolygonLayer]
-    line_layers: list[LineLayer]
+    polygon_layers: ReadOnly[Sequence[PolygonLayer]]
+    line_layers: ReadOnly[Sequence[LineLayer]]
 
 
 # Embedded fallback used when layers.json is missing (same pattern as
 # load_theme's embedded terracotta fallback). Keep the "water" and "parks"
 # entries' tags identical to their historical hard-coded values so their raw
 # fetch_features() cache keys (derived from tag dict keys) stay valid.
-DEFAULT_LAYERS_CONFIG: LayersConfig = {
+DEFAULT_LAYERS_CONFIG: Final[LayersConfig] = {
     "polygon_layers": [
         {
             "name": "water",
