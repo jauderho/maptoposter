@@ -13,6 +13,7 @@ from numpy.typing import NDArray
 from pyproj import Transformer
 
 import create_map_poster as cmp
+from maptoposter import gpx as gpx_lib
 from maptoposter import layers as layers_lib
 from maptoposter import themes as theme_lib
 
@@ -47,7 +48,7 @@ def _as_lists(routes: list[NDArray[np.float64]]) -> list[list[list[float]]]:
 @pytest.mark.parametrize("ns", [GPX11, GPX10, None])
 def test_track_segments_in_every_namespace(tmp_path: Path, ns: str | None) -> None:
     path = _gpx(tmp_path, _trk([(45.0, 12.3), (45.1, 12.4)], [(45.2, 12.5), (45.3, 12.6), (45.4, 12.7)]), ns)
-    routes = cmp.load_gpx(path)
+    routes = gpx_lib.load_gpx(path)
     assert all(route.dtype == np.float64 and route.shape[1] == 2 for route in routes)
     assert _as_lists(routes) == [[[45.0, 12.3], [45.1, 12.4]], [[45.2, 12.5], [45.3, 12.6], [45.4, 12.7]]]
 
@@ -58,23 +59,23 @@ def test_routes_and_tracks_waypoints_ignored(tmp_path: Path) -> None:
         + f"<rte><name>r</name>{_pts('rtept', (1.0, 2.0), (3.0, 4.0))}</rte>"
         + _trk([(5.0, 6.0), (7.0, 8.0)])
     )
-    routes = cmp.load_gpx(_gpx(tmp_path, body))
+    routes = gpx_lib.load_gpx(_gpx(tmp_path, body))
     assert _as_lists(routes) == [[[5.0, 6.0], [7.0, 8.0]], [[1.0, 2.0], [3.0, 4.0]]]
 
 
 def test_one_point_segment_is_skipped(tmp_path: Path) -> None:
-    routes = cmp.load_gpx(_gpx(tmp_path, _trk([(1.0, 1.0)], [(2.0, 2.0), (3.0, 3.0)])))
+    routes = gpx_lib.load_gpx(_gpx(tmp_path, _trk([(1.0, 1.0)], [(2.0, 2.0), (3.0, 3.0)])))
     assert _as_lists(routes) == [[[2.0, 2.0], [3.0, 3.0]]]
 
 
 def test_points_in_another_namespace_are_ignored(tmp_path: Path) -> None:
     points = '<x:trkpt lat="1" lon="1"/><x:trkpt lat="2" lon="2"/>'
     other = f'<x:trk xmlns:x="urn:other"><x:trkseg>{points}</x:trkseg></x:trk>'
-    with pytest.raises(cmp.GpxError, match="no track or route points"):
-        cmp.load_gpx(_gpx(tmp_path, other))
+    with pytest.raises(gpx_lib.GpxError, match="no track or route points"):
+        gpx_lib.load_gpx(_gpx(tmp_path, other))
     # A GPX 1.0 point in a GPX 1.1 file is not a GPX 1.1 point either.
-    with pytest.raises(cmp.GpxError, match="no track or route points"):
-        cmp.load_gpx(_gpx(tmp_path, _trk([(1.0, 1.0), (2.0, 2.0)]).replace("<trk>", f'<trk xmlns="{GPX10}">'), GPX11))
+    with pytest.raises(gpx_lib.GpxError, match="no track or route points"):
+        gpx_lib.load_gpx(_gpx(tmp_path, _trk([(1.0, 1.0), (2.0, 2.0)]).replace("<trk>", f'<trk xmlns="{GPX10}">'), GPX11))
 
 
 @pytest.mark.parametrize(
@@ -96,32 +97,32 @@ def test_points_in_another_namespace_are_ignored(tmp_path: Path) -> None:
 )
 def test_bad_content_is_a_gpx_error_naming_the_file(tmp_path: Path, body: str, ns: str, message: str) -> None:
     path = _gpx(tmp_path, body, ns)
-    with pytest.raises(cmp.GpxError, match=message) as info:
-        cmp.load_gpx(path)
+    with pytest.raises(gpx_lib.GpxError, match=message) as info:
+        gpx_lib.load_gpx(path)
     assert str(info.value).startswith(f"GPX file '{path}': ")
     assert "\n" not in str(info.value)
 
 
 def test_boundary_coordinates_are_accepted(tmp_path: Path) -> None:
-    routes = cmp.load_gpx(_gpx(tmp_path, _trk([(-90.0, -180.0), (90.0, 180.0)])))
+    routes = gpx_lib.load_gpx(_gpx(tmp_path, _trk([(-90.0, -180.0), (90.0, 180.0)])))
     assert _as_lists(routes) == [[[-90.0, -180.0], [90.0, 180.0]]]
 
 
 def test_missing_file_and_not_xml(tmp_path: Path) -> None:
     missing = str(tmp_path / "missing.gpx")
-    with pytest.raises(cmp.GpxError, match=r"^GPX file '.*missing\.gpx': cannot read it: "):
-        cmp.load_gpx(missing)
-    with pytest.raises(cmp.GpxError, match="cannot read it"):
-        cmp.load_gpx(str(tmp_path))
+    with pytest.raises(gpx_lib.GpxError, match=r"^GPX file '.*missing\.gpx': cannot read it: "):
+        gpx_lib.load_gpx(missing)
+    with pytest.raises(gpx_lib.GpxError, match="cannot read it"):
+        gpx_lib.load_gpx(str(tmp_path))
     (tmp_path / "bad.gpx").write_text("not xml at all", encoding="utf-8")
-    with pytest.raises(cmp.GpxError, match=r"bad\.gpx': not valid XML: syntax error"):
-        cmp.load_gpx(str(tmp_path / "bad.gpx"))
+    with pytest.raises(gpx_lib.GpxError, match=r"bad\.gpx': not valid XML: syntax error"):
+        gpx_lib.load_gpx(str(tmp_path / "bad.gpx"))
     (tmp_path / "cut.gpx").write_text(f'<gpx xmlns="{GPX11}"><trk>', encoding="utf-8")
-    with pytest.raises(cmp.GpxError, match="not valid XML"):
-        cmp.load_gpx(str(tmp_path / "cut.gpx"))
+    with pytest.raises(gpx_lib.GpxError, match="not valid XML"):
+        gpx_lib.load_gpx(str(tmp_path / "cut.gpx"))
     (tmp_path / "other.gpx").write_text("<kml><trk/></kml>", encoding="utf-8")
-    with pytest.raises(cmp.GpxError, match=r"not a GPX 1.0 or 1.1 file \(root element 'kml'\)"):
-        cmp.load_gpx(str(tmp_path / "other.gpx"))
+    with pytest.raises(gpx_lib.GpxError, match=r"not a GPX 1.0 or 1.1 file \(root element 'kml'\)"):
+        gpx_lib.load_gpx(str(tmp_path / "other.gpx"))
 
 
 def test_billion_laughs_is_rejected_fast(tmp_path: Path) -> None:
@@ -134,8 +135,8 @@ def test_billion_laughs_is_rejected_fast(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     start = time.perf_counter()
-    with pytest.raises(cmp.GpxError, match=r"bomb\.gpx': DOCTYPE declarations are not allowed"):
-        cmp.load_gpx(str(path))
+    with pytest.raises(gpx_lib.GpxError, match=r"bomb\.gpx': DOCTYPE declarations are not allowed"):
+        gpx_lib.load_gpx(str(path))
     assert time.perf_counter() - start < 1.0
 
 
@@ -148,13 +149,13 @@ def test_external_entity_doctype_is_rejected(tmp_path: Path) -> None:
         f'<trkpt lat="1" lon="1"/><trkpt lat="2" lon="2"/></trkseg></trk></gpx>',
         encoding="utf-8",
     )
-    with pytest.raises(cmp.GpxError, match="DOCTYPE declarations are not allowed"):
-        cmp.load_gpx(str(path))
+    with pytest.raises(gpx_lib.GpxError, match="DOCTYPE declarations are not allowed"):
+        gpx_lib.load_gpx(str(path))
 
 
 def test_undeclared_entity_is_not_valid_xml(tmp_path: Path) -> None:
-    with pytest.raises(cmp.GpxError, match="not valid XML: undefined entity"):
-        cmp.load_gpx(_gpx(tmp_path, "<trk><name>&lol;</name></trk>"))
+    with pytest.raises(gpx_lib.GpxError, match="not valid XML: undefined entity"):
+        gpx_lib.load_gpx(_gpx(tmp_path, "<trk><name>&lol;</name></trk>"))
 
 
 # --- _add_route_artists / render_poster ---
