@@ -52,7 +52,18 @@ Switches (short forms in parentheses):
   --distance (-d) METERS      Map radius in meters (default: 18000).
   --width (-W) INCHES         Poster width in inches (default: 12, max 20).
   --height (-H) INCHES        Poster height in inches (default: 16, max 20).
-  --format (-f) FMT           Output format: png (default), svg or pdf.
+  --format (-f) FMT           Output format: png (default), svg, pdf or stl. stl writes a
+                              3D-printable terrain model of the map area instead of a
+                              poster (see model3d.py): elevation as for --topo (implied),
+                              roads and --gpx routes raised, water lowered. The theme,
+                              text, --no-text, --road-render, --road-twins and
+                              --contour-interval do not change it; --all-themes and
+                              --svg-layers are errors.
+  --model-width-mm MM         stl: model width (default 150; 10-1000). The depth follows
+                              the --width/--height aspect.
+  --mesh-resolution-mm MM     stl: grid spacing (default 0.25; 0.05-2).
+  --base-mm MM                stl: solid base under the lowest point (default 3; 2-50).
+  --z-exaggeration X          stl: vertical exaggeration of the relief (default 1.5; 0.1-100).
   --svg-layers                With --format svg: one Inkscape layer (named group with a
                               stable id) per road class, map layer, fade and text item,
                               for pen plotters, laser cutters and vector editors.
@@ -159,6 +170,8 @@ lazy import street_network
 lazy import xml.etree.ElementTree as ET
 # --topo only: elevation tiles, contours and hillshade.
 lazy import terrain
+# --format stl only: the 3D-printable terrain model.
+lazy import model3d
 
 import matplotlib
 
@@ -197,6 +210,7 @@ if TYPE_CHECKING:
     from networkx import MultiDiGraph
     from pyproj import CRS
 
+    from model3d import ModelResult
     from terrain import TerrainGrid
 
 
@@ -2478,6 +2492,47 @@ def render_poster(
     logger.debug("Render stage took %.2fs", time.perf_counter() - render_start)
 
 
+def write_terrain_model(
+    prepared: PreparedData,
+    terrain_grid: TerrainGrid,
+    crop_xlim: tuple[float, float],
+    crop_ylim: tuple[float, float],
+    output_file: str,
+    width_mm: float,
+    resolution_mm: float,
+    base_mm: float,
+    z_exaggeration: float,
+    routes: list[NDArray[np.float64]] | None = None,
+) -> ModelResult:
+    """
+    --format stl: write the 3D-printable model of the map crop (model3d.build_model).
+
+    Roads: the edges the default render draws (reverse twins dropped), one
+    compound path per class as for --road-render combined. Water: the "water"
+    polygon layer, plus "ocean" with --ocean. Routes: --gpx (lat, lon)
+    polylines, projected to the map CRS.
+    """
+    model_start = time.perf_counter()
+    grid = model3d.model_grid(crop_xlim, crop_ylim, width_mm, resolution_mm)
+    roads = _combined_road_paths(
+        prepared["road_coords"], prepared["road_offsets"], prepared["road_classes"], ~prepared["road_twins"]
+    )
+    polygons = prepared["polygons"]
+    water = [*(polygons.get("water") or []), *(polygons.get("ocean") or [])]
+    route_lines: list[NDArray[np.float64]] = []
+    if routes:
+        to_map = Transformer.from_crs("EPSG:4326", prepared["crs"], always_xy=True)
+        for route in routes:
+            x, y = to_map.transform(route[:, 1], route[:, 0])
+            route_lines.append(np.column_stack((np.asarray(x, dtype=np.float64), np.asarray(y, dtype=np.float64))))
+    logger.info("Building 3D model (%dx%d grid)...", grid.nx, grid.ny)
+    result = model3d.build_model(
+        Path(output_file), grid, model3d.resample_terrain(terrain_grid, grid), roads, water, route_lines, base_mm, z_exaggeration
+    )
+    logger.debug("Model stage took %.2fs", time.perf_counter() - model_start)
+    return result
+
+
 # Per-worker-process memo of the prepared bundle, keyed by prepared_key. A
 # ProcessPoolExecutor reuses each worker process across multiple submitted
 # tasks, so without this a worker handling several themes would re-unpickle
@@ -2603,6 +2658,18 @@ def _dry_run_report(
         logger.info("GPX: %s (%d lines, %d points)", gpx_path, len(file_routes), sum(len(r) for r in file_routes))
     if args.topo:
         logger.info("Topo: on, contour interval %s", f"{args.contour_interval} m" if args.contour_interval else "automatic")
+    if args.format == "stl":
+        logger.info(
+            "3D model: %.1f mm wide, mesh resolution %s mm, base %s mm, z exaggeration %s",
+            args.model_width_mm, args.mesh_resolution_mm, args.base_mm, args.z_exaggeration,
+        )
+        # The grid depends only on the crop aspect, which is the poster aspect.
+        grid = model3d.model_grid((0.0, args.width), (0.0, args.height), args.model_width_mm, args.mesh_resolution_mm)
+        logger.info(
+            "3D model: %.1f x %.1f mm footprint, %dx%d grid, %d triangles (%.1f MB STL)",
+            grid.width_mm, grid.depth_mm, grid.nx, grid.ny, grid.triangle_count,
+            (84 + grid.triangle_count * model3d.STL_DTYPE.itemsize) / 1e6,
+        )
     if args.font_family:
         logger.info("Font: Google Font '%s' would be loaded (downloaded into %s if not cached)", args.font_family, font_management.FONTS_CACHE_DIR)
 
@@ -2611,7 +2678,7 @@ def _dry_run_report(
         logger.info("Graph, layers and prepared bundle: cache state unknown until coordinates are known")
         logger.info("Overpass endpoints: %s", overpass_fallback.describe_endpoints(None))
         logger.info("Postpass: %s", postpass.describe())
-        if args.topo:
+        if args.topo or args.format == "stl":
             logger.info("Elevation tiles: cache state unknown until coordinates are known")
     else:
         logger.info("Coordinates: %s, %s", point[0], point[1])
@@ -2643,7 +2710,7 @@ def _dry_run_report(
         if args.ocean:
             zip_state = "cached" if (CACHE_DIR / WATER_POLYGONS_ZIP_NAME).exists() else "missing (would download ~800MB)"
             logger.info("Ocean water-polygons dataset: %s", zip_state)
-        if args.topo:
+        if args.topo or args.format == "stl":
             # The map CRS is in the prepared bundle, which a dry run does not
             # read: a local azimuthal equidistant CRS gives about the same tiles.
             local_crs = f"+proj=aeqd +lat_0={point[0]} +lon_0={point[1]} +units=m +datum=WGS84"
@@ -2748,6 +2815,35 @@ def list_themes() -> None:
         if description:
             print(f"    {description}")
         print()
+
+
+# --format stl command line values: defaults and limits (model3d itself has no defaults).
+STL_DEFAULT_WIDTH_MM = 150.0
+STL_WIDTH_MM_RANGE = (10.0, 1000.0)
+STL_DEFAULT_RESOLUTION_MM = 0.25
+STL_RESOLUTION_MM_RANGE = (0.05, 2.0)
+STL_DEFAULT_BASE_MM = 3.0
+# At least 2 mm: water stops at model3d.WATER_FLOOR_MM (1.5 mm), so it is still 0.5 mm deep on the lowest ground.
+STL_BASE_MM_RANGE = (2.0, 50.0)
+STL_DEFAULT_Z_EXAGGERATION = 1.5
+STL_Z_EXAGGERATION_RANGE = (0.1, 100.0)
+# Grid vertices at most: about 2 triangles (100 bytes of STL) each.
+STL_MAX_GRID_POINTS = 25_000_000
+
+
+def _float_in_range(low: float, high: float) -> Callable[[str], float]:
+    """argparse type: a float in [low, high]."""
+
+    def parse_value(value: str) -> float:
+        try:
+            number = float(value)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"not a number: {value!r}") from None
+        if not low <= number <= high:
+            raise argparse.ArgumentTypeError(f"must be from {low:g} to {high:g}: {value!r}")
+        return number
+
+    return parse_value
 
 
 def _positive_float(value: str) -> float:
@@ -2914,8 +3010,36 @@ Examples:
         "--format",
         "-f",
         default="png",
-        choices=["png", "svg", "pdf"],
-        help="Output format for the poster (default: png)",
+        choices=["png", "svg", "pdf", "stl"],
+        help="Output format for the poster (default: png); stl writes a 3D-printable terrain model of the map area instead",
+    )
+    parser.add_argument(
+        "--model-width-mm",
+        type=_float_in_range(*STL_WIDTH_MM_RANGE),
+        default=STL_DEFAULT_WIDTH_MM,
+        metavar="MM",
+        help=f"With --format stl: model width in mm (default: {STL_DEFAULT_WIDTH_MM:g}); the depth follows the poster aspect",
+    )
+    parser.add_argument(
+        "--mesh-resolution-mm",
+        type=_float_in_range(*STL_RESOLUTION_MM_RANGE),
+        default=STL_DEFAULT_RESOLUTION_MM,
+        metavar="MM",
+        help=f"With --format stl: grid spacing in mm (default: {STL_DEFAULT_RESOLUTION_MM:g}; 0.05 to 2)",
+    )
+    parser.add_argument(
+        "--base-mm",
+        type=_float_in_range(*STL_BASE_MM_RANGE),
+        default=STL_DEFAULT_BASE_MM,
+        metavar="MM",
+        help=f"With --format stl: solid base under the lowest point, in mm (default: {STL_DEFAULT_BASE_MM:g}; 2 to 50)",
+    )
+    parser.add_argument(
+        "--z-exaggeration",
+        type=_float_in_range(*STL_Z_EXAGGERATION_RANGE),
+        default=STL_DEFAULT_Z_EXAGGERATION,
+        metavar="X",
+        help=f"With --format stl: vertical exaggeration of the relief (default: {STL_DEFAULT_Z_EXAGGERATION:g}; 0.1 to 100)",
     )
     parser.add_argument(
         "--svg-layers",
@@ -2958,6 +3082,18 @@ Examples:
     args = parser.parse_args()
     if args.svg_layers and args.format != "svg":
         parser.error("--svg-layers needs --format svg")
+    if args.format == "stl":
+        if args.all_themes:
+            parser.error("--all-themes does not apply to --format stl (the theme does not change the model)")
+        # The grid depends only on the poster aspect (--width/--height are capped at 20 below).
+        limits = (0.0, min(args.width, 20.0)), (0.0, min(args.height, 20.0))
+        model_grid = model3d.model_grid(*limits, args.model_width_mm, args.mesh_resolution_mm)
+        grid_points = model_grid.nx * model_grid.ny
+        if grid_points > STL_MAX_GRID_POINTS:
+            parser.error(
+                f"the 3D model grid would have {grid_points:,} points (at most {STL_MAX_GRID_POINTS:,}); "
+                "raise --mesh-resolution-mm or lower --model-width-mm"
+            )
     configure_logging(args.verbose)
     overpass_fallback.set_primary_url(args.overpass_url)
     postpass.configure(args.postpass or postpass.env_enabled(), args.postpass_url)
@@ -3074,7 +3210,8 @@ Examples:
         # --topo: elevation grid over the same crop limits render_poster uses
         # (they depend only on the figure size), loaded once for every theme.
         terrain_grid: TerrainGrid | None = None
-        if args.topo:
+        # --format stl loads the same grid (topo implied), then writes the model instead of a poster.
+        if args.topo or args.format == "stl":
             crop_xlim, crop_ylim = get_crop_limits(
                 prepared["crs"], coords, Figure(figsize=(args.width, args.height)), compensated_dist
             )
@@ -3082,6 +3219,20 @@ Examples:
             logger.info(
                 "✓ Elevation grid ready (zoom %d, %dx%d cells)", terrain_grid.zoom, len(terrain_grid.x), len(terrain_grid.y)
             )
+            if args.format == "stl":
+                output_file = generate_output_filename(args.city, args.theme, args.format)
+                model = write_terrain_model(
+                    prepared, terrain_grid, crop_xlim, crop_ylim, output_file,
+                    args.model_width_mm, args.mesh_resolution_mm, args.base_mm, args.z_exaggeration, routes,
+                )
+                logger.info(
+                    "✓ Done! 3D model saved as %s: %.1f x %.1f x %.1f mm, %d triangles, %.1f MB",
+                    output_file, model.width_mm, model.depth_mm, model.height_mm, model.triangles, model.file_bytes / 1e6,
+                )
+                print("\n" + "=" * 50)
+                print("✓ Model generation complete!")
+                print("=" * 50)
+                return
 
         # Ocean is not an Overpass-fetched layer, so it's never added to
         # layers.json/DEFAULT_LAYERS_CONFIG (that would create a bogus fetch_layers
