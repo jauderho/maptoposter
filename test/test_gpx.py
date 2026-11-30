@@ -13,6 +13,7 @@ from numpy.typing import NDArray
 from pyproj import Transformer
 
 import create_map_poster as cmp
+from maptoposter import themes as theme_lib
 
 GPX11 = "http://www.topografix.com/GPX/1/1"
 GPX10 = "http://www.topografix.com/GPX/1/0"
@@ -171,7 +172,7 @@ def test_route_artists_color_width_zorder_and_projection(caplog: pytest.LogCaptu
     route = _route_near_center()
     ax = Figure().add_subplot()
     xlim, ylim = _limits()
-    theme = cmp.load_theme("noir")
+    theme = theme_lib.load_theme("noir")
     with caplog.at_level("WARNING", logger=cmp.logger.name):
         cmp._add_route_artists(ax, [route, route[:2]], CRS, {**theme, "route": "#FF0000"}, 1.5, xlim, ylim)
     assert "No GPX route point" not in caplog.text
@@ -190,7 +191,7 @@ def test_route_artists_color_width_zorder_and_projection(caplog: pytest.LogCaptu
 
 def test_route_color_falls_back_to_text() -> None:
     ax = Figure().add_subplot()
-    theme = cmp.load_theme("noir")
+    theme = theme_lib.load_theme("noir")
     assert "route" not in theme
     cmp._add_route_artists(ax, [_route_near_center()], CRS, theme, 1.0, *_limits())
     assert np.array_equal(ax.collections[0].get_edgecolor(), mcolors.to_rgba_array(theme["text"]))
@@ -200,7 +201,7 @@ def test_route_outside_the_map_warns_and_is_drawn(caplog: pytest.LogCaptureFixtu
     ax = Figure().add_subplot()
     far = np.array([[CENTER[0] + 1.0, CENTER[1]], [CENTER[0] + 1.1, CENTER[1]]])
     with caplog.at_level("WARNING", logger=cmp.logger.name):
-        cmp._add_route_artists(ax, [far], CRS, cmp.load_theme("noir"), 1.0, *_limits())
+        cmp._add_route_artists(ax, [far], CRS, theme_lib.load_theme("noir"), 1.0, *_limits())
     assert "No GPX route point is inside the map area" in caplog.text
     assert len(ax.collections) == 1
 
@@ -234,7 +235,7 @@ def _rendered_collections(
     out = tmp_path / f"{routes is None}.png"
     with monkeypatch.context() as patch:
         patch.setattr(Axes, "add_collection", spy)
-        cmp.render_poster(_prepared(), cmp.load_theme("noir"), CENTER, 500.0, str(out), "png",
+        cmp.render_poster(_prepared(), theme_lib.load_theme("noir"), CENTER, 500.0, str(out), "png",
                           cmp.DEFAULT_LAYERS_CONFIG, width=2, height=2, routes=routes)
     assert out.exists()
     return seen
@@ -253,7 +254,7 @@ def test_render_poster_route_changes_the_poster(tmp_path: Path) -> None:
     outputs = []
     for name, routes in (("none.png", None), ("route.png", [_route_near_center()])):
         out = tmp_path / name
-        cmp.render_poster(_prepared(), cmp.load_theme("noir"), CENTER, 500.0, str(out), "png",
+        cmp.render_poster(_prepared(), theme_lib.load_theme("noir"), CENTER, 500.0, str(out), "png",
                           cmp.DEFAULT_LAYERS_CONFIG, width=2, height=2, routes=routes)
         outputs.append(out.read_bytes())
     assert outputs[0] != outputs[1]
@@ -268,7 +269,7 @@ def test_render_worker_passes_routes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cmp, "render_poster", fake_render)
     monkeypatch.setitem(cmp._PREPARED_CACHE_MEMO, "key", _prepared())
     routes = [_route_near_center()]
-    theme = cmp.load_theme("noir")
+    theme = theme_lib.load_theme("noir")
     for given in (routes, None):
         cmp._render_worker(theme, "key", CENTER, 500.0, "x.png", "png", cmp.DEFAULT_LAYERS_CONFIG,
                            2, 2, "c", "C", None, None, None, None, "combined", "drop", False, False, given)

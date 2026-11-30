@@ -101,7 +101,7 @@ def _stdout_logging() -> Iterator[None]:
     # "__main__" is the logger of the script re-run through runpy in CLI tests.
     loggers = (
         create_map_poster.logger, font_management.logger, overpass_fallback.logger, postpass.logger,
-        logging.getLogger("maptoposter.terrain"), pickle_cache.logger,
+        logging.getLogger("maptoposter.terrain"), pickle_cache.logger, logging.getLogger("maptoposter.themes"),
     )
     for log in (*loggers, logging.getLogger("__main__")):
         for handler in list(log.handlers):

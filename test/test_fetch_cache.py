@@ -26,6 +26,7 @@ import create_map_poster as cmp
 from maptoposter import cache as pickle_cache
 from maptoposter import config
 from maptoposter.fetch import street_network
+from maptoposter import themes as theme_lib
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GRAPH_FIXTURE = REPO_ROOT / "test" / "fixtures" / "venice" / "graph.graphml.gz"
@@ -209,7 +210,7 @@ def test_all_themes_renders_when_layer_failed(
     out = capsys.readouterr().out
     assert f"⚠ Could not fetch: {FAILED_LAYER}." in out
     assert "sequentially" in out
-    themes = cmp.get_available_themes()
+    themes = theme_lib.get_available_themes()
     assert len(list((work / "posters").glob("*.png"))) == len(themes)
     assert list(cache.glob(f"{pickle_cache.PREPARED_CACHE_VERSION}_*.pkl")) == []
 

@@ -50,6 +50,7 @@ from numpy.typing import NDArray
 import create_map_poster as cmp
 from maptoposter import config
 from maptoposter.fetch import street_network
+from maptoposter import themes as theme_lib
 from street_fixture import load_venice_overpass
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -140,7 +141,7 @@ def test_venice_golden(
     layers = cmp.load_layers_config()
     prepared = cmp.prepare_render_data(POINT, DIST, layers)
     actual = tmp_path / f"venice_{THEME}{suffix}.png"
-    args = (prepared, cmp.load_theme(THEME), POINT, DIST, str(actual), "png", layers)
+    args = (prepared, theme_lib.load_theme(THEME), POINT, DIST, str(actual), "png", layers)
     options = ROAD_OPTIONS[suffix]
     if options is None:
         cmp.render_poster(*args, width=WIDTH, height=HEIGHT, city="Venice", country="Italy")

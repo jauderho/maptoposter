@@ -14,3 +14,6 @@ from pathlib import Path
 
 CACHE_DIR_PATH = os.environ.get("CACHE_DIR", "cache")
 CACHE_DIR = Path(CACHE_DIR_PATH)
+
+# Text encoding of the program's own files (themes, layers.json, SVG output).
+FILE_ENCODING = "utf-8"

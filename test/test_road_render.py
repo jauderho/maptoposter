@@ -16,6 +16,7 @@ from pyproj import Transformer
 import create_map_poster as cmp
 from maptoposter import cache as pickle_cache
 from maptoposter import config
+from maptoposter import themes as theme_lib
 
 M, L = int(MplPath.MOVETO), int(MplPath.LINETO)
 
@@ -65,7 +66,7 @@ def _render_roads(
     ax.set_axis_off()
     ax.set_xlim(0, 10)
     ax.set_ylim(0, 10)
-    cmp._add_road_artists(ax, prepared, cmp.load_theme("noir"), 2.0, road_render, road_twins)
+    cmp._add_road_artists(ax, prepared, theme_lib.load_theme("noir"), 2.0, road_render, road_twins)
     buffer = io.BytesIO()
     fig.savefig(buffer, format="raw", dpi=100)
     return np.frombuffer(buffer.getvalue(), dtype=np.uint8).reshape(200, 200, 4)
@@ -173,11 +174,11 @@ def test_road_artists_per_mode() -> None:
     prepared = _prepared([_seg((1, 1), (2, 2)), _seg((3, 3), (4, 4))], ["primary", "default"])
     fig = Figure()
     ax = fig.add_axes((0.0, 0.0, 1.0, 1.0))
-    cmp._add_road_artists(ax, prepared, cmp.load_theme("noir"), 1.5, "separate", "keep")
+    cmp._add_road_artists(ax, prepared, theme_lib.load_theme("noir"), 1.5, "separate", "keep")
     assert [type(c) for c in ax.collections] == [LineCollection]
 
     ax2 = fig.add_axes((0.0, 0.0, 1.0, 1.0))
-    theme = cmp.load_theme("noir")
+    theme = theme_lib.load_theme("noir")
     cmp._add_road_artists(ax2, prepared, theme, 1.5, "combined", "keep")
     collections = ax2.collections
     assert [type(c) for c in collections] == [PathCollection, PathCollection]
@@ -199,7 +200,7 @@ def test_separate_colors_and_widths_per_edge(road_twins: cmp.RoadTwins) -> None:
     classes.append("residential")
     prepared = _prepared(segments, classes)
     assert prepared["road_twins"].tolist() == [False] * 8 + [True]
-    theme = cmp.load_theme("noir")
+    theme = theme_lib.load_theme("noir")
     fig = Figure()
     ax = fig.add_axes((0.0, 0.0, 1.0, 1.0))
     cmp._add_road_artists(ax, prepared, theme, 1.5, "separate", road_twins)
@@ -255,7 +256,7 @@ def test_render_poster_combined_is_deterministic(tmp_path: Path) -> None:
     outputs = []
     for name, data in (("a.png", prepared), ("b.png", prepared), ("empty.png", _prepared([], []))):
         out = tmp_path / name
-        cmp.render_poster(data, cmp.load_theme("noir"), (45.0, 12.3), 500.0, str(out), "png",
+        cmp.render_poster(data, theme_lib.load_theme("noir"), (45.0, 12.3), 500.0, str(out), "png",
                           cmp.DEFAULT_LAYERS_CONFIG, width=2, height=2, road_render="combined")
         outputs.append(out.read_bytes())
     assert outputs[0] == outputs[1]
@@ -269,7 +270,7 @@ def test_render_poster_defaults_are_combined_and_drop(tmp_path: Path) -> None:
     prepared = _prepared(
         [street, _seg((x - 100, y + 100), (x + 100, y - 100)), street[::-1].copy()], ["residential"] * 3
     )
-    theme = cmp.load_theme("noir")
+    theme = theme_lib.load_theme("noir")
 
     def render(options: tuple[cmp.RoadRender, cmp.RoadTwins] | None) -> bytes:
         out = tmp_path / f"{options}.png"
@@ -294,7 +295,7 @@ def test_render_worker_passes_road_options(monkeypatch: pytest.MonkeyPatch) -> N
 
     monkeypatch.setattr(cmp, "render_poster", fake_render)
     monkeypatch.setitem(cmp._PREPARED_CACHE_MEMO, "key", _prepared([], []))
-    theme = cmp.load_theme("noir")
+    theme = theme_lib.load_theme("noir")
     out = cmp._render_worker(theme, "key", (45.0, 12.3), 500.0, "x.png", "png", cmp.DEFAULT_LAYERS_CONFIG,
                              2, 2, "c", "C", None, None, None, None, "combined", "drop", True)
     assert out == "x.png"
@@ -411,7 +412,7 @@ def test_separate_drop_draws_only_edges_without_twin_flag() -> None:
     assert prepared["road_twins"].tolist() == [False, False, True]
     fig = Figure()
     ax = fig.add_axes((0.0, 0.0, 1.0, 1.0))
-    cmp._add_road_artists(ax, prepared, cmp.load_theme("noir"), 1.0, "separate", "drop")
+    cmp._add_road_artists(ax, prepared, theme_lib.load_theme("noir"), 1.0, "separate", "drop")
     (collection,) = ax.collections
     assert [np.asarray(p.vertices).tolist() for p in collection.get_paths()] == [A.tolist(), other.tolist()]
     assert np.asarray(collection.get_linewidth()).tolist() == pytest.approx([0.4 * 1.18, 1.2])
@@ -421,7 +422,7 @@ def test_render_poster_road_twins(tmp_path: Path) -> None:
     x, y = Transformer.from_crs("EPSG:4326", "EPSG:32633", always_xy=True).transform(12.3, 45.0)
     street = _seg((x - 100, y - 100), (x + 100, y + 100))
     oneway = _seg((x - 100, y + 100), (x + 100, y - 100))
-    theme = cmp.load_theme("noir")
+    theme = theme_lib.load_theme("noir")
 
     def render(name: str, segments: list[NDArray[np.float64]], road_twins: cmp.RoadTwins | None) -> bytes:
         out = tmp_path / f"{name}.png"
@@ -482,7 +483,7 @@ def test_v4_twin_flags_render_like_removing_the_twins(tmp_path: Path, road_rende
     kept = [i for i, twin in enumerate(full["road_twins"].tolist()) if not twin]
     without = _prepared([segments[i] for i in kept], [classes[i] for i in kept])
     assert not without["road_twins"].any()
-    theme = cmp.load_theme("noir")
+    theme = theme_lib.load_theme("noir")
     outputs = []
     cases: tuple[tuple[str, cmp.PreparedData, cmp.RoadTwins], ...] = (
         ("drop", full, "drop"), ("removed", without, "drop"), ("keep", full, "keep")
@@ -504,7 +505,7 @@ def test_drop_scales_widths_and_keep_does_not(road_render: cmp.RoadRender) -> No
     for twins in cmp.ROAD_TWIN_MODES:
         fig = Figure()
         ax = fig.add_axes((0.0, 0.0, 1.0, 1.0))
-        cmp._add_road_artists(ax, prepared, cmp.load_theme("noir"), 2.0, road_render, twins)
+        cmp._add_road_artists(ax, prepared, theme_lib.load_theme("noir"), 2.0, road_render, twins)
         widths[twins] = [w for c in ax.collections for w in np.asarray(c.get_linewidth()).tolist()]
     # Both modes list the classes in _COMBINED_ROAD_ORDER here (separate: edge order).
     assert widths["keep"] == [cmp._BASE_ROAD_WIDTHS[c] * 2.0 for c in order]
@@ -527,7 +528,7 @@ def _svg_poster(tmp_path: Path, road_render: cmp.RoadRender, svg_layers: bool) -
     prepared = _prepared(segments, classes)
     prepared["polygons"] = {"water": [MplPath([[x, y], [x + 50, y], [x, y + 50]])]}
     prepared["lines"] = {"rail": [_seg((x, y), (x + 200, y + 10))]}
-    theme: cmp.Theme = {**cmp.load_theme("noir"), "rail_core": "#ff0000"}
+    theme: theme_lib.Theme = {**theme_lib.load_theme("noir"), "rail_core": "#ff0000"}
     out = tmp_path / f"{road_render}_{svg_layers}.svg"
     cmp.render_poster(prepared, theme, (45.0, 12.3), 500.0, str(out), "svg", cmp.DEFAULT_LAYERS_CONFIG,
                       width=2, height=2, city="Venice", country="Italy", road_render=road_render,
@@ -609,7 +610,7 @@ def test_separate_svg_layers_draws_one_collection_per_class() -> None:
                          ["residential", "motorway", "residential", "residential"])
     fig = Figure()
     ax = fig.add_axes((0.0, 0.0, 1.0, 1.0))
-    cmp._add_road_artists(ax, prepared, cmp.load_theme("noir"), 1.0, "separate", "drop", svg_layers=True)
+    cmp._add_road_artists(ax, prepared, theme_lib.load_theme("noir"), 1.0, "separate", "drop", svg_layers=True)
     assert [c.get_gid() for c in ax.collections] == ["roads-residential", "roads-motorway"]
     residential, motorway = ax.collections
     assert isinstance(residential, LineCollection) and residential.get_zorder() == 1
@@ -624,7 +625,7 @@ def test_svg_layers_does_not_change_png(tmp_path: Path, road_render: cmp.RoadRen
     outputs = []
     for svg_layers in (False, True):
         out = tmp_path / f"{svg_layers}.png"
-        cmp.render_poster(prepared, cmp.load_theme("noir"), (45.0, 12.3), 500.0, str(out), "png",
+        cmp.render_poster(prepared, theme_lib.load_theme("noir"), (45.0, 12.3), 500.0, str(out), "png",
                           cmp.DEFAULT_LAYERS_CONFIG, width=2, height=2, road_render=road_render, svg_layers=svg_layers)
         outputs.append(out.read_bytes())
     assert outputs[0] == outputs[1]
@@ -638,6 +639,6 @@ def test_render_worker_passes_svg_layers(monkeypatch: pytest.MonkeyPatch) -> Non
 
     monkeypatch.setattr(cmp, "render_poster", fake_render)
     monkeypatch.setitem(cmp._PREPARED_CACHE_MEMO, "key", _prepared([], []))
-    cmp._render_worker(cmp.load_theme("noir"), "key", (45.0, 12.3), 500.0, "x.svg", "svg", cmp.DEFAULT_LAYERS_CONFIG,
+    cmp._render_worker(theme_lib.load_theme("noir"), "key", (45.0, 12.3), 500.0, "x.svg", "svg", cmp.DEFAULT_LAYERS_CONFIG,
                        2, 2, "c", "C", None, None, None, None, "combined", "drop", False, True)
     assert seen == [True]
