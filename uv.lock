@@ -435,6 +435,7 @@ dependencies = [
     { name = "tqdm" },
     { name = "tzdata" },
     { name = "urllib3" },
+    { name = "zlib-ng" },
 ]
 
 [package.dev-dependencies]
@@ -479,6 +480,7 @@ requires-dist = [
     { name = "tqdm", specifier = ">=4.70.1,<5" },
     { name = "tzdata", specifier = ">=2026.6" },
     { name = "urllib3", specifier = ">=2.8.0,<3" },
+    { name = "zlib-ng", specifier = ">=1.1.0,<2" },
 ]
 
 [package.metadata.requires-dev]
@@ -1006,4 +1008,28 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/e3/05/b17359e1cefb4f909b5e40b1b90a496d987258916dbbf88e842c729f510e/urllib3-2.8.0.tar.gz", hash = "sha256:63bf2ead4c879426ebf22ef2a781eeb4aa3b4ae798a0435506f8687fd5bb9b63", size = 458972, upload-time = "2026-09-15T19:29:36.253Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/92/9d/c4e665119135114480843e7ab388fa94d8480650450e6f8e26b70d323a4c/urllib3-2.8.0-py3-none-any.whl", hash = "sha256:0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3", size = 135717, upload-time = "2026-09-15T19:29:34.577Z" },
+]
+
+[[package]]
+name = "zlib-ng"
+version = "1.1.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/25/c8/2914b13c7972dccf8774947ffe781b761b483aa190e55a4aa89886982daa/zlib_ng-1.1.0.tar.gz", hash = "sha256:08a3a8468d4f130e3dc80d28ec42fcc7a878a57dfed616233e791066327d78a3", size = 5836195, upload-time = "2026-11-04T05:05:43.546Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/20/e6/f9ff9fe5b4592dc987ec86a176d7a0b5051328a83f7e10cdcef2d406d624/zlib_ng-1.1.0-cp315-cp315-macosx_10_15_x86_64.whl", hash = "sha256:afeb0aaa5d8d048586e3f7e2b653308d43ee77444f0bb7330862e776e7644b78", size = 118832, upload-time = "2026-11-04T05:04:55.18Z" },
+    { url = "https://files.pythonhosted.org/packages/e1/02/fd9bbe7ed6049b8f52845d5038252838128173d1b8fc2646017d11ecd9f9/zlib_ng-1.1.0-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:c45d34e639b3a1b45f6ebc7f9f93f9272284d8c24b3cd7cd000acaf50f71eef4", size = 100059, upload-time = "2026-11-04T05:04:56.565Z" },
+    { url = "https://files.pythonhosted.org/packages/35/a0/173a61e771a3c6a1f28afa6aa243373917ca304fa089f95914fc4eb40697/zlib_ng-1.1.0-cp315-cp315-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:87f235f9a51654481483e07816b387c9f624297b041925d876073c0ced77da9b", size = 120856, upload-time = "2026-11-04T05:04:57.88Z" },
+    { url = "https://files.pythonhosted.org/packages/90/ed/05e9ae69e507491b1702f79bb9694041b2da3500cc567cc5344a9075305e/zlib_ng-1.1.0-cp315-cp315-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:1ca82075244a4e6dd5b71c85b945e89f6d67f0c03ad6beb0fbe14c09971f345d", size = 147626, upload-time = "2026-11-04T05:04:59.269Z" },
+    { url = "https://files.pythonhosted.org/packages/44/51/86902f5fb830950bc61eb91547cd47fa185eb7f382feef2510108c81ba87/zlib_ng-1.1.0-cp315-cp315-musllinux_1_2_aarch64.whl", hash = "sha256:9abe71c6f05dcdfed7ebd104ea102933d48597b77c89e42b6074516462643333", size = 121864, upload-time = "2026-11-04T05:05:00.618Z" },
+    { url = "https://files.pythonhosted.org/packages/a2/4e/159cc6845c928560d4838226e414bc9983d5af4f514c53aeef0e812d8b0a/zlib_ng-1.1.0-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:2f542920c191f93d64c1e2e89b264ce3d6a1129b692cf4a8f72c64616ed843d8", size = 148490, upload-time = "2026-11-04T05:05:01.999Z" },
+    { url = "https://files.pythonhosted.org/packages/06/6a/12bb2e2df559be643ab3fc6294620e60d9716d66db5b337f7e2df4514fc9/zlib_ng-1.1.0-cp315-cp315-win_amd64.whl", hash = "sha256:848fb4362dd5e13a3c4f4601a9786938564abb8092a259fcc5c9a077f2d277b6", size = 142251, upload-time = "2026-11-04T05:05:03.477Z" },
+    { url = "https://files.pythonhosted.org/packages/9a/10/40bedbab5b900ace30887f5fc1fb2083a2536cdcce60a8f2decbf799231e/zlib_ng-1.1.0-cp315-cp315-win_arm64.whl", hash = "sha256:ed76ee8e8415518e8b724637184ba72215aad5879bed515b691b22cb11b030ad", size = 125041, upload-time = "2026-11-04T05:05:05.038Z" },
+    { url = "https://files.pythonhosted.org/packages/19/92/0d2dd9cf11c42b212349b072b405beb7541e4742e0b447bac89e275f2aca/zlib_ng-1.1.0-cp315-cp315t-macosx_10_15_x86_64.whl", hash = "sha256:da92850769ec59b6696c1a03ca45ae2d24cbdea15c9c9f8a303a8ed81014e504", size = 119995, upload-time = "2026-11-04T05:05:06.741Z" },
+    { url = "https://files.pythonhosted.org/packages/91/bb/86fc735b6e475d9fe97f89156bded0abfd1378c3d10dfe97672d5a78f2de/zlib_ng-1.1.0-cp315-cp315t-macosx_11_0_arm64.whl", hash = "sha256:a0c6b21bddf0b6a1bd72b888002d53843eab5a7e9079e3a443654b7363681eec", size = 101239, upload-time = "2026-11-04T05:05:08.088Z" },
+    { url = "https://files.pythonhosted.org/packages/d7/2b/452e5060a9ab45383d1c54993ed1c3ccf7a9628cced14da384056a076498/zlib_ng-1.1.0-cp315-cp315t-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:576555d15cee16d7783e2061ef8d10606d3299936d428fb749aa0d2dd21c1b29", size = 121687, upload-time = "2026-11-04T05:05:09.5Z" },
+    { url = "https://files.pythonhosted.org/packages/58/65/7af0cffc7bcaa80224b3cabf66001cbd0619dbf30cf21f0c9a2287586ed1/zlib_ng-1.1.0-cp315-cp315t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:7c593c15308faf58e3a9032ba846ce92befc46002126c67adeae26ff5740dc7d", size = 148013, upload-time = "2026-11-04T05:05:11.611Z" },
+    { url = "https://files.pythonhosted.org/packages/af/5b/66db28f09e7c12d98dd2082e2e57abb6811f92728c57cc29609f153a1753/zlib_ng-1.1.0-cp315-cp315t-musllinux_1_2_aarch64.whl", hash = "sha256:e0fb21a9ed9c1156382e2a3bce156967173c1c0cacf03a71aed2dc7224608e2f", size = 122571, upload-time = "2026-11-04T05:05:13.262Z" },
+    { url = "https://files.pythonhosted.org/packages/55/94/d4c7cb4a50c9183635d19d9781fe462fbe6c075423ae814ec17ffcec9be2/zlib_ng-1.1.0-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:71d28fef877f7013c99d42dc2dda897de6ed2c796653e3beb6f957f20631d841", size = 148864, upload-time = "2026-11-04T05:05:14.597Z" },
+    { url = "https://files.pythonhosted.org/packages/3b/40/a199a34ba2273be8e09ed05ab05115815163dac298f4b14cb8a79a7d7dd2/zlib_ng-1.1.0-cp315-cp315t-win_amd64.whl", hash = "sha256:4e36f5300b388b5d3f629ea851113ff9c99cb63b53ffbdc9d496099a929f3a6b", size = 143190, upload-time = "2026-11-04T05:05:15.933Z" },
+    { url = "https://files.pythonhosted.org/packages/3d/31/c7cb0aef38eb4d61c7f39c07b983d28d63fca8547b61b73e07b0fcb3c3b9/zlib_ng-1.1.0-cp315-cp315t-win_arm64.whl", hash = "sha256:70afc2cf3fc12ba86b811ba8559ae72eead8317625289a72f3e115555466cb10", size = 125703, upload-time = "2026-11-04T05:05:17.282Z" },
 ]

@@ -5,12 +5,14 @@ directory (copies, not symlinks, of themes/fonts/layers.json) with its own
 CACHE_DIR, so nothing under the repository is read-modify-written.
 """
 
+import json
 import os
 import pickle
 import re
 import runpy
 import shutil
 import socket
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -341,3 +343,54 @@ def test_road_twins_drop_cli_render(env: _Env, capsys: pytest.CaptureFixture[str
     capsys.readouterr()
     assert posters["default"] == posters["drop"]
     assert posters["drop"] != posters["keep"]
+
+
+# Modules that a warm run (cached coordinates and prepared bundle) must not
+# import. pyproj is not here: get_crop_limits projects the map center with it,
+# and the bundle holds a pickled pyproj CRS.
+COLD_PATH_MODULES = frozenset({
+    "geopandas", "geopy", "matplotlib.pyplot", "networkx", "osmnx", "pandas", "pyogrio",
+    "requests", "scipy", "shapely", "street_network", "tqdm", "urllib3",
+})
+
+# Runs the CLI (argv[1] is the script) with the network off, then prints the
+# names of the loaded modules as JSON on the last stdout line.
+WARM_RUN = """
+import json, os, runpy, socket, sys
+
+def refuse(*_args, **_kwargs):
+    raise AssertionError("network access attempted")
+
+socket.getaddrinfo = refuse
+socket.create_connection = refuse
+script = sys.argv[1]
+sys.path.insert(0, os.path.dirname(script))
+sys.argv = sys.argv[1:]
+runpy.run_path(script, run_name="__main__")
+print(json.dumps(sorted(sys.modules)))
+"""
+
+
+def test_warm_render_does_not_import_cold_path_modules(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    """A fresh process that renders from the cache imports no fetch/build-path module."""
+    env.cache_coordinates()
+    env.fake_osm()
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "-W", "1", "-H", "1")
+    assert env.run(*args) == 0  # builds the prepared bundle
+    capsys.readouterr()
+
+    result = subprocess.run(
+        [sys.executable, "-c", WARM_RUN, str(REPO_ROOT / "create_map_poster.py"), *args],
+        cwd=env.work,
+        env={**os.environ, "CACHE_DIR": str(env.cache)},
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "✓ Using cached prepared render data" in result.stdout
+    assert "✓ Done! Poster saved as" in result.stdout
+    modules = set(json.loads(result.stdout.splitlines()[-1]))
+    assert sorted(modules & COLD_PATH_MODULES) == []

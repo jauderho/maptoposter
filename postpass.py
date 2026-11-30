@@ -88,7 +88,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final, cast
 
 import overpass_fallback
-import street_network
+lazy import street_network
 
 lazy import geopandas as gpd
 lazy import requests
@@ -319,7 +319,8 @@ class Client:
     """
 
     url: str
-    post: Callable[..., requests.Response] | None = None
+    # A string: dataclass reads the annotations, and requests is a lazy import.
+    post: "Callable[..., requests.Response] | None" = None
     sleep: Callable[[float], None] = _default_sleep
     wall: Callable[[], datetime] = field(default=lambda: datetime.now(UTC))
     failures: int = 0

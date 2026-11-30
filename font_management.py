@@ -7,7 +7,9 @@ import logging
 import re
 from pathlib import Path
 
-import requests
+# PEP 810 lazy import: only download_google_font uses it, so loading the local
+# Roboto fonts (the warm render path) does not import requests and urllib3.
+lazy import requests
 
 logger = logging.getLogger(__name__)
 

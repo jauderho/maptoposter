@@ -113,10 +113,13 @@ import math
 import os
 import pickle
 import shutil
+import struct
 import sys
+import threading
 import time
 import traceback
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+import zlib
+from concurrent.futures import as_completed
 from datetime import datetime
 from pathlib import Path
 from collections.abc import Callable, Mapping
@@ -136,6 +139,11 @@ lazy from geopy.geocoders import Nominatim
 lazy from osmnx._errors import InsufficientResponseError
 lazy from pyproj import Transformer
 lazy from shapely.geometry import box
+# Also lazy: modules that only the fetch/build path uses. tqdm and
+# ProcessPoolExecutor are imported where they are used, not here: the __main__
+# block uses them, and flake8 (F851) flags a lazy name used at module level.
+lazy from concurrent.futures import ThreadPoolExecutor
+lazy import street_network
 
 import matplotlib
 
@@ -148,23 +156,22 @@ matplotlib.use("Agg")  # noqa: E402 - must be set before importing pyplot; also 
 matplotlib.rcParams["path.simplify_threshold"] = 1.0
 
 import matplotlib.colors as mcolors  # noqa: E402
-import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 from numpy.typing import NDArray  # noqa: E402
 from lat_lon_parser import parse  # noqa: E402
 from matplotlib.axes import Axes  # noqa: E402
+from matplotlib.backends.backend_agg import FigureCanvasAgg  # noqa: E402
 from matplotlib.collections import LineCollection, PathCollection  # noqa: E402
 from matplotlib.figure import Figure  # noqa: E402
 from matplotlib.font_manager import FontProperties  # noqa: E402
 from matplotlib.path import Path as MplPath  # noqa: E402
 from matplotlib.transforms import Bbox  # noqa: E402
-from PIL import Image, PngImagePlugin  # noqa: E402
-from tqdm import tqdm  # noqa: E402
+from PIL import Image  # noqa: E402
+from zlib_ng import zlib_ng  # noqa: E402
 
 import font_management  # noqa: E402
 import overpass_fallback  # noqa: E402
 import postpass  # noqa: E402
-import street_network  # noqa: E402
 from font_management import load_fonts  # noqa: E402
 
 if TYPE_CHECKING:
@@ -530,6 +537,12 @@ def cache_set(key: str, value: object) -> None:
     """
     Store an object in the cache.
 
+    Atomic: the pickle goes to a temporary file in the cache directory, which
+    then replaces the entry (os.replace). A crash or a failed dump never
+    leaves a partial entry that cache_get would then fail on, and a reader
+    never sees a half-written file. No fsync: the cache can always be
+    rebuilt, so durability on power loss is not worth the cost.
+
     Args:
         key: Cache key identifier
         value: Object to cache (must be picklable)
@@ -540,9 +553,16 @@ def cache_set(key: str, value: object) -> None:
     try:
         if not Path(CACHE_DIR).exists():
             Path(CACHE_DIR).mkdir(parents=True, exist_ok=True)
-        path = _cache_path(key)
-        with Path(path).open("wb") as f:
-            pickle.dump(value, f, protocol=pickle.HIGHEST_PROTOCOL)
+        path = Path(_cache_path(key))
+        # Unique per process and thread; not a .pkl name, so never read as an entry.
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            with tmp.open("wb") as f:
+                pickle.dump(value, f, protocol=pickle.HIGHEST_PROTOCOL)
+            tmp.replace(path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
     except Exception as e:
         raise CacheError(f"Cache write failed: {e}") from e
 
@@ -1058,8 +1078,9 @@ def fetch_layers(point: tuple[float, float], dist: float, layers_config: LayersC
     # multiple threads can deadlock Python's per-module import lock. `ox` is a
     # lazy import: this attribute access reifies it (imports osmnx and its
     # chain) here, before the pool starts. It is a no-op cost-wise once cached
-    # in sys.modules.
-    _ = ox.__name__
+    # in sys.modules. street_network (also lazy, used by fetch_streets) likewise.
+    _ = ox.__name__, street_network.__name__
+    from tqdm import tqdm
 
     polygon_layers = layers_config["polygon_layers"]
     line_layers = layers_config["line_layers"]
@@ -1317,6 +1338,8 @@ def _ensure_water_polygons_zip() -> Path:
         zip_path,
     )
 
+    from tqdm import tqdm
+
     part_path = zip_path.with_name(zip_path.name + ".part")
     try:
         with requests.get(WATER_POLYGONS_URL, stream=True, timeout=60) as resp:
@@ -1506,6 +1529,17 @@ def _save_png_rgb(fig: Figure, output_file: str, facecolor: str, bbox: Bbox, dpi
     is lossless. An RGB PNG encodes faster and is smaller than matplotlib's
     RGBA PNG. Same single draw pass and crop as savefig(bbox_inches=bbox), and
     the same pixels, dpi and "Software" text chunk as matplotlib's PNG writer.
+
+    Encoded here with zlib, not with Pillow's PNG encoder: every row has PNG filter
+    type 0 (None), then one zlib stream at PNG_COMPRESS_LEVEL. Pillow picks a
+    filter per row (adaptive), which costs time and on these posters (flat
+    areas, thin anti-aliased lines) gives larger files. Tokyo -d 18000, noir,
+    encode after the draw: 0.31 s CPU and 13.6 MB with Pillow, 0.23 s and
+    8.7 MB here (zlib 1.2.12). The pixels are the same.
+
+    The zlib stream comes from zlib-ng (the zlib_ng package), not from the
+    zlib module: same format, about half the CPU time at level 1 (Tokyo:
+    0.20 s -> 0.10 s), files about 30% larger (8.7 MB -> 11.4 MB).
     """
     buf = io.BytesIO()
     fig.savefig(buf, format="raw", facecolor=facecolor, bbox_inches=bbox, dpi=dpi)
@@ -1515,10 +1549,34 @@ def _save_png_rgb(fig: Figure, output_file: str, facecolor: str, bbox: Bbox, dpi
     raw = buf.getvalue()
     if len(raw) != width * height * 4:
         raise RuntimeError(f"raw buffer is {len(raw)} bytes, expected {width}x{height} RGBA")
-    image = Image.frombuffer("RGBA", (width, height), raw, "raw", "RGBA", 0, 1).convert("RGB")
-    info = PngImagePlugin.PngInfo()
-    info.add_text("Software", f"Matplotlib version{matplotlib.__version__}, https://matplotlib.org/")
-    image.save(output_file, format="png", dpi=(dpi, dpi), pnginfo=info, compress_level=PNG_COMPRESS_LEVEL)
+    # Pillow drops alpha about 6x faster than a strided numpy copy.
+    rgb = np.asarray(Image.frombuffer("RGBA", (width, height), raw, "raw", "RGBA", 0, 1).convert("RGB"))
+    del raw, buf
+    # One scanline per row: the filter type byte (0), then the RGB bytes.
+    scanlines = np.empty((height, 1 + 3 * width), dtype=np.uint8)
+    scanlines[:, 0] = 0
+    scanlines[:, 1:] = rgb.reshape(height, 3 * width)
+    del rgb
+    idat = zlib_ng.compress(scanlines, PNG_COMPRESS_LEVEL)
+    del scanlines
+    software = f"Matplotlib version{matplotlib.__version__}, https://matplotlib.org/"
+    pixels_per_meter = int(dpi / 0.0254 + 0.5)  # Same rounding as Pillow's pHYs chunk.
+    with Path(output_file).open("wb") as f:
+        f.write(_PNG_SIGNATURE)
+        f.write(_png_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)))  # 8-bit RGB
+        f.write(_png_chunk(b"tEXt", b"Software\0" + software.encode("latin-1")))
+        f.write(_png_chunk(b"pHYs", struct.pack(">IIB", pixels_per_meter, pixels_per_meter, 1)))  # 1: per meter
+        f.write(_png_chunk(b"IDAT", idat))
+        f.write(_png_chunk(b"IEND", b""))
+
+
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+
+def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
+    """One PNG chunk: length, type, data and the CRC-32 of type and data."""
+    crc = zlib.crc32(data, zlib.crc32(chunk_type))
+    return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
 
 
 def _flat_roads(segments: list[np.ndarray], classes: list[str]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -1791,7 +1849,11 @@ def render_poster(
     logger.info("Rendering '%s' poster for %s, %s...", theme.get("name", "theme"), city, country)
     logger.debug("Render: format=%s size=%sx%s in output=%s", output_format, width, height, output_file)
 
-    fig, ax = plt.subplots(figsize=(width, height), facecolor=theme["bg"])
+    # A Figure on an Agg canvas, not pyplot: same figure as plt.subplots with
+    # the Agg backend, without importing pyplot or keeping a figure manager.
+    fig = Figure(figsize=(width, height), facecolor=theme["bg"])
+    FigureCanvasAgg(fig)
+    ax = fig.add_subplot()
     ax.set_facecolor(theme["bg"])
     ax.set_position((0.0, 0.0, 1.0, 1.0))
 
@@ -2049,7 +2111,6 @@ def render_poster(
             pad_inches=0.05,
         )
 
-    plt.close(fig)
     logger.info("✓ Done! Poster saved as %s", output_file)
     logger.debug("Render stage took %.2fs", time.perf_counter() - render_start)
 
@@ -2612,6 +2673,10 @@ Examples:
                 )
                 logger.info("✓ Rendered %s", output_file)
         elif args.all_themes:
+            from concurrent.futures import ProcessPoolExecutor
+
+            from tqdm import tqdm
+
             logger.info("Rendering %d themes in parallel...", len(themes_to_generate))
             # Load every theme JSON once in the parent process and pass the dict
             # itself to each worker, instead of a theme name each worker would
