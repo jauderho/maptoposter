@@ -30,6 +30,7 @@ from maptoposter import prepare
 from maptoposter import road_classes
 from maptoposter import themes as theme_lib
 from maptoposter.fetch import ocean
+from maptoposter.render import png as render_png
 
 ROAD_CLASSES = ("motorway", "primary", "secondary", "tertiary", "residential", "default")
 THEME_KEYS = ("bg", "text", "gradient_color", "water", "parks", *(f"road_{c}" for c in ROAD_CLASSES))
@@ -481,7 +482,7 @@ def test_save_png_rgb_matches_matplotlib_rgba_png(tmp_path: Path) -> None:
     fig.set_dpi(300)
     bbox = fig.get_tightbbox().padded(0.05)
     fig.savefig(tmp_path / "rgba.png", format="png", facecolor="#123456", bbox_inches=bbox, dpi=300)
-    cmp._save_png_rgb(fig, str(tmp_path / "rgb.png"), "#123456", bbox, 300)
+    render_png._save_png_rgb(fig, str(tmp_path / "rgb.png"), "#123456", bbox, 300)
 
     with Image.open(tmp_path / "rgba.png") as rgba_im, Image.open(tmp_path / "rgb.png") as rgb_im:
         assert rgb_im.mode == "RGB"
@@ -513,7 +514,7 @@ def test_save_png_rgb_writes_valid_chunks_with_matplotlib_metadata(tmp_path: Pat
     fig.set_dpi(300)
     bbox = fig.get_tightbbox().padded(0.05)
     fig.savefig(tmp_path / "rgba.png", format="png", facecolor="#123456", bbox_inches=bbox, dpi=300)
-    cmp._save_png_rgb(fig, str(tmp_path / "rgb.png"), "#123456", bbox, 300)
+    render_png._save_png_rgb(fig, str(tmp_path / "rgb.png"), "#123456", bbox, 300)
 
     chunks = _png_chunks((tmp_path / "rgb.png").read_bytes())
     assert [c[0] for c in chunks] == [b"IHDR", b"tEXt", b"pHYs", b"IDAT", b"IEND"]
@@ -535,10 +536,10 @@ def test_save_png_rgb_converts_in_row_steps(tmp_path: Path, monkeypatch: pytest.
     fig.set_dpi(300)
     bbox = fig.get_tightbbox().padded(0.05)
     fig.savefig(tmp_path / "rgba.png", format="png", facecolor="#123456", bbox_inches=bbox, dpi=300)
-    monkeypatch.setattr(cmp, "PNG_CONVERT_ROWS", 1_000_000)
-    cmp._save_png_rgb(fig, str(tmp_path / "one.png"), "#123456", bbox, 300)
-    monkeypatch.setattr(cmp, "PNG_CONVERT_ROWS", 7)
-    cmp._save_png_rgb(fig, str(tmp_path / "steps.png"), "#123456", bbox, 300)
+    monkeypatch.setattr(render_png, "PNG_CONVERT_ROWS", 1_000_000)
+    render_png._save_png_rgb(fig, str(tmp_path / "one.png"), "#123456", bbox, 300)
+    monkeypatch.setattr(render_png, "PNG_CONVERT_ROWS", 7)
+    render_png._save_png_rgb(fig, str(tmp_path / "steps.png"), "#123456", bbox, 300)
 
     assert (tmp_path / "steps.png").read_bytes() == (tmp_path / "one.png").read_bytes()
     with Image.open(tmp_path / "rgba.png") as rgba_im, Image.open(tmp_path / "steps.png") as rgb_im:
@@ -553,7 +554,7 @@ def test_save_png_rgb_writes_png_for_any_file_name(tmp_path: Path, name: str) ->
     fig.add_subplot().plot([0, 1], [0, 1])
     fig.set_dpi(300)
     bbox = fig.get_tightbbox().padded(0.05)
-    cmp._save_png_rgb(fig, str(tmp_path / name), "#123456", bbox, 300)
+    render_png._save_png_rgb(fig, str(tmp_path / name), "#123456", bbox, 300)
 
     with Image.open(tmp_path / name) as im:
         assert im.format == "PNG"

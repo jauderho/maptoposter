@@ -29,6 +29,7 @@ from maptoposter import layers as layers_lib
 from maptoposter import prepare
 from maptoposter import terrain
 from maptoposter import themes as theme_lib
+from maptoposter.render import png as render_png
 
 CRS = "EPSG:32633"
 LON, LAT = 13.4, 52.5
@@ -444,7 +445,7 @@ def _rendered_figure(
 ) -> Figure:
     """Run render_poster on a tiny fake bundle and return its figure instead of saving it."""
     figures: list[Figure] = []
-    monkeypatch.setattr(cmp, "_save_png_rgb", lambda fig, *_args: figures.append(fig))
+    monkeypatch.setattr(render_png, "_save_png_rgb", lambda fig, *_args: figures.append(fig))
     monkeypatch.setattr(cmp, "get_crop_limits", lambda *_args: ((0.0, 10.0), (0.0, 10.0)))
     coords, offsets, codes = prepare._flat_roads([np.array([[1.0, 1.0], [9.0, 9.0]])], ["primary"])
     prepared: prepare.PreparedData = {
