@@ -430,8 +430,10 @@ def _fade_render(location: str | None, fast: bool, geometry: str, bg: str = "#20
         if not fast:
             ax.images[-1].__class__ = AxesImage
     buf = io.BytesIO()
+    # The time stamp key: "Date" in SVG, "CreationDate" in PDF.
+    metadata = {"svg": {"Date": None}, "pdf": {"CreationDate": None}}.get(fmt)
     with matplotlib.rc_context({"svg.hashsalt": "fade", "pdf.compression": 0}):
-        fig.savefig(buf, format=fmt, dpi=dpi, facecolor=bg, metadata={"Date": None} if fmt in ("svg", "pdf") else None)
+        fig.savefig(buf, format=fmt, dpi=dpi, facecolor=bg, metadata=metadata)
     return buf.getvalue()
 
 
@@ -475,6 +477,12 @@ def test_fast_fade_uses_plain_drawing_for_other_renderers(monkeypatch: pytest.Mo
     fast = _fade_render("bottom", True, "integral", fmt=fmt, under=False)
     assert len(calls) == 1
     assert fast == _fade_render("bottom", False, "integral", fmt=fmt, under=False)
+
+
+def test_fade_render_has_no_creation_date() -> None:
+    """PDF and SVG bytes carry no time stamp, so two renders compare equal across a second boundary."""
+    assert b"CreationDate" not in _fade_render("bottom", True, "integral", fmt="pdf", under=False)
+    assert b"<dc:date>" not in _fade_render("bottom", True, "integral", fmt="svg", under=False)
 
 
 # --- PNG output ---
