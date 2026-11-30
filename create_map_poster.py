@@ -69,6 +69,8 @@ Switches (short forms in parentheses):
                               gives the output of earlier versions.
   --no-text                   Leave out the city, country and coordinates text and
                               the divider line. The OpenStreetMap attribution stays.
+  --gpx PATH                  Draw the tracks and routes of a GPX file on the map, in the
+                              theme's "route" color (else its "text" color). Repeatable.
   --list-themes               List available themes and exit.
   --verbose (-v)              Log DEBUG detail: coordinate source, compensated distance,
                               layers hash, cache hits/misses, CRS, feature counts,
@@ -127,7 +129,7 @@ import zlib
 from concurrent.futures import as_completed
 from datetime import datetime
 from pathlib import Path
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal, NotRequired, ReadOnly, TypedDict, cast, override
 
 # Heavy third-party modules: PEP 810 lazy imports. Each name is imported on its
@@ -149,7 +151,7 @@ lazy from shapely.geometry import box
 # block uses them, and flake8 (F851) flags a lazy name used at module level.
 lazy from concurrent.futures import ThreadPoolExecutor
 lazy import street_network
-# --svg-layers only (post-processing of the saved SVG file).
+# --svg-layers (post-processing of the saved SVG file) and --gpx only.
 lazy import xml.etree.ElementTree as ET
 
 import matplotlib
@@ -301,6 +303,8 @@ class Theme(TypedDict):
     rail: NotRequired[ReadOnly[str]]
     rail_core: NotRequired[ReadOnly[str]]
     ocean: NotRequired[ReadOnly[str]]
+    # Optional --gpx route color; falls back to "text".
+    route: NotRequired[ReadOnly[str]]
 
 
 class PolygonLayer(TypedDict):
@@ -1883,6 +1887,124 @@ def _add_road_artists(
     ax.add_collection(line_collection, autolim=False)
 
 
+# --gpx: namespaces of GPX 1.1 and 1.0; "" is a file without a namespace.
+GPX_NAMESPACES = frozenset({"http://www.topografix.com/GPX/1/1", "http://www.topografix.com/GPX/1/0", ""})
+# Route line width in points at the 12 in reference size (scaled like roads).
+ROUTE_LINEWIDTH = 2.0
+# Above roads (1) and line layers (~1.05), below the gradient fades (10) and text (11).
+ROUTE_ZORDER = 9
+
+
+class GpxError(ValueError):
+    """A --gpx file that cannot be used. The message names the file and is one line."""
+
+
+def load_gpx(path: str) -> list[NDArray[np.float64]]:
+    """
+    Parse one GPX file into polylines of (lat, lon) points.
+
+    Each track segment (trk/trkseg/trkpt) and each route (rte/rtept) gives one
+    (N, 2) float64 array with N >= 2; a one-point segment is skipped (it draws
+    no line). Waypoints (wpt) are ignored. GPX 1.1, GPX 1.0 and files without a
+    namespace are accepted.
+
+    The file is untrusted input. A DOCTYPE declaration is rejected when expat
+    reports its start, before its internal subset is read, so no entity is
+    defined or expanded ("billion laughs"); a GPX file never needs one. expat
+    does not fetch external entities.
+
+    Raises:
+        GpxError: The file cannot be read, is not GPX XML, has a DOCTYPE, has a
+            point with a missing, non-numeric, non-finite or out-of-range lat/lon,
+            or has no track segment or route with two or more points.
+    """
+    try:
+        data = Path(path).read_bytes()
+    except OSError as e:
+        raise GpxError(f"GPX file '{path}': cannot read it: {e.strerror or e}") from e
+
+    class _NoDoctypeBuilder(ET.TreeBuilder):
+        def doctype(self, name: str, pubid: str | None, system: str | None) -> None:
+            raise GpxError(f"GPX file '{path}': DOCTYPE declarations are not allowed")
+
+    parser = ET.XMLParser(target=_NoDoctypeBuilder())
+    try:
+        parser.feed(data)
+        root: ET.Element = parser.close()
+    except ET.ParseError as e:
+        raise GpxError(f"GPX file '{path}': not valid XML: {e}") from e
+
+    ns, _, local = root.tag.rpartition("}")
+    ns = ns.removeprefix("{")
+    if local != "gpx" or ns not in GPX_NAMESPACES:
+        raise GpxError(f"GPX file '{path}': not a GPX 1.0 or 1.1 file (root element {root.tag[:80]!r})")
+    p = f"{{{ns}}}" if ns else ""
+    polylines = [seg.findall(f"{p}trkpt") for seg in root.iterfind(f"{p}trk/{p}trkseg")]
+    polylines += [rte.findall(f"{p}rtept") for rte in root.iterfind(f"{p}rte")]
+    if not any(polylines):
+        raise GpxError(f"GPX file '{path}': no track or route points")
+
+    routes: list[NDArray[np.float64]] = []
+    for points in polylines:
+        coords = np.empty((len(points), 2), dtype=np.float64)
+        for i, point in enumerate(points):
+            for j, (name, limit) in enumerate((("lat", 90.0), ("lon", 180.0))):
+                raw = point.get(name)
+                if raw is None:
+                    raise GpxError(f"GPX file '{path}': a point has no {name} attribute")
+                try:
+                    value = float(raw)
+                except ValueError:
+                    raise GpxError(f"GPX file '{path}': {name} {raw[:40]!r} is not a number") from None
+                if not math.isfinite(value) or abs(value) > limit:
+                    raise GpxError(f"GPX file '{path}': {name} {raw[:40]!r} is out of range")
+                coords[i, j] = value
+        if len(coords) >= 2:
+            routes.append(coords)
+    if not routes:
+        raise GpxError(f"GPX file '{path}': no track segment or route with two or more points")
+    return routes
+
+
+def _add_route_artists(
+    ax: Axes,
+    routes: list[NDArray[np.float64]],
+    crs: Any,
+    theme: Theme,
+    scale_factor: float,
+    xlim: tuple[float, float],
+    ylim: tuple[float, float],
+    gid: str | None = None,
+) -> None:
+    """
+    Add the --gpx routes ((lat, lon) arrays from load_gpx) as one LineCollection at ROUTE_ZORDER.
+
+    Color: theme "route", else theme "text". Logs a warning when no route point
+    is inside xlim/ylim (the map area); the routes are still drawn.
+    """
+    lat = np.concatenate([route[:, 0] for route in routes])
+    lon = np.concatenate([route[:, 1] for route in routes])
+    x, y = Transformer.from_crs("EPSG:4326", crs, always_xy=True).transform(lon, lat)
+    x = np.asarray(x, dtype=np.float64)
+    y = np.asarray(y, dtype=np.float64)
+    inside = (x >= xlim[0]) & (x <= xlim[1]) & (y >= ylim[0]) & (y <= ylim[1])
+    if not inside.any():
+        logger.warning("⚠ No GPX route point is inside the map area; check the map center and --distance.")
+    segments = np.split(np.column_stack((x, y)), np.cumsum([len(route) for route in routes])[:-1])
+    ax.add_collection(
+        LineCollection(
+            segments,
+            colors=theme.get("route") or theme["text"],
+            linewidths=ROUTE_LINEWIDTH * scale_factor,
+            capstyle="round",
+            joinstyle="round",
+            zorder=ROUTE_ZORDER,
+            gid=gid,
+        ),
+        autolim=False,
+    )
+
+
 def render_poster(
     prepared: PreparedData,
     theme: Theme,
@@ -1904,6 +2026,7 @@ def render_poster(
     road_twins: RoadTwins = "drop",
     no_text: bool = False,
     svg_layers: bool = False,
+    routes: list[NDArray[np.float64]] | None = None,
 ) -> None:
     """
     Render a complete map poster (roads, polygon/line layers, typography) from
@@ -1938,6 +2061,7 @@ def render_poster(
         svg_layers: SVG only: one Inkscape layer (labelled <g>, stable id) per
             drawn layer (each road class, polygon and line layer, fade and text).
             Ignored for png and pdf.
+        routes: Optional --gpx polylines of (lat, lon) points (load_gpx); see _add_route_artists.
     """
     # --svg-layers: gid (SVG group id) and layer label of each artist.
     svg_layers = svg_layers and output_format.lower() == "svg"
@@ -2059,6 +2183,10 @@ def render_poster(
     ax.set_aspect("equal", adjustable="box")
     ax.set_xlim(crop_xlim)
     ax.set_ylim(crop_ylim)
+
+    # Layer 2c: --gpx routes
+    if routes:
+        _add_route_artists(ax, routes, prepared["crs"], theme, scale_factor, crop_xlim, crop_ylim, svg_gid("route", "Route"))
 
     # Layer 3: Gradients (Top and Bottom)
     create_gradient_fade(ax, theme["gradient_color"], location="bottom", zorder=10)
@@ -2280,6 +2408,7 @@ def _render_worker(
     road_twins: RoadTwins,
     no_text: bool,
     svg_layers: bool = False,
+    routes: list[NDArray[np.float64]] | None = None,
 ) -> str:
     """
     Module-level worker for ProcessPoolExecutor (--all-themes).
@@ -2323,6 +2452,7 @@ def _render_worker(
         road_twins=road_twins,
         no_text=no_text,
         svg_layers=svg_layers,
+        routes=routes,
     )
     return output_file
 
@@ -2349,6 +2479,7 @@ def _dry_run_report(
     layers_config: LayersConfig,
     point: tuple[float, float] | None,
     compensated_dist: float,
+    gpx_routes: Sequence[tuple[str, list[NDArray[np.float64]]]] = (),
 ) -> None:
     """
     Log what a real run would do, without network access or any writes.
@@ -2366,6 +2497,8 @@ def _dry_run_report(
     logger.info("Road render: %s", args.road_render)
     logger.info("Road twins: %s", args.road_twins)
     logger.info("No text: %s", "yes (attribution only)" if args.no_text else "no")
+    for gpx_path, file_routes in gpx_routes:
+        logger.info("GPX: %s (%d lines, %d points)", gpx_path, len(file_routes), sum(len(r) for r in file_routes))
     if args.font_family:
         logger.info("Font: Google Font '%s' would be loaded (downloaded into %s if not cached)", args.font_family, font_management.FONTS_CACHE_DIR)
 
@@ -2611,6 +2744,12 @@ Examples:
         help="Leave out the city, country and coordinates text and the divider line (the OpenStreetMap attribution stays)",
     )
     parser.add_argument(
+        "--gpx",
+        action="append",
+        metavar="PATH",
+        help='GPX file whose tracks and routes are drawn on the map (theme color "route", else "text"); repeatable',
+    )
+    parser.add_argument(
         "--display-city",
         "-dc",
         type=str,
@@ -2717,6 +2856,16 @@ Examples:
             sys.exit(1)
         themes_to_generate = [args.theme]
 
+    # Parse --gpx files before any fetch, so a bad file fails early.
+    gpx_routes: list[tuple[str, list[NDArray[np.float64]]]] = []
+    for gpx_path in args.gpx or []:
+        try:
+            gpx_routes.append((gpx_path, load_gpx(gpx_path)))
+        except GpxError as e:
+            logger.error("Error: %s", e)
+            sys.exit(1)
+    routes = [route for _, file_routes in gpx_routes for route in file_routes] or None
+
     print("=" * 50)
     print("City Map Poster Generator")
     print("=" * 50)
@@ -2741,7 +2890,7 @@ Examples:
                 dry_cached = cache_get(_coords_key(args.city, args.country))
                 if dry_cached:
                     dry_point = cast("tuple[float, float]", dry_cached)
-            _dry_run_report(args, themes_to_generate, load_layers_config(), dry_point, compensated_dist)
+            _dry_run_report(args, themes_to_generate, load_layers_config(), dry_point, compensated_dist, gpx_routes)
             print("\n" + "=" * 50)
             print("✓ Dry run complete (nothing fetched or written)")
             print("=" * 50)
@@ -2828,6 +2977,7 @@ Examples:
                     road_twins=args.road_twins,
                     no_text=args.no_text,
                     svg_layers=args.svg_layers,
+                    routes=routes,
                 )
                 logger.info("✓ Rendered %s", output_file)
         elif args.all_themes:
@@ -2866,6 +3016,7 @@ Examples:
                             args.road_twins,
                             args.no_text,
                             args.svg_layers,
+                            routes,
                         )
                     )
 
@@ -2900,6 +3051,7 @@ Examples:
                 road_twins=args.road_twins,
                 no_text=args.no_text,
                 svg_layers=args.svg_layers,
+                routes=routes,
             )
 
         print("\n" + "=" * 50)
