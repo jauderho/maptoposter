@@ -192,7 +192,7 @@ def test_stl_round_trip(tmp_path: Path) -> None:
     vertices, faces = model3d.mesh(np.random.default_rng(2).uniform(2.0, 5.0, (4, 6)), 12.0, 8.0)
     triangles = vertices[faces]
     path = tmp_path / "out" / "model.stl"
-    size = model3d.write_stl(path, triangles)
+    size = model3d.write_stl(path, vertices, faces)
     data = path.read_bytes()
     assert size == len(data) == 84 + 50 * len(faces)
     assert data[:80] == model3d.STL_HEADER and len(model3d.STL_HEADER) == 80
@@ -206,6 +206,22 @@ def test_stl_round_trip(tmp_path: Path) -> None:
     assert list(tmp_path.joinpath("out").iterdir()) == [path]
 
 
+def test_stl_chunks_match_one_chunk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    vertices, faces = model3d.mesh(np.random.default_rng(3).uniform(2.0, 5.0, (5, 7)), 12.0, 8.0)
+    one = tmp_path / "one.stl"
+    model3d.write_stl(one, vertices, faces)
+    chunk = 7
+    assert len(faces) % chunk != 0, "the last chunk is partial"
+    monkeypatch.setattr(model3d, "STL_CHUNK_FACES", chunk)
+    many = tmp_path / "many.stl"
+    size = model3d.write_stl(many, vertices, faces)
+    assert many.read_bytes() == one.read_bytes()
+    assert size == 84 + 50 * len(faces)
+    _, records = model3d.read_stl(many)
+    assert len(records) == len(faces)
+    np.testing.assert_allclose(records["normal"], model3d.facet_normals(vertices[faces]), atol=1e-6)
+
+
 def test_failed_stl_write_leaves_no_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def broken_replace(*_args: object) -> None:
         raise OSError("disk full")
@@ -213,7 +229,7 @@ def test_failed_stl_write_leaves_no_file(tmp_path: Path, monkeypatch: pytest.Mon
     monkeypatch.setattr(os, "replace", broken_replace)
     vertices, faces = model3d.mesh(np.full((2, 2), 3.0), 1.0, 1.0)
     with pytest.raises(OSError, match="disk full"):
-        model3d.write_stl(tmp_path / "model.stl", vertices[faces])
+        model3d.write_stl(tmp_path / "model.stl", vertices, faces)
     assert list(tmp_path.iterdir()) == []
 
 
