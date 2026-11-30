@@ -144,7 +144,7 @@ import zlib
 from concurrent.futures import as_completed
 from datetime import datetime
 from pathlib import Path
-from collections.abc import Callable, Mapping, Sequence, Set as AbstractSet
+from collections.abc import Buffer, Callable, Mapping, Sequence, Set as AbstractSet
 from typing import TYPE_CHECKING, Any, Literal, NotRequired, ReadOnly, TypedDict, cast, override
 
 # Heavy third-party modules: PEP 810 lazy imports. Each name is imported on its
@@ -1676,6 +1676,27 @@ def prepare_render_data(
 # only trades a slightly larger file for materially faster encoding.
 PNG_COMPRESS_LEVEL = 1
 
+# Rows per RGBA -> RGB step in _save_png_rgb: the RGB copy of a step is
+# small next to the full image (256 rows x 7200 px is 5.5 MB) and stays in
+# the CPU cache, so the steps are also a little faster than one full convert.
+PNG_CONVERT_ROWS = 256
+
+
+class _RawView(io.BytesIO):
+    """
+    File for savefig(format="raw"): keeps a view of the Agg buffer, not a copy.
+
+    matplotlib's print_raw writes the whole buffer in one write() call; the
+    view keeps the buffer alive after the renderer is dropped.
+    """
+
+    view = memoryview(b"")
+
+    @override
+    def write(self, buffer: Buffer, /) -> int:
+        self.view = memoryview(buffer)
+        return self.view.nbytes
+
 
 def _save_png_rgb(fig: Figure, output_file: str, facecolor: str, bbox: Bbox, dpi: int) -> None:
     """
@@ -1696,23 +1717,32 @@ def _save_png_rgb(fig: Figure, output_file: str, facecolor: str, bbox: Bbox, dpi
     The zlib stream comes from zlib-ng (the zlib_ng package), not from the
     zlib module: same format, about half the CPU time at level 1 (Tokyo:
     0.20 s -> 0.10 s), files about 30% larger (8.7 MB -> 11.4 MB).
+
+    Memory: the scanlines are the only full-size copy. savefig(format="raw")
+    gives a view of the Agg buffer (_RawView, no copy), Pillow converts it to
+    RGB in steps of PNG_CONVERT_ROWS rows into the scanlines, then the view
+    is released before the compress. The stream is compressed in one call:
+    a zlib-ng compressobj fed in steps gives different (valid) bytes.
+    Tokyo -d 18000 peak RSS: 543 MB -> 388 MB, --dpi 600: 1.64 GB -> 0.93 GB.
     """
-    buf = io.BytesIO()
+    buf = _RawView()
     fig.savefig(buf, format="raw", facecolor=facecolor, bbox_inches=bbox, dpi=dpi)
     # The pixel size the Agg canvas used for the cropped figure: same rounding
     # as matplotlib's FigureCanvasBase.get_width_height (truncate, +1e-8 tolerance).
     width, height = int(bbox.width * dpi + 1e-8), int(bbox.height * dpi + 1e-8)
-    raw = buf.getvalue()
-    if len(raw) != width * height * 4:
-        raise RuntimeError(f"raw buffer is {len(raw)} bytes, expected {width}x{height} RGBA")
-    # Pillow drops alpha about 6x faster than a strided numpy copy.
-    rgb = np.asarray(Image.frombuffer("RGBA", (width, height), raw, "raw", "RGBA", 0, 1).convert("RGB"))
-    del raw, buf
+    if buf.view.nbytes != width * height * 4:
+        raise RuntimeError(f"raw buffer is {buf.view.nbytes} bytes, expected {width}x{height} RGBA")
+    raw = np.frombuffer(buf.view, dtype=np.uint8).reshape(height, 4 * width)  # No copy.
+    del buf
     # One scanline per row: the filter type byte (0), then the RGB bytes.
     scanlines = np.empty((height, 1 + 3 * width), dtype=np.uint8)
     scanlines[:, 0] = 0
-    scanlines[:, 1:] = rgb.reshape(height, 3 * width)
-    del rgb
+    for top in range(0, height, PNG_CONVERT_ROWS):
+        rows = min(PNG_CONVERT_ROWS, height - top)
+        rgba = Image.frombuffer("RGBA", (width, rows), raw[top:top + rows], "raw", "RGBA", 0, 1)
+        # Pillow drops alpha about 6x faster than a strided numpy copy.
+        scanlines[top:top + rows, 1:] = np.asarray(rgba.convert("RGB")).reshape(rows, 3 * width)
+    del raw, rgba
     idat = zlib_ng.compress(scanlines, PNG_COMPRESS_LEVEL)
     del scanlines
     software = f"Matplotlib version{matplotlib.__version__}, https://matplotlib.org/"
