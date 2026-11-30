@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
     types: [opened, synchronize, reopened]
 
+permissions:
+  contents: read
+
 env:
   MAX_LINE_LENGTH: 160
 
