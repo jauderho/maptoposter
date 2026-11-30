@@ -120,7 +120,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # Same formula as the create_map_poster.py __main__ block.
     dist = args.distance * (max(args.height, args.width) / min(args.height, args.width)) / 4
-    # Same key formats as create_map_poster._streets_key / _graph_key.
+    # Same key formats as maptoposter.cache._streets_key / _graph_key.
     street_pkls = {
         "streets": f"streets_v1_{args.lat}_{args.lon}_{dist}.pkl",
         "graph": f"graph_{args.lat}_{args.lon}_{dist}.pkl",
@@ -170,10 +170,11 @@ def main(argv: list[str] | None = None) -> int:
             cmp = importlib.import_module("create_map_poster")
             import_wall, import_cpu = time.perf_counter() - w0, time.process_time() - c0
             log(v, f"import: wall={import_wall:.3f}s cpu={import_cpu:.3f}s")
+            pickle_cache = importlib.import_module("maptoposter.cache")
 
             def cached_only(pt: tuple[float, float], d: float, tags: dict[str, object], name: str) -> object:
                 # Same key as fetch_features; a miss means "no features", no network retry waits.
-                return cmp.cache_get(f"{name}_{pt[0]}_{pt[1]}_{d}_{'_'.join(tags)}")
+                return pickle_cache.cache_get(f"{name}_{pt[0]}_{pt[1]}_{d}_{'_'.join(tags)}")
 
             setattr(cmp, "fetch_features", cached_only)
             point = (args.lat, args.lon)
@@ -183,7 +184,7 @@ def main(argv: list[str] | None = None) -> int:
             prep: tuple[list[float], list[float]] = ([], [])
             rend: tuple[list[float], list[float]] = ([], [])
             for i in range(args.reps):
-                for f in cache_tmp.glob(f"{cmp.PREPARED_CACHE_VERSION}_*.pkl"):
+                for f in cache_tmp.glob(f"{pickle_cache.PREPARED_CACHE_VERSION}_*.pkl"):
                     f.unlink()
                 w0, c0 = time.perf_counter(), time.process_time()
                 prepared = cmp.prepare_render_data(point, dist, layers)

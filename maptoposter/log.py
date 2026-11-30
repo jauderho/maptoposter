@@ -23,6 +23,7 @@ _PROGRAM_LOGGERS: tuple[str, ...] = (
     "maptoposter.fetch.overpass",
     "maptoposter.fetch.postpass",
     "maptoposter.terrain",
+    "maptoposter.cache",
 )
 
 

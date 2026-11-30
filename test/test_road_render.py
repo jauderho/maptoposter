@@ -14,6 +14,7 @@ from numpy.typing import NDArray
 from pyproj import Transformer
 
 import create_map_poster as cmp
+from maptoposter import cache as pickle_cache
 from maptoposter import config
 
 M, L = int(MplPath.MOVETO), int(MplPath.LINETO)
@@ -463,13 +464,13 @@ def _random_network(seed: int) -> tuple[list[NDArray[np.float64]], list[str]]:
 def test_prepared_v4_bundle_round_trip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(config, "CACHE_DIR", tmp_path)
     prepared = _prepared(*_random_network(5))
-    cmp.cache_set("prepared_v4_test", prepared)
-    loaded = cmp.cache_get("prepared_v4_test")
+    pickle_cache.cache_set("prepared_v4_test", prepared)
+    loaded = pickle_cache.cache_get("prepared_v4_test")
     assert isinstance(loaded, dict) and loaded.keys() == prepared.keys()
     for key in ("road_coords", "road_offsets", "road_classes", "road_twins"):
         assert loaded[key].dtype == prepared[key].dtype and np.array_equal(loaded[key], prepared[key]), key
-    assert cmp.PREPARED_CACHE_VERSION == "prepared_v4"
-    assert cmp._prepared_key((1.0, 2.0), 3.0, "h", False).startswith("prepared_v4_")
+    assert pickle_cache.PREPARED_CACHE_VERSION == "prepared_v4"
+    assert pickle_cache._prepared_key((1.0, 2.0), 3.0, "h", False).startswith("prepared_v4_")
 
 
 @pytest.mark.parametrize("road_render", cmp.ROAD_RENDER_MODES)

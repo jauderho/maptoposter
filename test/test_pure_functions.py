@@ -23,6 +23,7 @@ from pyproj import Transformer
 from shapely.geometry import LineString, box
 
 import create_map_poster as cmp
+from maptoposter import cache as pickle_cache
 from maptoposter import config
 
 ROAD_CLASSES = ("motorway", "primary", "secondary", "tertiary", "residential", "default")
@@ -263,20 +264,20 @@ def test_load_layers_config_repo_file_has_layer_sections() -> None:
 def test_cache_round_trip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(config, "CACHE_DIR", tmp_path)
     value = {"a": [1, 2, 3], "b": ("x", 1.5)}
-    cmp.cache_set("key1", value)
-    assert cmp.cache_get("key1") == value
+    pickle_cache.cache_set("key1", value)
+    assert pickle_cache.cache_get("key1") == value
 
 
 def test_cache_get_missing_key_is_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(config, "CACHE_DIR", tmp_path)
-    assert cmp.cache_get("absent") is None
+    assert pickle_cache.cache_get("absent") is None
 
 
 def test_cache_get_corrupt_file_raises_cache_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(config, "CACHE_DIR", tmp_path)
     (tmp_path / "bad.pkl").write_bytes(b"this is not a pickle")
-    with pytest.raises(cmp.CacheError):
-        cmp.cache_get("bad")
+    with pytest.raises(pickle_cache.CacheError):
+        pickle_cache.cache_get("bad")
 
 
 # --- _polygon_paths / _line_segments projection ---
