@@ -476,9 +476,16 @@ map_poster/
 ├── create_map_poster.py    # Main script
 ├── maptoposter/            # Package
 │   ├── fonts.py            # Font loading and Google Fonts integration
+│   ├── themes.py           # Theme loading and the theme list
+│   ├── layers.py           # layers.json types, loader and embedded default
+│   ├── road_classes.py     # OSM highway tag → road class, base road widths
+│   ├── geocode.py          # City → lat/lon via Nominatim
+│   ├── gpx.py              # GPX file parser (--gpx)
 │   ├── terrain.py          # Elevation tiles (--topo)
 │   ├── model3d.py          # 3D-printable model (--format stl)
 │   └── fetch/
+│       ├── osm.py          # Street network and feature layer downloads
+│       ├── ocean.py        # OSM water-polygons dataset (--ocean)
 │       ├── street_network.py  # Road network from the Overpass response
 │       ├── overpass.py     # Overpass fallback endpoints, rate limits, circuit breaker
 │       └── postpass.py     # Opt-in Geofabrik Postpass fallback (SQL)
@@ -526,16 +533,16 @@ Warm runs (cached prepared bundle) skip stages 1-2 entirely — they never even 
 
 | Function | Purpose | Modify when... |
 |----------|---------|----------------|
-| `get_coordinates()` | City → lat/lon via Nominatim | Switching geocoding provider |
-| `fetch_layers()` | Concurrent OSM downloads (street network + every configured layer) | Changing how data is fetched/cached |
+| `geocode.get_coordinates()` | City → lat/lon via Nominatim | Switching geocoding provider |
+| `fetch.osm.fetch_layers()` | Concurrent OSM downloads (street network + every configured layer) | Changing how data is fetched/cached |
 | `maptoposter/fetch/street_network.py` | Builds the road network from the Overpass response, as `ox.graph_from_point(..., network_type='all')` would, without networkx | Changing which roads are kept (other network types need `ox.graph_from_point`) |
 | `prepare_render_data()` | Projection, road classification, polygon/line extraction; builds the cached bundle | Adding data that rendering needs |
 | `render_poster()` | Pure matplotlib rendering from the bundle | Changing visual output |
-| `_classify_highway()` | Road class label by OSM highway tag | Changing road hierarchy |
-| `_theme_road_colors()` / `_BASE_ROAD_WIDTHS` | Road class → color / width | Changing road styling or weights |
+| `road_classes._classify_highway()` | Road class label by OSM highway tag | Changing road hierarchy |
+| `_theme_road_colors()` / `road_classes._BASE_ROAD_WIDTHS` | Road class → color / width | Changing road styling or weights |
 | `create_gradient_fade()` | Top/bottom fade effect | Modifying gradient overlay |
-| `load_theme()` | JSON theme → dict | Adding new theme properties |
-| `load_layers_config()` | Loads `layers.json` (embedded fallback) | Changing layer config handling |
+| `themes.load_theme()` | JSON theme → dict | Adding new theme properties |
+| `layers.load_layers_config()` | Loads `layers.json` (embedded fallback) | Changing layer config handling |
 | `is_latin_script()` | Detects script for typography | Supporting new scripts |
 | `load_fonts()` | Load custom/default fonts | Changing font loading logic |
 
@@ -559,7 +566,7 @@ z=0     Background color
 ### OSM Highway Types → Road Hierarchy
 
 ```python
-# In _classify_highway() and _BASE_ROAD_WIDTHS
+# In maptoposter/road_classes.py: _classify_highway() and _BASE_ROAD_WIDTHS
 motorway, motorway_link     → Thickest (1.2), darkest
 trunk, primary              → Thick (1.0)
 secondary                   → Medium (0.8)
