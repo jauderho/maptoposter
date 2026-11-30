@@ -697,26 +697,24 @@ def _layers_config_hash(layers_config: Mapping[str, object]) -> str:
 def create_gradient_fade(ax: Axes, color: str, location: str = "bottom", zorder: float = 10) -> None:
     """
     Creates a fade effect at the top or bottom of the map.
-    """
-    vals = np.linspace(0, 1, 256).reshape(-1, 1)
-    gradient = np.hstack((vals, vals))
 
-    rgb = mcolors.to_rgb(color)
-    my_colors = np.zeros((256, 4))
-    my_colors[:, 0] = rgb[0]
-    my_colors[:, 1] = rgb[1]
-    my_colors[:, 2] = rgb[2]
+    The image is one column of 256 RGBA rows, one row per 8-bit alpha level,
+    drawn with nearest-neighbour resampling. Each pixel row then changes by at
+    most one level: no colour banding. A colormapped image with the default
+    interpolation gives steps of two levels and costs more CPU.
+    """
+    rgb = np.round(np.array(mcolors.to_rgb(color)) * 255)
+    gradient = np.empty((256, 1, 4), dtype=np.uint8)
+    gradient[:, :, :3] = rgb
 
     if location == "bottom":
-        my_colors[:, 3] = np.linspace(1, 0, 256)
+        gradient[:, 0, 3] = np.arange(255, -1, -1)
         extent_y_start: float = 0
         extent_y_end = 0.25
     else:
-        my_colors[:, 3] = np.linspace(0, 1, 256)
+        gradient[:, 0, 3] = np.arange(256)
         extent_y_start = 0.75
         extent_y_end = 1.0
-
-    custom_cmap = mcolors.ListedColormap(my_colors)
 
     xlim = ax.get_xlim()
     ylim = ax.get_ylim()
@@ -729,7 +727,7 @@ def create_gradient_fade(ax: Axes, color: str, location: str = "bottom", zorder:
         gradient,
         extent=(xlim[0], xlim[1], y_bottom, y_top),
         aspect="auto",
-        cmap=custom_cmap,
+        interpolation="nearest",
         zorder=zorder,
         origin="lower",
     )
