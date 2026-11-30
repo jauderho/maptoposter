@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Coordinate override** - `--latitude` and `--longitude` arguments to override the geocoded center point (existing from upstream PR #106, clarifies [#100](https://github.com/originalankur/maptoposter/issues/100))
   - Still requires `--city` and `--country` for display name
   - Useful for precise location control
+- **Road rendering options** - `--road-render {combined,separate}` and `--road-twins {drop,keep}` (see README, Road Rendering)
+  - Default `combined` + `drop`: one path per road class, each two-way street drawn once, thin roads slightly wider to keep the same visual weight
+  - Tokyo (`-d 18000`) render step: about 2.2 s → 0.9 s CPU; warm re-render in total 3.6 s → 1.8 s CPU (with `prepared_v4`)
+  - `--road-render separate --road-twins keep` gives the output of earlier versions
 
 - **Overpass fallback endpoints** - `overpass-api.de` stays the primary; failed requests go to `ovp.dresel.systems` (regional), `overpass.private.coffee` and `api.overpass.ch` (with `OVERPASS_CH_TOKEN`)
   - Per-endpoint concurrency and rate limits, `Retry-After` backoff, and a circuit breaker per run
@@ -43,6 +47,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `--all-themes` renders sequentially from memory when the prepared render cache was not written
 
 ### Changed
+- **Prepared render bundle `prepared_v4`** - road edges are stored as flat arrays (coordinates, offsets, class codes) with one reverse-twin flag per edge
+  - Tokyo (`-d 18000`): bundle 30.3 MB → 20.5 MB, load 0.61 s → 0.02 s CPU, write 1.25 s → 0.03 s CPU, memory added by the load 304 MB → 29 MB
+  - Old `prepared_v3_*` bundles are not read. The next run builds `prepared_v4` from the cached raw data, with no download. You can delete `cache/prepared_v3_*.pkl`
 - Updated `.gitignore` with poster outputs, Python build artifacts, IDE files, and OS-specific files
 - **Faster street network build** - `street_network.py` builds the road network directly from the Overpass response, without a networkx graph
   - Same roads, draw order and coordinates as `osmnx.graph_from_point`; the download still goes through osmnx (settings, rate limit, response cache)

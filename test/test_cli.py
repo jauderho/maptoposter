@@ -102,7 +102,7 @@ def test_dryrun_with_cached_coordinates_writes_nothing(env: _Env, capsys: pytest
     assert code == 0
     assert "Dry run" in out
     assert f"Coordinates: {POINT[0]}, {POINT[1]}" in out
-    assert "Prepared bundle: missing (prepared_v3)" in out
+    assert "Prepared bundle: missing (prepared_v4)" in out
     assert f"_{POINT[0]}_{POINT[1]}_" not in out, "no cache key (it has the coordinates) in the log"
     assert "Would fetch (network): street network" in out
     assert os.path.join("posters", "venice_noir_") in out
@@ -203,7 +203,7 @@ def test_verbose_emits_debug_lines_and_default_does_not(env: _Env, capsys: pytes
         "Layers config hash:",
         "cache miss: streets_v1",
         "cache miss: graph",
-        "cache miss: prepared_v3",
+        "cache miss: prepared_v4",
         "cache miss: feature layer",
         "Fetch stage took",
         "Prepare stage took",
@@ -276,3 +276,68 @@ def test_dryrun_counts_a_legacy_graph_pickle_as_cached_streets(env: _Env, capsys
     assert "Would fetch (network): street network" not in out
     assert not any(str(POINT[0]) in ln for ln in out.splitlines() if "Street network cache" in ln)
     assert env.snapshot() == before
+
+
+@pytest.mark.parametrize(("extra", "expected"), [((), "combined"), (("--road-render", "separate"), "separate")])
+def test_dryrun_reports_road_render(
+    env: _Env, capsys: pytest.CaptureFixture[str], extra: tuple[str, ...], expected: str
+) -> None:
+    env.cache_coordinates()
+    env.forbid_network()
+
+    assert env.run("-c", "Venice", "-C", "Italy", "-t", "noir", "--dryrun", *extra) == 0
+
+    assert f"Road render: {expected}\n" in capsys.readouterr().out
+
+
+def test_road_render_rejects_unknown_mode(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    assert env.run("-c", "Venice", "-C", "Italy", "--road-render", "fast", "--dryrun") == 2
+    assert "--road-render" in capsys.readouterr().err
+
+
+def test_road_render_combined_cli_render(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    """The flag reaches render_poster: combined and separate give different posters."""
+    env.cache_coordinates()
+    env.fake_osm()
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "-W", "1", "-H", "1")
+    posters: dict[str, bytes] = {}
+    for mode in ("separate", "combined"):
+        assert env.run(*args, "--road-render", mode) == 0
+        (poster,) = (env.work / "posters").glob("*.png")
+        posters[mode] = poster.read_bytes()
+        poster.unlink()
+    capsys.readouterr()
+    assert posters["separate"] != posters["combined"]
+
+
+@pytest.mark.parametrize(("extra", "expected"), [((), "drop"), (("--road-twins", "keep"), "keep")])
+def test_dryrun_reports_road_twins(
+    env: _Env, capsys: pytest.CaptureFixture[str], extra: tuple[str, ...], expected: str
+) -> None:
+    env.cache_coordinates()
+    env.forbid_network()
+
+    assert env.run("-c", "Venice", "-C", "Italy", "-t", "noir", "--dryrun", *extra) == 0
+
+    assert f"Road twins: {expected}\n" in capsys.readouterr().out
+
+
+def test_road_twins_rejects_unknown_mode(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    assert env.run("-c", "Venice", "-C", "Italy", "--road-twins", "merge", "--dryrun") == 2
+    assert "--road-twins" in capsys.readouterr().err
+
+
+def test_road_twins_drop_cli_render(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    """The flag reaches render_poster: drop and keep give different posters; drop is the default."""
+    env.cache_coordinates()
+    env.fake_osm()
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "-W", "1", "-H", "1")
+    posters: dict[str, bytes] = {}
+    for name, extra in (("default", ()), ("keep", ("--road-twins", "keep")), ("drop", ("--road-twins", "drop"))):
+        assert env.run(*args, *extra) == 0
+        (poster,) = (env.work / "posters").glob("*.png")
+        posters[name] = poster.read_bytes()
+        poster.unlink()
+    capsys.readouterr()
+    assert posters["default"] == posters["drop"]
+    assert posters["drop"] != posters["keep"]
