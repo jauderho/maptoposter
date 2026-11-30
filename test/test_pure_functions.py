@@ -32,6 +32,7 @@ from maptoposter import themes as theme_lib
 from maptoposter.fetch import ocean
 from maptoposter.render import fades
 from maptoposter.render import png as render_png
+from maptoposter.render import roads
 
 ROAD_CLASSES = ("motorway", "primary", "secondary", "tertiary", "residential", "default")
 THEME_KEYS = ("bg", "text", "gradient_color", "water", "parks", *(f"road_{c}" for c in ROAD_CLASSES))
@@ -108,7 +109,7 @@ def test_classify_highway_none_is_residential() -> None:
 
 def test_theme_road_colors_maps_all_classes() -> None:
     theme = cast("theme_lib.Theme", {f"road_{c}": f"#{i:06x}" for i, c in enumerate(ROAD_CLASSES)})
-    assert cmp._theme_road_colors(theme) == {c: f"#{i:06x}" for i, c in enumerate(ROAD_CLASSES)}
+    assert roads._theme_road_colors(theme) == {c: f"#{i:06x}" for i, c in enumerate(ROAD_CLASSES)}
 
 
 # --- _layers_config_hash ---

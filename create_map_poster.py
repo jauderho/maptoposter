@@ -139,7 +139,7 @@ from concurrent.futures import as_completed
 from datetime import datetime
 from pathlib import Path
 from collections.abc import Callable, Mapping, Sequence, Set as AbstractSet
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, cast
 
 # Heavy third-party modules: PEP 810 lazy imports. Each name is imported on its
 # first use, never at module import. Warm-path rule: the warm path (cached
@@ -181,7 +181,16 @@ from maptoposter.log import _init_worker_logging, configure_logging
 from maptoposter.prepare import PreparedData, prepare_render_data
 from maptoposter.render import png
 from maptoposter.render.fades import create_gradient_fade
-from maptoposter.road_classes import ROAD_CLASSES, _BASE_ROAD_WIDTHS
+from maptoposter.render.roads import (
+    ROAD_RENDER_MODES,
+    ROAD_TWIN_MODES,
+    RoadRender,
+    RoadTwins,
+    _add_road_artists,
+    _combined_road_paths,
+    _road_layer_id,
+)
+from maptoposter.road_classes import ROAD_CLASSES
 from maptoposter.themes import Theme, get_available_themes, list_themes, load_theme
 
 import matplotlib
@@ -203,7 +212,6 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg  # noqa: E402
 from matplotlib.collections import LineCollection, PathCollection  # noqa: E402
 from matplotlib.figure import Figure  # noqa: E402
 from matplotlib.font_manager import FontProperties  # noqa: E402
-from matplotlib.path import Path as MplPath  # noqa: E402
 
 from maptoposter import fonts as font_management  # noqa: E402
 from maptoposter.fetch import overpass as overpass_fallback  # noqa: E402
@@ -223,37 +231,6 @@ logger = logging.getLogger("create_map_poster")
 
 FONTS_DIR = "fonts"
 POSTERS_DIR = "posters"
-
-# --road-render modes. "separate": one LineCollection with one path per edge,
-# in edge order (classes interleaved). "combined": one compound path per road
-# class (see _combined_road_paths); faster, but not pixel-identical.
-type RoadRender = Literal["separate", "combined"]
-ROAD_RENDER_MODES: tuple[RoadRender, ...] = ("separate", "combined")
-# Class draw order of "combined" mode: minor roads first, major roads on top.
-# "default" goes under "residential" (same width; residential is the more
-# specific class).
-_COMBINED_ROAD_ORDER: tuple[str, ...] = ("default", "residential", "tertiary", "secondary", "primary", "motorway")
-# --road-twins modes. The street network has one edge per direction of a
-# two-way street (u->v and v->u, same coordinates reversed). "keep" draws both;
-# "drop" draws the first of each pair only (see _road_twin_flags).
-type RoadTwins = Literal["keep", "drop"]
-ROAD_TWIN_MODES: tuple[RoadTwins, ...] = ("keep", "drop")
-# Width multipliers for --road-twins drop, in both road render modes. A two-way
-# street drawn twice (keep) blends its anti-aliased edges twice and looks
-# heavier; drawn once it loses ink. Measured on Boston, Hong Kong, New York and
-# Tokyo (noir and forest, road ink = sum of |poster - poster without roads|):
-# without these factors drop keeps 0.86 of the ink of thin roads (mostly
-# two-way), 0.95-0.97 of mid roads and 1.00 of major roads (mostly oneway).
-# With them each class is within 1.2% of keep. Not applied with keep: combined
-# keep is already 2-7% heavier than separate keep.
-_TWIN_DROP_WIDTH_SCALE: frozendict[str, float] = frozendict({
-    "motorway": 1.00,
-    "primary": 1.00,
-    "secondary": 1.04,
-    "tertiary": 1.04,
-    "residential": 1.18,
-    "default": 1.18,
-})
 
 FONTS = load_fonts()
 
@@ -312,18 +289,6 @@ def generate_output_filename(city: str, theme_name: str, output_format: str) -> 
     return _output_path(city, theme_name, output_format)
 
 
-def _theme_road_colors(theme: Theme) -> dict[str, str]:
-    """Map road-class labels to this theme's colors."""
-    return {
-        "motorway": theme["road_motorway"],
-        "primary": theme["road_primary"],
-        "secondary": theme["road_secondary"],
-        "tertiary": theme["road_tertiary"],
-        "residential": theme["road_residential"],
-        "default": theme["road_default"],
-    }
-
-
 def get_crop_limits(
     crs: Any, center_lat_lon: tuple[float, float], fig: Figure, dist: float
 ) -> tuple[tuple[float, float], tuple[float, float]]:
@@ -366,11 +331,6 @@ def get_crop_limits(
 
 _SVG_NS = "http://www.w3.org/2000/svg"
 _INKSCAPE_NS = "http://www.inkscape.org/namespaces/inkscape"
-
-
-def _road_layer_id(road_class: str) -> str:
-    """SVG layer id of a road class (--svg-layers), e.g. "roads-motorway"."""
-    return f"roads-{road_class}"
 
 
 def _add_svg_layers(svg_file: str, labels: Mapping[str, str]) -> None:
@@ -425,136 +385,6 @@ def _add_svg_layers(svg_file: str, labels: Mapping[str, str]) -> None:
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
-
-
-def _road_segments(prepared: PreparedData, edges: NDArray[np.intp] | None = None) -> list[np.ndarray]:
-    """Nx2 views of the road edges (all edges, or the given edge indices), for LineCollection."""
-    coords = prepared["road_coords"]
-    bounds = prepared["road_offsets"].tolist()
-    if edges is None:
-        return [coords[a:b] for a, b in zip(bounds[:-1], bounds[1:])]
-    return [coords[bounds[i]:bounds[i + 1]] for i in edges.tolist()]
-
-
-def _combined_road_paths(
-    coords: np.ndarray, offsets: np.ndarray, classes: np.ndarray, edges: NDArray[np.bool_]
-) -> list[tuple[str, MplPath]]:
-    """
-    Build one compound path per road class, for --road-render combined.
-
-    Each selected edge becomes one MOVETO followed by LINETOs. Edges keep their
-    order inside a class. Classes come in _COMBINED_ROAD_ORDER; classes with no
-    vertices are left out. Edges with fewer than two points draw nothing (as
-    in a LineCollection). NaN vertices are kept: Agg breaks the line at them,
-    as it does for the per-edge paths. Built with numpy only (no per-edge
-    objects).
-
-    Args:
-        coords: (V, 2) road coordinates (PreparedData["road_coords"]).
-        offsets: (E + 1,) edge offsets into coords.
-        classes: (E,) road class codes (index into ROAD_CLASSES).
-        edges: (E,) True for the edges to draw.
-
-    Returns:
-        (road class, compound path) pairs in draw order.
-    """
-    lengths = np.diff(offsets)
-    codes = np.full(len(coords), MplPath.LINETO, dtype=MplPath.code_type)
-    codes[offsets[:-1][lengths > 0]] = MplPath.MOVETO
-    # Per vertex: class code of its edge, or a code no class has for edges not drawn.
-    vertex_class = np.repeat(np.where(edges, classes, len(ROAD_CLASSES)), lengths)
-    paths: list[tuple[str, MplPath]] = []
-    for road_class in _COMBINED_ROAD_ORDER:
-        mask = vertex_class == ROAD_CLASSES.index(road_class)
-        if mask.any():
-            paths.append((road_class, MplPath(coords[mask], codes[mask])))
-    return paths
-
-
-def _add_road_artists(
-    ax: Axes,
-    prepared: PreparedData,
-    theme: Theme,
-    scale_factor: float,
-    road_render: RoadRender,
-    road_twins: RoadTwins,
-    svg_layers: bool = False,
-) -> None:
-    """
-    Add the road layer at zorder 1.
-
-    "separate": one LineCollection, one path per edge in edge order. With
-    svg_layers, one LineCollection per road class instead (edge order inside
-    a class, classes in _COMBINED_ROAD_ORDER), so each class is one SVG group.
-    "combined": one PathCollection per road class (one compound path each),
-    drawn in _COMBINED_ROAD_ORDER. Same colors, widths and default
-    cap/join style and antialiasing as the LineCollection. Pixels differ only
-    where segments overlap (Agg rasterizes the class once, so overlaps blend
-    once) and where the class draw order changes which road is on top.
-    road_twins "drop" leaves out the edges flagged in PreparedData["road_twins"]
-    and scales the widths by _TWIN_DROP_WIDTH_SCALE.
-
-    A PathCollection, not a PathPatch: Agg's draw_path simplifies paths of 128
-    or more vertices (path.simplify_threshold) and moves road pixels;
-    draw_path_collection does not simplify, as for the LineCollection.
-    agg.path.chunksize does not apply to collections.
-
-    svg_layers sets the gid of each per-class artist to _road_layer_id(class).
-    """
-    road_colors_by_class = _theme_road_colors(theme)
-    widths = {c: w * (_TWIN_DROP_WIDTH_SCALE[c] if road_twins == "drop" else 1.0) for c, w in _BASE_ROAD_WIDTHS.items()}
-    classes = prepared["road_classes"]
-    draw = ~prepared["road_twins"] if road_twins == "drop" else np.ones(len(classes), dtype=bool)
-    logger.debug("Road edges: drawing %d of %d (road twins: %s)", int(draw.sum()), len(classes), road_twins)
-    if road_render == "combined":
-        paths = _combined_road_paths(prepared["road_coords"], prepared["road_offsets"], classes, draw)
-        for road_class, path in paths:
-            ax.add_collection(
-                PathCollection(
-                    [path],
-                    facecolors="none",
-                    edgecolors=road_colors_by_class[road_class],
-                    linewidths=widths[road_class] * scale_factor,
-                    # A PathCollection defaults to patch.antialiased, a LineCollection to lines.antialiased.
-                    antialiaseds=matplotlib.rcParams["lines.antialiased"],
-                    zorder=1,
-                    gid=_road_layer_id(road_class) if svg_layers else None,
-                ),
-                autolim=False,
-            )
-        return
-
-    edges = None if road_twins == "keep" else np.flatnonzero(draw)
-    if svg_layers:
-        edge_codes = classes if edges is None else classes[edges]
-        segments = _road_segments(prepared, edges)
-        for road_class in _COMBINED_ROAD_ORDER:
-            picked = np.flatnonzero(edge_codes == ROAD_CLASSES.index(road_class)).tolist()
-            if picked:
-                ax.add_collection(
-                    LineCollection(
-                        [segments[i] for i in picked],
-                        colors=road_colors_by_class[road_class],
-                        linewidths=widths[road_class] * scale_factor,
-                        zorder=1,
-                        gid=_road_layer_id(road_class),
-                    ),
-                    autolim=False,
-                )
-        return
-
-    edge_classes = classes if edges is None else classes[edges]
-    # One RGBA row per edge from the class colors: to_rgba_array converts each
-    # class color once, not once per edge.
-    edge_colors = mcolors.to_rgba_array([road_colors_by_class[c] for c in ROAD_CLASSES])[edge_classes]
-    edge_widths = np.array([widths[c] for c in ROAD_CLASSES])[edge_classes] * scale_factor
-
-    line_collection = LineCollection(_road_segments(prepared, edges), colors=edge_colors, zorder=1)
-    # Set after construction: the collection scales the dash pattern once per
-    # linewidth at each set_linewidth/set_linestyle call; the constructor
-    # calls both.
-    line_collection.set_linewidth(edge_widths)
-    ax.add_collection(line_collection, autolim=False)
 
 
 # Route line width in points at the 12 in reference size (scaled like roads).
