@@ -30,6 +30,7 @@ from maptoposter import prepare
 from maptoposter import terrain
 from maptoposter import themes as theme_lib
 from maptoposter.render import png as render_png
+from maptoposter.render import terrain as render_terrain
 
 CRS = "EPSG:32633"
 LON, LAT = 13.4, 52.5
@@ -437,7 +438,7 @@ def _cone_grid() -> terrain.TerrainGrid:
 
 def _hillshade_images(ax: Axes) -> list[AxesImage]:
     """Images at the hillshade zorder (the top/bottom gradient fades are images too, at zorder 10)."""
-    return [im for im in ax.get_images() if isinstance(im, AxesImage) and im.get_zorder() == cmp.HILLSHADE_ZORDER]
+    return [im for im in ax.get_images() if isinstance(im, AxesImage) and im.get_zorder() == render_terrain.HILLSHADE_ZORDER]
 
 
 def _rendered_figure(
@@ -471,19 +472,19 @@ def test_render_with_grid_adds_hillshade_and_contours(monkeypatch: pytest.Monkey
     ax = _rendered_figure(monkeypatch, tmp_path, theme, _cone_grid()).axes[0]
 
     (image,) = _hillshade_images(ax)
-    assert image.get_zorder() == cmp.HILLSHADE_ZORDER == 0.4
+    assert image.get_zorder() == render_terrain.HILLSHADE_ZORDER == 0.4
     rgba = np.asarray(image.get_array())
     np.testing.assert_allclose(rgba[..., :3], np.broadcast_to(mcolors.to_rgb(theme["text"]), rgba[..., :3].shape))
-    assert 0.0 <= rgba[..., 3].min() and rgba[..., 3].max() <= cmp.HILLSHADE_MAX_ALPHA
+    assert 0.0 <= rgba[..., 3].min() and rgba[..., 3].max() <= render_terrain.HILLSHADE_MAX_ALPHA
     assert rgba[..., 3].max() > 0.05, "the cone's south-east flank is in shade"
 
     (contours,) = [c for c in ax.collections if isinstance(c, ContourSet)]
-    assert contours.get_zorder() == cmp.CONTOUR_ZORDER == 0.9
-    assert contours.get_alpha() == cmp.CONTOUR_FALLBACK_ALPHA
+    assert contours.get_zorder() == render_terrain.CONTOUR_ZORDER == 0.9
+    assert contours.get_alpha() == render_terrain.CONTOUR_FALLBACK_ALPHA
     assert tuple(np.asarray(contours.get_edgecolor())[0, :3]) == pytest.approx(mcolors.to_rgb(theme["text"]))
     assert all(level > 0 for level in contours.levels)
     widths = np.asarray(contours.get_linewidth())
-    assert set(np.round(widths, 6)) == {round(cmp.CONTOUR_WIDTH * 2 / 12, 6), round(cmp.INDEX_CONTOUR_WIDTH * 2 / 12, 6)}
+    assert set(np.round(widths, 6)) == {round(render_terrain.CONTOUR_WIDTH * 2 / 12, 6), round(render_terrain.INDEX_CONTOUR_WIDTH * 2 / 12, 6)}
 
     credits = [t.get_text() for t in ax.texts if "OpenStreetMap" in t.get_text()]
     assert credits == ["© OpenStreetMap contributors · Elevation: Terrain Tiles"]
@@ -519,7 +520,7 @@ def test_hillshade_lights_the_north_west() -> None:
     x = np.linspace(-1000.0, 1000.0, 21)
     gx, gy = np.meshgrid(x, x)
     ridge = 200.0 - 0.1 * np.hypot(gx, gy)  # a cone, row 0 = south
-    alpha = cmp._hillshade_alpha(terrain.TerrainGrid(ridge.astype(np.float32), x, x, 12))
+    alpha = render_terrain._hillshade_alpha(terrain.TerrainGrid(ridge.astype(np.float32), x, x, 12))
     north_west, south_east = alpha[15, 5], alpha[5, 15]
     assert north_west == 0.0 < south_east
 
@@ -560,7 +561,7 @@ def _hillshade_pixels(bg: str, under: bool, fast: bool) -> NDArray[np.uint8]:
     if under:  # a layer below the hillshade, so the pixels under it are not one color
         ax.fill_between([0, 400], 0, 300, color="#3366aa", zorder=0.3)
     theme = theme_lib.load_theme("terracotta")
-    cmp._add_terrain_artists(ax, grid, theme, 1.0, None)
+    render_terrain._add_terrain_artists(ax, grid, theme, 1.0, None)
     ax.set_xlim(grid.extent[:2])
     ax.set_ylim(grid.extent[2:])
     ax.set_aspect("auto")  # fill the figure, as the poster's crop does
@@ -595,7 +596,7 @@ def test_fast_hillshade_uses_plain_drawing_only_for_transparent_pixels(
     plain_draw = AxesImage.draw
 
     def counting_draw(self: AxesImage, renderer: RendererBase) -> None:
-        if isinstance(self, cmp._HillshadeImage):
+        if isinstance(self, render_terrain._HillshadeImage):
             calls.append(self)
         plain_draw(self, renderer)
 
@@ -612,7 +613,7 @@ def test_hillshade_is_drawn_in_vector_output(fmt: str, image_marker: bytes) -> N
     grid = terrain.TerrainGrid(elevation=elevation, x=np.linspace(0.0, 790.0, 80), y=np.linspace(0.0, 590.0, 60), zoom=12)
     fig = Figure(figsize=(3, 2), dpi=100)
     ax = fig.add_axes((0, 0, 1, 1))
-    cmp._add_terrain_artists(ax, grid, theme_lib.load_theme("terracotta"), 1.0, None)
+    render_terrain._add_terrain_artists(ax, grid, theme_lib.load_theme("terracotta"), 1.0, None)
     buf = io.BytesIO()
     fig.savefig(buf, format=fmt)
     assert image_marker in buf.getvalue()
@@ -623,5 +624,5 @@ def test_hillshade_is_drawn_in_vector_output(fmt: str, image_marker: bytes) -> N
 def test_hillshade_bands_do_not_change_the_pixels(monkeypatch: pytest.MonkeyPatch, under: bool, band_rows: int) -> None:
     """Bands that do not divide the 200 rows, or that are taller than the image, give the pixels of one band per 64 rows."""
     reference = _hillshade_pixels("#F5EDE3", under, fast=True)
-    monkeypatch.setattr(cmp, "HILLSHADE_BAND_ROWS", band_rows)
+    monkeypatch.setattr(render_terrain, "HILLSHADE_BAND_ROWS", band_rows)
     assert np.array_equal(_hillshade_pixels("#F5EDE3", under, fast=True), reference)
