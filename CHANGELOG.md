@@ -34,8 +34,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Off by default; used only after every Overpass endpoint failed
   - One request at a time, its own User-Agent, index-first queries, results in the normal caches
   - Street networks are built from the same node ids as Overpass data; feature layers come from one combined query per area
+- **`maptoposter` command** - `uvx --from git+https://github.com/jauderho/maptoposter maptoposter` or `uv tool install` (ideas from upstream [PR #145](https://github.com/originalankur/maptoposter/pull/145) and [PR #212](https://github.com/originalankur/maptoposter/pull/212))
+  - The wheel includes the themes, the Roboto fonts and `layers.json`; the same files in the working directory are used in their place
+  - Build backend is now hatchling
 
 ### Fixed
+- **Wheel without program modules** - the wheel had only `create_map_poster.py`; it now also has `font_management`, `overpass_fallback`, `postpass` and `street_network` (relates to upstream [PR #237](https://github.com/originalankur/maptoposter/pull/237))
 - **Z-order bug** - Roads now render above parks and water features (fixes [#39](https://github.com/originalankur/maptoposter/issues/39), relates to [PR #42](https://github.com/originalankur/maptoposter/pull/42))
   - Water layer: `zorder=1` → `zorder=0.5`
   - Parks layer: `zorder=2` → `zorder=0.8`
