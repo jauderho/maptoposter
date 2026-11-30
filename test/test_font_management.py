@@ -48,7 +48,7 @@ def cache_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _install(monkeypatch: pytest.MonkeyPatch, get: FakeGet) -> FakeGet:
-    monkeypatch.setattr(fm.requests, "get", get)
+    monkeypatch.setattr("requests.get", get)
     return get
 
 
@@ -116,7 +116,7 @@ def test_failed_font_write_leaves_no_partial_file(cache_dir: Path, monkeypatch: 
     def fail_replace(_src: object, _dst: object) -> None:
         raise OSError("disk full")
 
-    monkeypatch.setattr(fm.os, "replace", fail_replace)
+    monkeypatch.setattr("os.replace", fail_replace)
 
     assert fm.download_google_font("Open Sans") is None
     assert list(cache_dir.iterdir()) == []

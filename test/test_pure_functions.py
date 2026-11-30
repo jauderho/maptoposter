@@ -1,5 +1,6 @@
 """Offline unit tests for pure / near-pure functions in create_map_poster."""
 
+import io
 import math
 import re
 import struct
@@ -12,7 +13,6 @@ import networkx as nx
 import numpy as np
 import osmnx as ox
 import pytest
-from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from matplotlib.patches import Rectangle
 from PIL import Image
@@ -343,15 +343,15 @@ def test_project_road_segments_matches_project_graph_order_and_values() -> None:
 def _fade_column(location: str, height_in: float) -> np.ndarray:
     """Red channel of the centre pixel column of a black fade over white, top row first, at 300 dpi."""
     fig = Figure(figsize=(1, height_in), dpi=300, facecolor="#000000")
-    canvas = FigureCanvasAgg(fig)
     ax = fig.add_axes((0, 0, 1, 1))
     ax.set_xlim(0, 1)
     ax.set_ylim(0, 1)
     ax.axis("off")
     ax.add_patch(Rectangle((0, 0), 1, 1, color="#ffffff"))
     cmp.create_gradient_fade(ax, "#000000", location=location)
-    canvas.draw()
-    return np.asarray(canvas.buffer_rgba())[:, 150, 0].astype(int)
+    buf = io.BytesIO()
+    fig.savefig(buf, format="raw", dpi=300)
+    return np.frombuffer(buf.getvalue(), dtype=np.uint8).reshape(-1, 300, 4)[:, 150, 0].astype(int)
 
 
 @pytest.mark.parametrize("location", ["bottom", "top"])
