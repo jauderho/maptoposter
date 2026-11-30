@@ -25,6 +25,7 @@ from osmnx import _http, _overpass
 from osmnx._errors import InsufficientResponseError
 from requests.structures import CaseInsensitiveDict
 
+from maptoposter import layers as layers_lib
 from maptoposter.fetch import overpass as of
 from maptoposter.fetch import street_network
 
@@ -797,7 +798,7 @@ def test_fetch_layers_installs_the_fallback_for_its_pool(monkeypatch: pytest.Mon
     monkeypatch.setattr(cmp, "fetch_streets", fake_fetch)
     monkeypatch.setattr(cmp, "fetch_features", fake_fetch)
     original = _overpass._overpass_request
-    cmp.fetch_layers((52.52, 13.40), 1000.0, cmp.DEFAULT_LAYERS_CONFIG)
+    cmp.fetch_layers((52.52, 13.40), 1000.0, layers_lib.DEFAULT_LAYERS_CONFIG)
     assert seen and all(isinstance(fb, of.OverpassFallback) for fb in seen)
     assert len({id(fb) for fb in seen}) == 1, "one runtime (limits, breaker) per run"
     assert _overpass._overpass_request is original

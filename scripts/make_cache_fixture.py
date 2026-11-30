@@ -84,7 +84,9 @@ def _cache_dir(path: Path) -> Generator[None]:
 
 def _build_prepared(streets: street_network.StreetNetwork) -> tuple[str, Any]:
     """(cache key, bundle) of prepare_render_data on the Venice network, with empty layers."""
-    layers = cmp.load_layers_config()
+    from maptoposter import layers as layers_lib
+
+    layers = layers_lib.load_layers_config()
 
     def fake_streets(point: tuple[float, float], dist: float) -> street_network.StreetNetwork:
         return streets

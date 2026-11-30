@@ -25,6 +25,7 @@ from shapely.geometry import LineString, box
 import create_map_poster as cmp
 from maptoposter import cache as pickle_cache
 from maptoposter import config
+from maptoposter import layers as layers_lib
 from maptoposter import themes as theme_lib
 
 ROAD_CLASSES = ("motorway", "primary", "secondary", "tertiary", "residential", "default")
@@ -109,23 +110,23 @@ def test_theme_road_colors_maps_all_classes() -> None:
 
 
 def test_layers_hash_is_8_lowercase_hex() -> None:
-    assert re.fullmatch(r"[0-9a-f]{8}", cmp._layers_config_hash(cmp.DEFAULT_LAYERS_CONFIG))
+    assert re.fullmatch(r"[0-9a-f]{8}", layers_lib._layers_config_hash(layers_lib.DEFAULT_LAYERS_CONFIG))
 
 
 def test_layers_hash_independent_of_key_order() -> None:
-    assert cmp._layers_config_hash({"a": 1, "b": {"x": 1, "y": 2}}) == cmp._layers_config_hash({"b": {"y": 2, "x": 1}, "a": 1})
+    assert layers_lib._layers_config_hash({"a": 1, "b": {"x": 1, "y": 2}}) == layers_lib._layers_config_hash({"b": {"y": 2, "x": 1}, "a": 1})
 
 
 def test_layers_hash_changes_with_content() -> None:
-    assert cmp._layers_config_hash({"a": 1}) != cmp._layers_config_hash({"a": 2})
+    assert layers_lib._layers_config_hash({"a": 1}) != layers_lib._layers_config_hash({"a": 2})
 
 
 def test_layers_hash_default_config_is_pinned() -> None:
-    assert cmp._layers_config_hash(cmp.DEFAULT_LAYERS_CONFIG) == PINNED_DEFAULT_LAYERS_HASH
+    assert layers_lib._layers_config_hash(layers_lib.DEFAULT_LAYERS_CONFIG) == PINNED_DEFAULT_LAYERS_HASH
 
 
 def test_layers_hash_repo_layers_json_is_pinned() -> None:
-    assert cmp._layers_config_hash(cmp.load_layers_config()) == PINNED_REPO_LAYERS_HASH
+    assert layers_lib._layers_config_hash(layers_lib.load_layers_config()) == PINNED_REPO_LAYERS_HASH
 
 
 # --- _ocean_bbox ---
@@ -249,12 +250,12 @@ def test_load_theme_existing_has_required_keys() -> None:
 
 
 def test_load_layers_config_missing_returns_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cmp, "LAYERS_CONFIG_FILE", str(tmp_path / "nope.json"))
-    assert cmp.load_layers_config() is cmp.DEFAULT_LAYERS_CONFIG
+    monkeypatch.setattr(layers_lib, "LAYERS_CONFIG_FILE", str(tmp_path / "nope.json"))
+    assert layers_lib.load_layers_config() is layers_lib.DEFAULT_LAYERS_CONFIG
 
 
 def test_load_layers_config_repo_file_has_layer_sections() -> None:
-    config = cmp.load_layers_config()
+    config = layers_lib.load_layers_config()
     assert "polygon_layers" in config
     assert "line_layers" in config
 
@@ -569,7 +570,7 @@ def test_render_poster_png_drops_alpha_only_for_opaque_background(tmp_path: Path
     })
     theme = cast(theme_lib.Theme, {**theme_lib.load_theme("noir"), "bg": bg})
     out = tmp_path / "poster.png"
-    cmp.render_poster(prepared, theme, (45.0, 12.3), 500.0, str(out), "png", cmp.DEFAULT_LAYERS_CONFIG, width=2, height=2)
+    cmp.render_poster(prepared, theme, (45.0, 12.3), 500.0, str(out), "png", layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2)
     with Image.open(out) as im:
         assert im.mode == mode
 
@@ -595,7 +596,7 @@ def test_render_poster_no_text(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, 
     })
     out = tmp_path / "poster.png"
     cmp.render_poster(prepared, theme_lib.load_theme("noir"), (45.0, 12.3), 500.0, str(out), "png",
-                      cmp.DEFAULT_LAYERS_CONFIG, width=2, height=2, city="Venice", country="Italy", no_text=no_text)
+                      layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2, city="Venice", country="Italy", no_text=no_text)
 
     (ax,) = figures[0].axes
     texts = [t.get_text() for t in ax.texts]

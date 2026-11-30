@@ -25,6 +25,7 @@ _PROGRAM_LOGGERS: tuple[str, ...] = (
     "maptoposter.terrain",
     "maptoposter.cache",
     "maptoposter.themes",
+    "maptoposter.layers",
 )
 
 

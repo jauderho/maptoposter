@@ -49,8 +49,9 @@ from numpy.typing import NDArray
 
 import create_map_poster as cmp
 from maptoposter import config
-from maptoposter.fetch import street_network
+from maptoposter import layers as layers_lib
 from maptoposter import themes as theme_lib
+from maptoposter.fetch import street_network
 from street_fixture import load_venice_overpass
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -138,7 +139,7 @@ def test_venice_golden(
     monkeypatch.setattr(cmp, "fetch_streets", fake_streets)
     monkeypatch.setattr(cmp, "fetch_features", fake_features)
 
-    layers = cmp.load_layers_config()
+    layers = layers_lib.load_layers_config()
     prepared = cmp.prepare_render_data(POINT, DIST, layers)
     actual = tmp_path / f"venice_{THEME}{suffix}.png"
     args = (prepared, theme_lib.load_theme(THEME), POINT, DIST, str(actual), "png", layers)

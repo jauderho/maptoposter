@@ -29,6 +29,7 @@ from street_fixture import VENICE_DIST, VENICE_POINT, install_fake_download, loa
 import create_map_poster as cmp
 from maptoposter import cache as pickle_cache
 from maptoposter import config
+from maptoposter import layers as layers_lib
 from maptoposter.fetch import overpass as overpass_fallback
 from maptoposter.fetch import postpass
 from maptoposter.fetch import street_network as sn
@@ -125,7 +126,7 @@ def test_street_filter_comes_from_osmnx(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 def test_features_sql_combines_layers_and_only_returns_their_keys() -> None:
-    layers = [layer["tags"] for layer in [*cmp.DEFAULT_LAYERS_CONFIG["polygon_layers"], *cmp.DEFAULT_LAYERS_CONFIG["line_layers"]]]
+    layers = [layer["tags"] for layer in [*layers_lib.DEFAULT_LAYERS_CONFIG["polygon_layers"], *layers_lib.DEFAULT_LAYERS_CONFIG["line_layers"]]]
     sql = postpass.features_sql(POLY, layers)
     parts = sql.split(" UNION ALL ")
     assert [p.split(" FROM ")[1].split(" ")[0] for p in parts] == ["postpass_point", "postpass_line", "postpass_polygon"]
@@ -569,7 +570,7 @@ def test_fetch_features_falls_back_to_postpass_and_caches_like_overpass(
     monkeypatch.setattr(ox, "features_from_point", overpass_down)
     rows = [_row("way", 1, {"leisure": "park"}, {"type": "MultiPolygon", "coordinates": [[_ring(12.3345, 45.4372, 0.0005)]]})]
     post = FakePost(lambda _sql: _response(200, _collection(rows)))
-    tags: cmp.OsmTags = {"leisure": "park"}
+    tags: layers_lib.OsmTags = {"leisure": "park"}
 
     assert cmp.fetch_features(VENICE_POINT, 500.0, tags, "parks") is None, "Postpass off: a failure, as before"
     postpass.configure(True)

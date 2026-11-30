@@ -127,9 +127,7 @@ Output:
 """
 
 import argparse
-import hashlib
 import io
-import json
 import logging
 import math
 import os
@@ -144,7 +142,7 @@ from concurrent.futures import as_completed
 from datetime import datetime
 from pathlib import Path
 from collections.abc import Buffer, Callable, Mapping, Sequence, Set as AbstractSet
-from typing import TYPE_CHECKING, Any, Literal, NotRequired, ReadOnly, TypedDict, cast, override
+from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast, override
 
 # Heavy third-party modules: PEP 810 lazy imports. Each name is imported on its
 # first use, never at module import. Warm-path rule: the warm path (cached
@@ -186,6 +184,7 @@ from maptoposter.cache import (
     cache_get,
     cache_set,
 )
+from maptoposter.layers import LayersConfig, OsmTags, _layers_config_hash, load_layers_config
 from maptoposter.log import _init_worker_logging, configure_logging
 from maptoposter.themes import Theme, get_available_themes, list_themes, load_theme
 
@@ -239,7 +238,7 @@ logger = logging.getLogger("create_map_poster")
 
 FONTS_DIR = "fonts"
 POSTERS_DIR = "posters"
-LAYERS_CONFIG_FILE = font_management.resource_path("layers.json")
+
 
 # --ocean support: OSM's natural=water/bay/strait Overpass tags don't cover the
 # open sea, so coastal posters otherwise render an empty background where the
@@ -252,98 +251,6 @@ WATER_POLYGONS_ZIP_NAME = "water-polygons-split-4326.zip"
 WATER_POLYGONS_INTERNAL_SHP = "water-polygons-split-4326/water_polygons.shp"
 # The zip is ~860MB as of this writing; require a bit of headroom on top of that.
 MIN_FREE_BYTES_FOR_OCEAN_DOWNLOAD = 1_073_741_824  # 1GiB
-
-type OsmTags = dict[str, bool | str | list[str]]
-"""OSM tag filter as passed to osmnx.features_from_point (key -> value or list of values)."""
-
-
-class PolygonLayer(TypedDict):
-    """One entry of layers.json "polygon_layers"."""
-
-    name: ReadOnly[str]
-    # Missing only for the render-only "ocean" layer injected in __main__, which
-    # is not Overpass-fetched.
-    tags: NotRequired[ReadOnly[OsmTags]]
-    color_key: ReadOnly[str]
-    fallback_key: NotRequired[ReadOnly[str | None]]
-    zorder: ReadOnly[float]
-
-
-class LineLayer(TypedDict):
-    """One entry of layers.json "line_layers"."""
-
-    name: ReadOnly[str]
-    tags: ReadOnly[OsmTags]
-    color_key: ReadOnly[str]
-    fallback_key: NotRequired[ReadOnly[str | None]]
-    zorder: ReadOnly[float]
-    linewidth: ReadOnly[float]
-    core_key: NotRequired[ReadOnly[str | None]]
-    core_width_ratio: NotRequired[ReadOnly[float]]
-
-
-class LayersConfig(TypedDict):
-    """Parsed layers.json."""
-
-    polygon_layers: list[PolygonLayer]
-    line_layers: list[LineLayer]
-
-
-# Embedded fallback used when layers.json is missing (same pattern as
-# load_theme's embedded terracotta fallback). Keep the "water" and "parks"
-# entries' tags identical to their historical hard-coded values so their raw
-# fetch_features() cache keys (derived from tag dict keys) stay valid.
-DEFAULT_LAYERS_CONFIG: LayersConfig = {
-    "polygon_layers": [
-        {
-            "name": "water",
-            "tags": {"natural": ["water", "bay", "strait"], "waterway": "riverbank"},
-            "color_key": "water",
-            "fallback_key": None,
-            "zorder": 0.5,
-        },
-        {
-            "name": "farmland",
-            "tags": {"landuse": ["farmland", "orchard", "vineyard"]},
-            "color_key": "farmland",
-            "fallback_key": "parks",
-            "zorder": 0.6,
-        },
-        {
-            "name": "forest",
-            "tags": {"landuse": ["forest"], "natural": ["wood"]},
-            "color_key": "forest",
-            "fallback_key": "parks",
-            "zorder": 0.65,
-        },
-        {
-            "name": "grass",
-            "tags": {"landuse": ["meadow", "village_green", "recreation_ground"], "natural": ["grassland"]},
-            "color_key": "grass",
-            "fallback_key": "parks",
-            "zorder": 0.75,
-        },
-        {
-            "name": "parks",
-            "tags": {"leisure": "park", "landuse": "grass"},
-            "color_key": "parks",
-            "fallback_key": None,
-            "zorder": 0.8,
-        },
-    ],
-    "line_layers": [
-        {
-            "name": "rail",
-            "tags": {"railway": ["rail", "subway", "tram", "light_rail"]},
-            "color_key": "rail",
-            "fallback_key": "road_secondary",
-            "zorder": 1.05,
-            "linewidth": 0.5,
-            "core_key": "rail_core",
-            "core_width_ratio": 0.4,
-        },
-    ],
-}
 
 # Road classification hierarchy shared by width + color assignment.
 # Order matters and mirrors the original get_edge_colors_by_type/get_edge_widths_by_type.
@@ -467,30 +374,6 @@ def generate_output_filename(city: str, theme_name: str, output_format: str) -> 
     if not Path(POSTERS_DIR).exists():
         Path(POSTERS_DIR).mkdir(parents=True, exist_ok=True)
     return _output_path(city, theme_name, output_format)
-
-
-def load_layers_config() -> LayersConfig:
-    """
-    Load the declarative non-road layer configuration from layers.json.
-
-    Falls back to the embedded DEFAULT_LAYERS_CONFIG (same pattern as
-    load_theme's embedded terracotta fallback) if the file is missing.
-    """
-    if not Path(LAYERS_CONFIG_FILE).exists():
-        logger.warning("⚠ Layers file '%s' not found. Using default layer configuration.", LAYERS_CONFIG_FILE)
-        return DEFAULT_LAYERS_CONFIG
-
-    with Path(LAYERS_CONFIG_FILE).open(encoding=FILE_ENCODING) as f:
-        return cast("LayersConfig", json.load(f))
-
-
-def _layers_config_hash(layers_config: Mapping[str, object]) -> str:
-    """
-    Short stable hash of the layers config, used in the prepared cache key so
-    editing layers.json invalidates prepared_v4 bundles built from the old config.
-    """
-    canonical = json.dumps(layers_config, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:8]
 
 
 def _agg_buffer(renderer: RendererAgg) -> NDArray[np.uint8]:

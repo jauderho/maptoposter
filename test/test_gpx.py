@@ -13,6 +13,7 @@ from numpy.typing import NDArray
 from pyproj import Transformer
 
 import create_map_poster as cmp
+from maptoposter import layers as layers_lib
 from maptoposter import themes as theme_lib
 
 GPX11 = "http://www.topografix.com/GPX/1/1"
@@ -236,7 +237,7 @@ def _rendered_collections(
     with monkeypatch.context() as patch:
         patch.setattr(Axes, "add_collection", spy)
         cmp.render_poster(_prepared(), theme_lib.load_theme("noir"), CENTER, 500.0, str(out), "png",
-                          cmp.DEFAULT_LAYERS_CONFIG, width=2, height=2, routes=routes)
+                          layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2, routes=routes)
     assert out.exists()
     return seen
 
@@ -255,7 +256,7 @@ def test_render_poster_route_changes_the_poster(tmp_path: Path) -> None:
     for name, routes in (("none.png", None), ("route.png", [_route_near_center()])):
         out = tmp_path / name
         cmp.render_poster(_prepared(), theme_lib.load_theme("noir"), CENTER, 500.0, str(out), "png",
-                          cmp.DEFAULT_LAYERS_CONFIG, width=2, height=2, routes=routes)
+                          layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2, routes=routes)
         outputs.append(out.read_bytes())
     assert outputs[0] != outputs[1]
 
@@ -271,8 +272,8 @@ def test_render_worker_passes_routes(monkeypatch: pytest.MonkeyPatch) -> None:
     routes = [_route_near_center()]
     theme = theme_lib.load_theme("noir")
     for given in (routes, None):
-        cmp._render_worker(theme, "key", CENTER, 500.0, "x.png", "png", cmp.DEFAULT_LAYERS_CONFIG,
+        cmp._render_worker(theme, "key", CENTER, 500.0, "x.png", "png", layers_lib.DEFAULT_LAYERS_CONFIG,
                            2, 2, "c", "C", None, None, None, None, "combined", "drop", False, False, given)
-    cmp._render_worker(theme, "key", CENTER, 500.0, "x.png", "png", cmp.DEFAULT_LAYERS_CONFIG,
+    cmp._render_worker(theme, "key", CENTER, 500.0, "x.png", "png", layers_lib.DEFAULT_LAYERS_CONFIG,
                        2, 2, "c", "C", None, None, None, None, "combined", "drop", False)
     assert seen == [routes, None, None]

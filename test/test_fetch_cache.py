@@ -25,8 +25,9 @@ from street_fixture import install_fake_download
 import create_map_poster as cmp
 from maptoposter import cache as pickle_cache
 from maptoposter import config
-from maptoposter.fetch import street_network
+from maptoposter import layers as layers_lib
 from maptoposter import themes as theme_lib
+from maptoposter.fetch import street_network
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GRAPH_FIXTURE = REPO_ROOT / "test" / "fixtures" / "venice" / "graph.graphml.gz"
@@ -143,7 +144,7 @@ def test_prepare_does_not_cache_when_layer_failed(
     monkeypatch: pytest.MonkeyPatch, cache_dir: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _patch_prepare_inputs(monkeypatch, {FAILED_LAYER})
-    layers = cmp.load_layers_config()
+    layers = layers_lib.load_layers_config()
 
     bundle = cmp.prepare_render_data(POINT, DIST, layers)
 
@@ -159,7 +160,7 @@ def test_prepare_caches_when_layers_empty(
     monkeypatch: pytest.MonkeyPatch, cache_dir: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _patch_prepare_inputs(monkeypatch, set())
-    layers = cmp.load_layers_config()
+    layers = layers_lib.load_layers_config()
 
     bundle = cmp.prepare_render_data(POINT, DIST, layers)
 
@@ -300,7 +301,7 @@ def test_prepare_from_streets_matches_legacy_graph(monkeypatch: pytest.MonkeyPat
     """The same area prepared from the StreetNetwork and from the legacy graph pickle."""
     install_fake_download(monkeypatch)
     monkeypatch.setattr(cmp, "fetch_features", lambda point, dist, tags, name: _empty_gdf())
-    layers = cmp.load_layers_config()
+    layers = layers_lib.load_layers_config()
     built = cmp.prepare_render_data(POINT, DIST, layers)
     for f in cache_dir.iterdir():
         f.unlink()

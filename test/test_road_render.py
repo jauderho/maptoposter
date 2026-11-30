@@ -16,6 +16,7 @@ from pyproj import Transformer
 import create_map_poster as cmp
 from maptoposter import cache as pickle_cache
 from maptoposter import config
+from maptoposter import layers as layers_lib
 from maptoposter import themes as theme_lib
 
 M, L = int(MplPath.MOVETO), int(MplPath.LINETO)
@@ -257,7 +258,7 @@ def test_render_poster_combined_is_deterministic(tmp_path: Path) -> None:
     for name, data in (("a.png", prepared), ("b.png", prepared), ("empty.png", _prepared([], []))):
         out = tmp_path / name
         cmp.render_poster(data, theme_lib.load_theme("noir"), (45.0, 12.3), 500.0, str(out), "png",
-                          cmp.DEFAULT_LAYERS_CONFIG, width=2, height=2, road_render="combined")
+                          layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2, road_render="combined")
         outputs.append(out.read_bytes())
     assert outputs[0] == outputs[1]
     assert outputs[0] != outputs[2], "roads were drawn"
@@ -274,7 +275,7 @@ def test_render_poster_defaults_are_combined_and_drop(tmp_path: Path) -> None:
 
     def render(options: tuple[cmp.RoadRender, cmp.RoadTwins] | None) -> bytes:
         out = tmp_path / f"{options}.png"
-        args = (prepared, theme, (45.0, 12.3), 500.0, str(out), "png", cmp.DEFAULT_LAYERS_CONFIG)
+        args = (prepared, theme, (45.0, 12.3), 500.0, str(out), "png", layers_lib.DEFAULT_LAYERS_CONFIG)
         if options is None:
             cmp.render_poster(*args, width=2, height=2)
         else:
@@ -296,7 +297,7 @@ def test_render_worker_passes_road_options(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(cmp, "render_poster", fake_render)
     monkeypatch.setitem(cmp._PREPARED_CACHE_MEMO, "key", _prepared([], []))
     theme = theme_lib.load_theme("noir")
-    out = cmp._render_worker(theme, "key", (45.0, 12.3), 500.0, "x.png", "png", cmp.DEFAULT_LAYERS_CONFIG,
+    out = cmp._render_worker(theme, "key", (45.0, 12.3), 500.0, "x.png", "png", layers_lib.DEFAULT_LAYERS_CONFIG,
                              2, 2, "c", "C", None, None, None, None, "combined", "drop", True)
     assert out == "x.png"
     assert seen == [("combined", "drop", True)]
@@ -427,7 +428,7 @@ def test_render_poster_road_twins(tmp_path: Path) -> None:
     def render(name: str, segments: list[NDArray[np.float64]], road_twins: cmp.RoadTwins | None) -> bytes:
         out = tmp_path / f"{name}.png"
         args = (_prepared(segments, ["primary"] * len(segments)), theme, (45.0, 12.3), 500.0, str(out), "png",
-                cmp.DEFAULT_LAYERS_CONFIG)
+                layers_lib.DEFAULT_LAYERS_CONFIG)
         if road_twins is None:
             cmp.render_poster(*args, width=2, height=2)
         else:
@@ -490,7 +491,7 @@ def test_v4_twin_flags_render_like_removing_the_twins(tmp_path: Path, road_rende
     )
     for name, data, twins in cases:
         out = tmp_path / f"{name}.png"
-        cmp.render_poster(data, theme, (45.0, 12.3), 500.0, str(out), "png", cmp.DEFAULT_LAYERS_CONFIG,
+        cmp.render_poster(data, theme, (45.0, 12.3), 500.0, str(out), "png", layers_lib.DEFAULT_LAYERS_CONFIG,
                           width=2, height=2, road_render=road_render, road_twins=twins)
         outputs.append(out.read_bytes())
     assert outputs[0] == outputs[1]
@@ -530,7 +531,7 @@ def _svg_poster(tmp_path: Path, road_render: cmp.RoadRender, svg_layers: bool) -
     prepared["lines"] = {"rail": [_seg((x, y), (x + 200, y + 10))]}
     theme: theme_lib.Theme = {**theme_lib.load_theme("noir"), "rail_core": "#ff0000"}
     out = tmp_path / f"{road_render}_{svg_layers}.svg"
-    cmp.render_poster(prepared, theme, (45.0, 12.3), 500.0, str(out), "svg", cmp.DEFAULT_LAYERS_CONFIG,
+    cmp.render_poster(prepared, theme, (45.0, 12.3), 500.0, str(out), "svg", layers_lib.DEFAULT_LAYERS_CONFIG,
                       width=2, height=2, city="Venice", country="Italy", road_render=road_render,
                       road_twins="keep", svg_layers=svg_layers)
     return out
@@ -626,7 +627,7 @@ def test_svg_layers_does_not_change_png(tmp_path: Path, road_render: cmp.RoadRen
     for svg_layers in (False, True):
         out = tmp_path / f"{svg_layers}.png"
         cmp.render_poster(prepared, theme_lib.load_theme("noir"), (45.0, 12.3), 500.0, str(out), "png",
-                          cmp.DEFAULT_LAYERS_CONFIG, width=2, height=2, road_render=road_render, svg_layers=svg_layers)
+                          layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2, road_render=road_render, svg_layers=svg_layers)
         outputs.append(out.read_bytes())
     assert outputs[0] == outputs[1]
 
@@ -639,6 +640,6 @@ def test_render_worker_passes_svg_layers(monkeypatch: pytest.MonkeyPatch) -> Non
 
     monkeypatch.setattr(cmp, "render_poster", fake_render)
     monkeypatch.setitem(cmp._PREPARED_CACHE_MEMO, "key", _prepared([], []))
-    cmp._render_worker(theme_lib.load_theme("noir"), "key", (45.0, 12.3), 500.0, "x.svg", "svg", cmp.DEFAULT_LAYERS_CONFIG,
+    cmp._render_worker(theme_lib.load_theme("noir"), "key", (45.0, 12.3), 500.0, "x.svg", "svg", layers_lib.DEFAULT_LAYERS_CONFIG,
                        2, 2, "c", "C", None, None, None, None, "combined", "drop", False, True)
     assert seen == [True]
