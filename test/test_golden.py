@@ -48,7 +48,7 @@ import pytest
 from numpy.typing import NDArray
 
 import create_map_poster as cmp
-import street_network
+from maptoposter.fetch import street_network
 from street_fixture import load_venice_overpass
 
 REPO_ROOT = Path(__file__).resolve().parent.parent

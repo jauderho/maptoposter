@@ -23,7 +23,7 @@ from shapely.geometry import Point
 from street_fixture import install_fake_download
 
 import create_map_poster as cmp
-import street_network
+from maptoposter.fetch import street_network
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GRAPH_FIXTURE = REPO_ROOT / "test" / "fixtures" / "venice" / "graph.graphml.gz"

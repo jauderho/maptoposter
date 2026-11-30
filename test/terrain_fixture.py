@@ -8,7 +8,7 @@ import numpy as np
 from numpy.typing import NDArray
 from PIL import Image
 
-import terrain
+from maptoposter import terrain
 
 type ElevationFn = Callable[[NDArray[np.float64], NDArray[np.float64]], NDArray[np.float64]]
 """Elevation in metres of world pixel coordinates (px, py) at the tile's zoom."""

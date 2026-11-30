@@ -71,7 +71,7 @@ def _open_version_gate(request: pytest.FixtureRequest, monkeypatch: pytest.Monke
     if request.node.get_closest_marker("real_version_gate") is None:
         import importlib.metadata
 
-        import street_network
+        from maptoposter.fetch import street_network
 
         for package in list(street_network.VERIFIED_SERIES):
             series = street_network._series(importlib.metadata.version(package))
@@ -90,14 +90,14 @@ def _stdout_logging() -> Iterator[None]:
     import logging
 
     import create_map_poster
-    import font_management
-    import overpass_fallback
-    import postpass
+    from maptoposter import fonts as font_management
+    from maptoposter.fetch import overpass as overpass_fallback
+    from maptoposter.fetch import postpass
 
     create_map_poster.configure_logging()
     yield
     # "__main__" is the logger of the script re-run through runpy in CLI tests.
-    loggers = (create_map_poster.logger, font_management.logger, overpass_fallback.logger, postpass.logger, logging.getLogger("terrain"))
+    loggers = (create_map_poster.logger, font_management.logger, overpass_fallback.logger, postpass.logger, logging.getLogger("maptoposter.terrain"))
     for log in (*loggers, logging.getLogger("__main__")):
         for handler in list(log.handlers):
             log.removeHandler(handler)

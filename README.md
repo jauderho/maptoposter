@@ -357,7 +357,7 @@ Postpass is a shared, volunteer-run service. Its terms are binding, and this pro
 
 Please respect these terms: enable Postpass only when you need it, and do not use it for bulk runs. For heavy use, run your own instance and point `--postpass-url` at it.
 
-On HTTP 429 or 503, Postpass requests wait for `Retry-After` (60 s if absent). After 3 failures in a row, Postpass is not used for the rest of the run. Street networks from Postpass match Overpass node for node (tested on Venice); `postpass.py` lists the rare exceptions. Feature layers (water, parks, rail, ...) come from one combined query per area; a closed way's area/line choice follows Postpass's import rules, which can differ from osmnx's for unusual tags.
+On HTTP 429 or 503, Postpass requests wait for `Retry-After` (60 s if absent). After 3 failures in a row, Postpass is not used for the rest of the run. Street networks from Postpass match Overpass node for node (tested on Venice); `maptoposter/fetch/postpass.py` lists the rare exceptions. Feature layers (water, parks, rail, ...) come from one combined query per area; a closed way's area/line choice follows Postpass's import rules, which can differ from osmnx's for unusual tags.
 
 ## Road Rendering
 
@@ -474,9 +474,14 @@ Themes may additionally style the configurable layers (see [Map Layers](#map-lay
 ```text
 map_poster/
 ├── create_map_poster.py    # Main script
-├── font_management.py      # Font loading and Google Fonts integration
-├── overpass_fallback.py    # Overpass fallback endpoints, rate limits, circuit breaker
-├── postpass.py             # Opt-in Geofabrik Postpass fallback (SQL)
+├── maptoposter/            # Package
+│   ├── fonts.py            # Font loading and Google Fonts integration
+│   ├── terrain.py          # Elevation tiles (--topo)
+│   ├── model3d.py          # 3D-printable model (--format stl)
+│   └── fetch/
+│       ├── street_network.py  # Road network from the Overpass response
+│       ├── overpass.py     # Overpass fallback endpoints, rate limits, circuit breaker
+│       └── postpass.py     # Opt-in Geofabrik Postpass fallback (SQL)
 ├── layers.json             # Declarative non-road layer config (tags, colors, z-order)
 ├── themes/                 # Theme JSON files
 ├── scripts/                # Standalone post-processing scripts (glow, band merge)
@@ -523,7 +528,7 @@ Warm runs (cached prepared bundle) skip stages 1-2 entirely — they never even 
 |----------|---------|----------------|
 | `get_coordinates()` | City → lat/lon via Nominatim | Switching geocoding provider |
 | `fetch_layers()` | Concurrent OSM downloads (street network + every configured layer) | Changing how data is fetched/cached |
-| `street_network.py` | Builds the road network from the Overpass response, as `ox.graph_from_point(..., network_type='all')` would, without networkx | Changing which roads are kept (other network types need `ox.graph_from_point`) |
+| `maptoposter/fetch/street_network.py` | Builds the road network from the Overpass response, as `ox.graph_from_point(..., network_type='all')` would, without networkx | Changing which roads are kept (other network types need `ox.graph_from_point`) |
 | `prepare_render_data()` | Projection, road classification, polygon/line extraction; builds the cached bundle | Adding data that rendering needs |
 | `render_poster()` | Pure matplotlib rendering from the bundle | Changing visual output |
 | `_classify_highway()` | Road class label by OSM highway tag | Changing road hierarchy |
@@ -618,7 +623,7 @@ G = ox.graph_from_point(point, dist=dist, network_type='walk')   # pedestrian
 
 - **Cache:** everything is cached in `cache/` (override with `CACHE_DIR`): the raw OSM data per layer, plus one prepared render bundle per (location, distance, layers.json). A repeat run in another theme loads only the bundle: no download, no osmnx, geopandas or networkx.
 - **Precompiled bytecode:** run `uv sync --compile-bytecode` once. Without `.pyc` files, Python compiles about 260 modules on every run (about +0.5 s). Do not set `PYTHONDONTWRITEBYTECODE`.
-- **Street network:** built directly from the Overpass response with numpy (`street_network.py`), not as a networkx graph. Cached as a compact `streets_v1` entry. It falls back to osmnx if the osmnx/networkx versions are not the verified ones.
+- **Street network:** built directly from the Overpass response with numpy (`maptoposter/fetch/street_network.py`), not as a networkx graph. Cached as a compact `streets_v1` entry. It falls back to osmnx if the osmnx/networkx versions are not the verified ones.
 - **Render bundle (`prepared_v4`):** roads are stored as flat arrays (coordinates, offsets, class codes, twin flags), not one array per road. Tokyo: 20 MB, loads in 0.04 s.
 - **Roads:** the default `--road-render combined --road-twins drop` draws one path per road class and each two-way street once. This makes the road draw about 2x faster. `--road-render separate --road-twins keep` gives the old output (see [Road Rendering](#road-rendering)).
 - **Imports:** a warm render does not import osmnx, geopandas, shapely, networkx, requests or pyplot. They are imported only when data must be fetched or built.

@@ -27,9 +27,9 @@ from shapely.geometry import box
 from street_fixture import VENICE_DIST, VENICE_POINT, install_fake_download, load_venice_overpass
 
 import create_map_poster as cmp
-import overpass_fallback
-import postpass
-import street_network as sn
+from maptoposter.fetch import overpass as overpass_fallback
+from maptoposter.fetch import postpass
+from maptoposter.fetch import street_network as sn
 
 WALL = datetime(2026, 11, 29, 12, 0, 0, tzinfo=UTC)
 POLY = box(12.30, 45.40, 12.36, 45.46)

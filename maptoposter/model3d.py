@@ -49,7 +49,7 @@ from matplotlib.path import Path as MplPath
 from numpy.typing import NDArray
 
 if TYPE_CHECKING:
-    from terrain import TerrainGrid
+    from maptoposter.terrain import TerrainGrid
 
 # Printable road widths per road class (create_map_poster.ROAD_CLASSES), in mm.
 MIN_FEATURE_WIDTH_MM: Final = 0.4

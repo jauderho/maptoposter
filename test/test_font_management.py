@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-import font_management as fm
+from maptoposter import fonts as fm
 
 CSS = """
 @font-face { font-family: 'Open Sans'; font-weight: 300; src: url(https://fonts.example/l.woff2) format('woff2'); }

@@ -165,13 +165,13 @@ lazy from shapely.geometry import box
 # ProcessPoolExecutor are imported where they are used, not here: the __main__
 # block uses them, and flake8 (F851) flags a lazy name used at module level.
 lazy from concurrent.futures import ThreadPoolExecutor
-lazy import street_network
+lazy from maptoposter.fetch import street_network
 # --svg-layers (post-processing of the saved SVG file) and --gpx only.
 lazy import xml.etree.ElementTree as ET
 # --topo only: elevation tiles, contours and hillshade.
-lazy import terrain
+lazy from maptoposter import terrain
 # --format stl only: the 3D-printable terrain model.
-lazy import model3d
+lazy from maptoposter import model3d
 
 import matplotlib
 
@@ -198,10 +198,10 @@ from matplotlib.transforms import Bbox, TransformedBbox  # noqa: E402
 from PIL import Image  # noqa: E402
 from zlib_ng import zlib_ng  # noqa: E402
 
-import font_management  # noqa: E402
-import overpass_fallback  # noqa: E402
-import postpass  # noqa: E402
-from font_management import load_fonts  # noqa: E402
+from maptoposter import fonts as font_management  # noqa: E402
+from maptoposter.fetch import overpass as overpass_fallback  # noqa: E402
+from maptoposter.fetch import postpass  # noqa: E402
+from maptoposter.fonts import load_fonts  # noqa: E402
 
 if TYPE_CHECKING:
     # Only used for type hints. Not lazy imports: the FetchedLayers TypedDict
@@ -212,8 +212,8 @@ if TYPE_CHECKING:
     from networkx import MultiDiGraph
     from pyproj import CRS
 
-    from model3d import ModelResult
-    from terrain import TerrainGrid
+    from maptoposter.model3d import ModelResult
+    from maptoposter.terrain import TerrainGrid
 
 
 logger = logging.getLogger(__name__)
@@ -253,7 +253,7 @@ def configure_logging(verbose: bool = False) -> None:
         verbose: DEBUG level when True, INFO otherwise.
     """
     # The terrain logger by name: terrain.logger would import the --topo-only module.
-    for log in (logger, font_management.logger, overpass_fallback.logger, postpass.logger, logging.getLogger("terrain")):
+    for log in (logger, font_management.logger, overpass_fallback.logger, postpass.logger, logging.getLogger("maptoposter.terrain")):
         # Match by name, not isinstance: re-running this file as __main__ (runpy)
         # defines a new _StdoutHandler class each time.
         for old in [h for h in log.handlers if h.get_name() == _LOG_HANDLER_NAME]:
@@ -546,6 +546,27 @@ def _cache_kind(key: str) -> str:
     return "feature layer"
 
 
+# Module names in cache entries written before the modules moved into the
+# maptoposter package (for example street_network.StreetNetwork), and their new names.
+_PICKLE_MODULE_RENAMES: dict[str, str] = {
+    "font_management": "maptoposter.fonts",
+    "model3d": "maptoposter.model3d",
+    "overpass_fallback": "maptoposter.fetch.overpass",
+    "postpass": "maptoposter.fetch.postpass",
+    "street_network": "maptoposter.fetch.street_network",
+    "terrain": "maptoposter.terrain",
+}
+
+
+class _CacheUnpickler(pickle.Unpickler):
+    """Unpickler that loads old cache entries: it maps the old module names to the package modules."""
+
+    @override
+    def find_class(self, module_name: str, global_name: str, /) -> object:
+        # Called once per distinct global in a pickle (the pickler memoizes them), not per object.
+        return super().find_class(_PICKLE_MODULE_RENAMES.get(module_name, module_name), global_name)
+
+
 def cache_get(key: str) -> object:
     """
     Retrieve a cached object by key.
@@ -565,7 +586,7 @@ def cache_get(key: str) -> object:
             logger.debug("cache miss: %s", _cache_kind(key))
             return None
         with Path(path).open("rb") as f:
-            value = pickle.load(f)
+            value = _CacheUnpickler(f).load()
         logger.debug("cache hit: %s", _cache_kind(key))
         return value
     except Exception as e:

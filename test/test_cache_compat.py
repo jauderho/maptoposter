@@ -20,7 +20,7 @@ import numpy as np
 import pytest
 
 import create_map_poster as cmp
-import street_network
+from maptoposter.fetch import street_network
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FIXTURE_DIR = REPO_ROOT / "test" / "fixtures" / "cache_pre_refactor"

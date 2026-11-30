@@ -87,8 +87,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final, cast
 
-import overpass_fallback
-lazy import street_network
+from maptoposter.fetch import overpass as overpass_fallback
+lazy from maptoposter.fetch import street_network
 
 lazy import geopandas as gpd
 lazy import requests
