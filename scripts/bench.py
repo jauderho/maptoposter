@@ -1,9 +1,9 @@
-"""bench.py - offline timing of create_map_poster stages on cached data.
+"""bench.py - offline timing of maptoposter stages on cached data.
 
 Intended usage
 --------------
 This is a PROJECT script, not a standalone PEP 723 script: it imports
-`create_map_poster`, so it must run inside the project environment:
+`maptoposter`, so it must run inside the project environment:
 
     uv run python scripts/bench.py --lat 45.4371908 --lon 12.3345898 --distance 2000
 
@@ -18,7 +18,7 @@ never uses the network. Warm it by running the main CLI once with the same
 Network lookups are disabled in-process; feature layers with no cached
 data (empty results are never cached) are treated as having no features.
 
-Stages: module import, prepare_render_data (prepared bundles deleted each
+Stages: module import (maptoposter.cli, as the CLI loads it), prepare_render_data (prepared bundles deleted each
 rep), render_poster (PNG). Output: one JSON object on stdout; the module's
 own prints are sent to stderr.
 
@@ -92,7 +92,7 @@ def summarize(wall: list[float], cpu: list[float]) -> dict[str, float]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description="Offline stage timings for create_map_poster.")
+    p = argparse.ArgumentParser(description="Offline stage timings for maptoposter.")
     p.add_argument("--lat", type=float, required=True)
     p.add_argument("--lon", type=float, required=True)
     p.add_argument("--distance", type=float, default=18000)
@@ -118,7 +118,7 @@ def main(argv: list[str] | None = None) -> int:
         print("error: --reps, --width, --height and --distance must be positive", file=sys.stderr)
         return 2
 
-    # Same formula as the create_map_poster.py __main__ block.
+    # Same formula as maptoposter.cli.main.
     dist = args.distance * (max(args.height, args.width) / min(args.height, args.width)) / 4
     # Same key formats as maptoposter.cache._streets_key / _graph_key.
     street_pkls = {
@@ -167,7 +167,7 @@ def main(argv: list[str] | None = None) -> int:
 
         with contextlib.redirect_stdout(sys.stderr):
             w0, c0 = time.perf_counter(), time.process_time()
-            cmp = importlib.import_module("create_map_poster")
+            importlib.import_module("maptoposter.cli")
             import_wall, import_cpu = time.perf_counter() - w0, time.process_time() - c0
             log(v, f"import: wall={import_wall:.3f}s cpu={import_cpu:.3f}s")
             pickle_cache = importlib.import_module("maptoposter.cache")
@@ -179,8 +179,10 @@ def main(argv: list[str] | None = None) -> int:
             osm = importlib.import_module("maptoposter.fetch.osm")
             setattr(osm, "fetch_features", cached_only)
             point = (args.lat, args.lon)
-            layers = cmp.load_layers_config()
-            theme = cmp.load_theme(args.theme)
+            layers = importlib.import_module("maptoposter.layers").load_layers_config()
+            theme = importlib.import_module("maptoposter.themes").load_theme(args.theme)
+            prepare_render_data = importlib.import_module("maptoposter.prepare").prepare_render_data
+            render_poster = importlib.import_module("maptoposter.render.poster").render_poster
             out_file = out_dir / "bench.png"
             prep: tuple[list[float], list[float]] = ([], [])
             rend: tuple[list[float], list[float]] = ([], [])
@@ -188,11 +190,11 @@ def main(argv: list[str] | None = None) -> int:
                 for f in cache_tmp.glob(f"{pickle_cache.PREPARED_CACHE_VERSION}_*.pkl"):
                     f.unlink()
                 w0, c0 = time.perf_counter(), time.process_time()
-                prepared = cmp.prepare_render_data(point, dist, layers)
+                prepared = prepare_render_data(point, dist, layers)
                 prep[0].append(time.perf_counter() - w0)
                 prep[1].append(time.process_time() - c0)
                 w0, c0 = time.perf_counter(), time.process_time()
-                cmp.render_poster(
+                render_poster(
                     prepared, theme, point, dist, str(out_file), "png", layers,
                     width=args.width, height=args.height, city="Bench", country="Bench",
                 )
