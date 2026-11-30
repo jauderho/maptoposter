@@ -63,6 +63,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **`maptoposter` package** - `font_management.py`, `terrain.py`, `model3d.py`, `street_network.py`, `overpass_fallback.py` and `postpass.py` moved to `maptoposter/` (`fonts.py`, `terrain.py`, `model3d.py`, `fetch/street_network.py`, `fetch/overpass.py`, `fetch/postpass.py`). Existing caches still load, with no download
 - **Core modules** - the `CACHE_DIR` setting, the logging setup and the pickle cache moved from `create_map_poster.py` to `maptoposter/config.py`, `maptoposter/log.py` and `maptoposter/cache.py`. No change to output, log lines or the cache
+- **Data modules** - themes, the layer config, road classes, geocoding, the GPX parser, the OSM downloads and the `--ocean` dataset moved from `create_map_poster.py` to `maptoposter/themes.py`, `layers.py`, `road_classes.py`, `geocode.py`, `gpx.py`, `fetch/osm.py` and `fetch/ocean.py`. No change to output, log lines or the cache
 - **Prepared render bundle `prepared_v4`** - road edges are stored as flat arrays (coordinates, offsets, class codes) with one reverse-twin flag per edge
   - Tokyo (`-d 18000`): bundle 30.3 MB → 20.5 MB, load 0.61 s → 0.02 s CPU, write 1.25 s → 0.03 s CPU, memory added by the load 304 MB → 29 MB
   - Old `prepared_v3_*` bundles are not read. The next run builds `prepared_v4` from the cached raw data, with no download. You can delete `cache/prepared_v3_*.pkl`

@@ -9,8 +9,8 @@ import pytest
 from matplotlib.path import Path as MplPath
 from numpy.typing import NDArray
 
-import create_map_poster as cmp
 from maptoposter import model3d
+from maptoposter import road_classes
 from maptoposter import terrain
 
 
@@ -114,7 +114,7 @@ def test_roads_raised_water_lowered_routes_on_top() -> None:
 
 
 def test_road_widths_cover_every_class_and_are_printable() -> None:
-    assert set(model3d.ROAD_WIDTHS_MM) == set(cmp.ROAD_CLASSES)
+    assert set(model3d.ROAD_WIDTHS_MM) == set(road_classes.ROAD_CLASSES)
     assert min(model3d.ROAD_WIDTHS_MM.values()) >= model3d.MIN_FEATURE_WIDTH_MM == 0.4
     assert model3d.ROUTE_WIDTH_MM >= model3d.MIN_FEATURE_WIDTH_MM
 

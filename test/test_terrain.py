@@ -25,7 +25,9 @@ from pyproj import Transformer
 from terrain_fixture import seed_tiles, tile_png, world_pixel
 
 import create_map_poster as cmp
+from maptoposter import layers as layers_lib
 from maptoposter import terrain
+from maptoposter import themes as theme_lib
 
 CRS = "EPSG:32633"
 LON, LAT = 13.4, 52.5
@@ -437,7 +439,7 @@ def _hillshade_images(ax: Axes) -> list[AxesImage]:
 
 
 def _rendered_figure(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, theme: cmp.Theme, grid: terrain.TerrainGrid | None
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, theme: theme_lib.Theme, grid: terrain.TerrainGrid | None
 ) -> Figure:
     """Run render_poster on a tiny fake bundle and return its figure instead of saving it."""
     figures: list[Figure] = []
@@ -454,7 +456,7 @@ def _rendered_figure(
         "crs": CRS,
     }
     cmp.render_poster(
-        prepared, theme, (LAT, LON), 1000.0, str(tmp_path / "p.png"), "png", cmp.DEFAULT_LAYERS_CONFIG,
+        prepared, theme, (LAT, LON), 1000.0, str(tmp_path / "p.png"), "png", layers_lib.DEFAULT_LAYERS_CONFIG,
         width=2, height=2, terrain_grid=grid,
     )
     (fig,) = figures
@@ -462,7 +464,7 @@ def _rendered_figure(
 
 
 def test_render_with_grid_adds_hillshade_and_contours(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    theme = cmp.load_theme("noir")
+    theme = theme_lib.load_theme("noir")
     assert "contour" not in theme and "hillshade" not in theme
     ax = _rendered_figure(monkeypatch, tmp_path, theme, _cone_grid()).axes[0]
 
@@ -486,7 +488,7 @@ def test_render_with_grid_adds_hillshade_and_contours(monkeypatch: pytest.Monkey
 
 
 def test_render_uses_theme_contour_and_hillshade_keys(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    theme: cmp.Theme = {**cmp.load_theme("noir"), "contour": "#ff0000", "hillshade": "#0000ff"}
+    theme: theme_lib.Theme = {**theme_lib.load_theme("noir"), "contour": "#ff0000", "hillshade": "#0000ff"}
     ax = _rendered_figure(monkeypatch, tmp_path, theme, _cone_grid()).axes[0]
     (image,) = _hillshade_images(ax)
     assert tuple(np.asarray(image.get_array())[0, 0, :3]) == (0.0, 0.0, 1.0)
@@ -497,14 +499,14 @@ def test_render_uses_theme_contour_and_hillshade_keys(monkeypatch: pytest.Monkey
 
 def test_render_flat_or_sea_grid_draws_no_contours(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     for elevation in (np.full((8, 8), 20.0), np.full((8, 8), -40.0)):
-        ax = _rendered_figure(monkeypatch, tmp_path, cmp.load_theme("noir"), _grid(elevation)).axes[0]
+        ax = _rendered_figure(monkeypatch, tmp_path, theme_lib.load_theme("noir"), _grid(elevation)).axes[0]
         assert not [c for c in ax.collections if isinstance(c, ContourSet)]
         (image,) = _hillshade_images(ax)
         assert np.asarray(image.get_array())[..., 3].max() == 0.0
 
 
 def test_render_without_grid_is_unchanged(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    ax = _rendered_figure(monkeypatch, tmp_path, cmp.load_theme("noir"), None).axes[0]
+    ax = _rendered_figure(monkeypatch, tmp_path, theme_lib.load_theme("noir"), None).axes[0]
     assert _hillshade_images(ax) == []
     assert not [c for c in ax.collections if isinstance(c, ContourSet)]
     assert [t.get_text() for t in ax.texts if "OpenStreetMap" in t.get_text()] == ["© OpenStreetMap contributors"]
@@ -555,7 +557,7 @@ def _hillshade_pixels(bg: str, under: bool, fast: bool) -> NDArray[np.uint8]:
     ax.axis("off")
     if under:  # a layer below the hillshade, so the pixels under it are not one color
         ax.fill_between([0, 400], 0, 300, color="#3366aa", zorder=0.3)
-    theme = cmp.load_theme("terracotta")
+    theme = theme_lib.load_theme("terracotta")
     cmp._add_terrain_artists(ax, grid, theme, 1.0, None)
     ax.set_xlim(grid.extent[:2])
     ax.set_ylim(grid.extent[2:])
@@ -608,7 +610,7 @@ def test_hillshade_is_drawn_in_vector_output(fmt: str, image_marker: bytes) -> N
     grid = terrain.TerrainGrid(elevation=elevation, x=np.linspace(0.0, 790.0, 80), y=np.linspace(0.0, 590.0, 60), zoom=12)
     fig = Figure(figsize=(3, 2), dpi=100)
     ax = fig.add_axes((0, 0, 1, 1))
-    cmp._add_terrain_artists(ax, grid, cmp.load_theme("terracotta"), 1.0, None)
+    cmp._add_terrain_artists(ax, grid, theme_lib.load_theme("terracotta"), 1.0, None)
     buf = io.BytesIO()
     fig.savefig(buf, format=fmt)
     assert image_marker in buf.getvalue()

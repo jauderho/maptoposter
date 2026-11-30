@@ -51,7 +51,7 @@ from numpy.typing import NDArray
 if TYPE_CHECKING:
     from maptoposter.terrain import TerrainGrid
 
-# Printable road widths per road class (create_map_poster.ROAD_CLASSES), in mm.
+# Printable road widths per road class (road_classes.ROAD_CLASSES), in mm.
 MIN_FEATURE_WIDTH_MM: Final = 0.4
 ROAD_WIDTHS_MM: Final[frozendict[str, float]] = frozendict({
     "motorway": 1.2,

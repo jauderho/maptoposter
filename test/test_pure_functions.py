@@ -25,6 +25,10 @@ from shapely.geometry import LineString, box
 import create_map_poster as cmp
 from maptoposter import cache as pickle_cache
 from maptoposter import config
+from maptoposter import layers as layers_lib
+from maptoposter import road_classes
+from maptoposter import themes as theme_lib
+from maptoposter.fetch import ocean
 
 ROAD_CLASSES = ("motorway", "primary", "secondary", "tertiary", "residential", "default")
 THEME_KEYS = ("bg", "text", "gradient_color", "water", "parks", *(f"road_{c}" for c in ROAD_CLASSES))
@@ -81,26 +85,26 @@ def test_is_latin_script_ratio_090_is_true() -> None:
     ],
 )
 def test_classify_highway_string(tag: str, expected: str) -> None:
-    assert cmp._classify_highway(tag) == expected
+    assert road_classes._classify_highway(tag) == expected
 
 
 def test_classify_highway_list_uses_first_element() -> None:
-    assert cmp._classify_highway(["motorway", "residential"]) == "motorway"
+    assert road_classes._classify_highway(["motorway", "residential"]) == "motorway"
 
 
 def test_classify_highway_empty_list_is_residential() -> None:
-    assert cmp._classify_highway([]) == "residential"
+    assert road_classes._classify_highway([]) == "residential"
 
 
 def test_classify_highway_none_is_residential() -> None:
-    assert cmp._classify_highway(None) == "residential"
+    assert road_classes._classify_highway(None) == "residential"
 
 
 # --- _theme_road_colors ---
 
 
 def test_theme_road_colors_maps_all_classes() -> None:
-    theme = cast("cmp.Theme", {f"road_{c}": f"#{i:06x}" for i, c in enumerate(ROAD_CLASSES)})
+    theme = cast("theme_lib.Theme", {f"road_{c}": f"#{i:06x}" for i, c in enumerate(ROAD_CLASSES)})
     assert cmp._theme_road_colors(theme) == {c: f"#{i:06x}" for i, c in enumerate(ROAD_CLASSES)}
 
 
@@ -108,23 +112,23 @@ def test_theme_road_colors_maps_all_classes() -> None:
 
 
 def test_layers_hash_is_8_lowercase_hex() -> None:
-    assert re.fullmatch(r"[0-9a-f]{8}", cmp._layers_config_hash(cmp.DEFAULT_LAYERS_CONFIG))
+    assert re.fullmatch(r"[0-9a-f]{8}", layers_lib._layers_config_hash(layers_lib.DEFAULT_LAYERS_CONFIG))
 
 
 def test_layers_hash_independent_of_key_order() -> None:
-    assert cmp._layers_config_hash({"a": 1, "b": {"x": 1, "y": 2}}) == cmp._layers_config_hash({"b": {"y": 2, "x": 1}, "a": 1})
+    assert layers_lib._layers_config_hash({"a": 1, "b": {"x": 1, "y": 2}}) == layers_lib._layers_config_hash({"b": {"y": 2, "x": 1}, "a": 1})
 
 
 def test_layers_hash_changes_with_content() -> None:
-    assert cmp._layers_config_hash({"a": 1}) != cmp._layers_config_hash({"a": 2})
+    assert layers_lib._layers_config_hash({"a": 1}) != layers_lib._layers_config_hash({"a": 2})
 
 
 def test_layers_hash_default_config_is_pinned() -> None:
-    assert cmp._layers_config_hash(cmp.DEFAULT_LAYERS_CONFIG) == PINNED_DEFAULT_LAYERS_HASH
+    assert layers_lib._layers_config_hash(layers_lib.DEFAULT_LAYERS_CONFIG) == PINNED_DEFAULT_LAYERS_HASH
 
 
 def test_layers_hash_repo_layers_json_is_pinned() -> None:
-    assert cmp._layers_config_hash(cmp.load_layers_config()) == PINNED_REPO_LAYERS_HASH
+    assert layers_lib._layers_config_hash(layers_lib.load_layers_config()) == PINNED_REPO_LAYERS_HASH
 
 
 # --- _ocean_bbox ---
@@ -132,7 +136,7 @@ def test_layers_hash_repo_layers_json_is_pinned() -> None:
 
 def test_ocean_bbox_equator_deltas() -> None:
     dist = 5000.0
-    minx, miny, maxx, maxy = cmp._ocean_bbox((0.0, 0.0), dist)
+    minx, miny, maxx, maxy = ocean._ocean_bbox((0.0, 0.0), dist)
     expected = dist / 111320 * 1.2
     assert maxx == pytest.approx(expected)
     assert maxy == pytest.approx(expected)
@@ -140,13 +144,13 @@ def test_ocean_bbox_equator_deltas() -> None:
 
 def test_ocean_bbox_symmetric_around_point() -> None:
     lat, lon = 48.85, 2.35
-    minx, miny, maxx, maxy = cmp._ocean_bbox((lat, lon), 10000.0)
+    minx, miny, maxx, maxy = ocean._ocean_bbox((lat, lon), 10000.0)
     assert (minx + maxx) / 2 == pytest.approx(lon)
     assert (miny + maxy) / 2 == pytest.approx(lat)
 
 
 def test_ocean_bbox_lon_span_wider_at_high_latitude() -> None:
-    minx, miny, maxx, maxy = cmp._ocean_bbox((60.0, 10.0), 10000.0)
+    minx, miny, maxx, maxy = ocean._ocean_bbox((60.0, 10.0), 10000.0)
     dlat = (maxy - miny) / 2
     dlon = (maxx - minx) / 2
     assert dlon == pytest.approx(dlat / math.cos(math.radians(60.0)))
@@ -212,19 +216,19 @@ def test_output_filename_creates_posters_dir(tmp_path: Path, monkeypatch: pytest
 def test_available_themes_sorted_and_json_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("zeta.json", "alpha.json", "notes.txt", "mid.json.bak"):
         (tmp_path / name).write_text("{}")
-    monkeypatch.setattr(cmp, "THEMES_DIR", str(tmp_path))
-    assert cmp.get_available_themes() == ["alpha", "zeta"]
+    monkeypatch.setattr(theme_lib, "THEMES_DIR", str(tmp_path))
+    assert theme_lib.get_available_themes() == ["alpha", "zeta"]
 
 
 def test_available_themes_missing_dir_created_and_empty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     themes = tmp_path / "themes"
-    monkeypatch.setattr(cmp, "THEMES_DIR", str(themes))
-    assert cmp.get_available_themes() == []
+    monkeypatch.setattr(theme_lib, "THEMES_DIR", str(themes))
+    assert theme_lib.get_available_themes() == []
     assert themes.is_dir()
 
 
 def test_available_themes_repo_contains_known_themes() -> None:
-    available = cmp.get_available_themes()
+    available = theme_lib.get_available_themes()
     assert "noir" in available
     assert "terracotta" in available
 
@@ -233,14 +237,14 @@ def test_available_themes_repo_contains_known_themes() -> None:
 
 
 def test_load_theme_missing_falls_back_to_terracotta(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cmp, "THEMES_DIR", str(tmp_path))
-    theme = cmp.load_theme("does_not_exist")
+    monkeypatch.setattr(theme_lib, "THEMES_DIR", str(tmp_path))
+    theme = theme_lib.load_theme("does_not_exist")
     assert theme["name"] == "Terracotta"
     assert set(THEME_KEYS) <= set(theme)
 
 
 def test_load_theme_existing_has_required_keys() -> None:
-    theme = cmp.load_theme("noir")
+    theme = theme_lib.load_theme("noir")
     assert set(THEME_KEYS) <= set(theme)
 
 
@@ -248,12 +252,12 @@ def test_load_theme_existing_has_required_keys() -> None:
 
 
 def test_load_layers_config_missing_returns_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cmp, "LAYERS_CONFIG_FILE", str(tmp_path / "nope.json"))
-    assert cmp.load_layers_config() is cmp.DEFAULT_LAYERS_CONFIG
+    monkeypatch.setattr(layers_lib, "LAYERS_CONFIG_FILE", str(tmp_path / "nope.json"))
+    assert layers_lib.load_layers_config() is layers_lib.DEFAULT_LAYERS_CONFIG
 
 
 def test_load_layers_config_repo_file_has_layer_sections() -> None:
-    config = cmp.load_layers_config()
+    config = layers_lib.load_layers_config()
     assert "polygon_layers" in config
     assert "line_layers" in config
 
@@ -315,7 +319,7 @@ def _segments_via_project_graph(g: nx.MultiDiGraph) -> tuple[list[np.ndarray], l
     for u, v, _k, data in g_proj.edges(keys=True, data=True):
         geom = data.get("geometry")
         segments.append(np.asarray(geom.coords) if geom is not None else np.array([node_coords[u], node_coords[v]]))
-        classes.append(cmp._classify_highway(data.get("highway", "unclassified")))
+        classes.append(road_classes._classify_highway(data.get("highway", "unclassified")))
     return segments, classes, g_proj.graph["crs"]
 
 
@@ -560,15 +564,15 @@ def test_render_poster_png_drops_alpha_only_for_opaque_background(tmp_path: Path
     prepared = cast(cmp.PreparedData, {
         "road_coords": np.array([[0.0, 0.0], [1.0, 1.0]]),
         "road_offsets": np.array([0, 2]),
-        "road_classes": np.array([cmp.ROAD_CLASSES.index("primary")], dtype=np.uint8),
+        "road_classes": np.array([road_classes.ROAD_CLASSES.index("primary")], dtype=np.uint8),
         "road_twins": np.array([False]),
         "polygons": {},
         "lines": {},
         "crs": "EPSG:32633",
     })
-    theme = cast(cmp.Theme, {**cmp.load_theme("noir"), "bg": bg})
+    theme = cast(theme_lib.Theme, {**theme_lib.load_theme("noir"), "bg": bg})
     out = tmp_path / "poster.png"
-    cmp.render_poster(prepared, theme, (45.0, 12.3), 500.0, str(out), "png", cmp.DEFAULT_LAYERS_CONFIG, width=2, height=2)
+    cmp.render_poster(prepared, theme, (45.0, 12.3), 500.0, str(out), "png", layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2)
     with Image.open(out) as im:
         assert im.mode == mode
 
@@ -586,15 +590,15 @@ def test_render_poster_no_text(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, 
     prepared = cast(cmp.PreparedData, {
         "road_coords": np.array([[0.0, 0.0], [1.0, 1.0]]),
         "road_offsets": np.array([0, 2]),
-        "road_classes": np.array([cmp.ROAD_CLASSES.index("primary")], dtype=np.uint8),
+        "road_classes": np.array([road_classes.ROAD_CLASSES.index("primary")], dtype=np.uint8),
         "road_twins": np.array([False]),
         "polygons": {},
         "lines": {},
         "crs": "EPSG:32633",
     })
     out = tmp_path / "poster.png"
-    cmp.render_poster(prepared, cmp.load_theme("noir"), (45.0, 12.3), 500.0, str(out), "png",
-                      cmp.DEFAULT_LAYERS_CONFIG, width=2, height=2, city="Venice", country="Italy", no_text=no_text)
+    cmp.render_poster(prepared, theme_lib.load_theme("noir"), (45.0, 12.3), 500.0, str(out), "png",
+                      layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2, city="Venice", country="Italy", no_text=no_text)
 
     (ax,) = figures[0].axes
     texts = [t.get_text() for t in ax.texts]

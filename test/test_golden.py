@@ -49,6 +49,10 @@ from numpy.typing import NDArray
 
 import create_map_poster as cmp
 from maptoposter import config
+from maptoposter import layers as layers_lib
+from maptoposter import road_classes
+from maptoposter import themes as theme_lib
+from maptoposter.fetch import osm
 from maptoposter.fetch import street_network
 from street_fixture import load_venice_overpass
 
@@ -106,7 +110,7 @@ def _legacy_graph() -> nx.MultiDiGraph:
 
 def _built_streets() -> street_network.StreetNetwork:
     polygon, buffered = street_network.query_polygons(POINT, DIST)
-    return street_network.build_street_network([load_venice_overpass()], buffered, polygon, cmp._highway_rank)
+    return street_network.build_street_network([load_venice_overpass()], buffered, polygon, road_classes._highway_rank)
 
 
 # Golden file suffix -> road options (None: render_poster defaults).
@@ -116,7 +120,7 @@ ROAD_OPTIONS: dict[str, tuple[cmp.RoadRender, cmp.RoadTwins] | None] = {"": ("se
 @pytest.mark.parametrize("suffix", ROAD_OPTIONS, ids=["separate-keep", "default"])
 @pytest.mark.parametrize("make_streets", [_legacy_graph, _built_streets], ids=["legacy-graph", "builder"])
 def test_venice_golden(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, make_streets: Callable[[], cmp.Streets], suffix: str
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, make_streets: Callable[[], osm.Streets], suffix: str
 ) -> None:
     """The legacy graph pickle path and the street-network builder path both give the golden PNG of each road option set."""
     monkeypatch.setattr(socket, "getaddrinfo", _no_network)
@@ -124,7 +128,7 @@ def test_venice_golden(
     features = _load_features()
     assert {"water", "parks"} <= features.keys()
 
-    def fake_streets(point: tuple[float, float], dist: float) -> cmp.Streets:
+    def fake_streets(point: tuple[float, float], dist: float) -> osm.Streets:
         return streets
 
     def fake_features(point: tuple[float, float], dist: float, tags: dict[str, Any], name: str) -> gpd.GeoDataFrame | None:
@@ -134,13 +138,13 @@ def test_venice_golden(
     cache_dir = tmp_path / "cache"
     cache_dir.mkdir()
     monkeypatch.setattr(config, "CACHE_DIR", cache_dir)
-    monkeypatch.setattr(cmp, "fetch_streets", fake_streets)
-    monkeypatch.setattr(cmp, "fetch_features", fake_features)
+    monkeypatch.setattr(osm, "fetch_streets", fake_streets)
+    monkeypatch.setattr(osm, "fetch_features", fake_features)
 
-    layers = cmp.load_layers_config()
+    layers = layers_lib.load_layers_config()
     prepared = cmp.prepare_render_data(POINT, DIST, layers)
     actual = tmp_path / f"venice_{THEME}{suffix}.png"
-    args = (prepared, cmp.load_theme(THEME), POINT, DIST, str(actual), "png", layers)
+    args = (prepared, theme_lib.load_theme(THEME), POINT, DIST, str(actual), "png", layers)
     options = ROAD_OPTIONS[suffix]
     if options is None:
         cmp.render_poster(*args, width=WIDTH, height=HEIGHT, city="Venice", country="Italy")

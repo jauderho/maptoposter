@@ -127,13 +127,10 @@ Output:
 """
 
 import argparse
-import hashlib
 import io
-import json
 import logging
 import math
 import os
-import shutil
 import struct
 import sys
 import threading
@@ -144,7 +141,7 @@ from concurrent.futures import as_completed
 from datetime import datetime
 from pathlib import Path
 from collections.abc import Buffer, Callable, Mapping, Sequence, Set as AbstractSet
-from typing import TYPE_CHECKING, Any, Literal, NotRequired, ReadOnly, TypedDict, cast, override
+from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast, override
 
 # Heavy third-party modules: PEP 810 lazy imports. Each name is imported on its
 # first use, never at module import. Warm-path rule: the warm path (cached
@@ -153,26 +150,27 @@ from typing import TYPE_CHECKING, Any, Literal, NotRequired, ReadOnly, TypedDict
 # Never use these names at module level: that would import them eagerly.
 lazy import geopandas as gpd
 lazy import osmnx as ox
-lazy import pyogrio
-lazy import requests
-lazy from geopy.geocoders import Nominatim
-# osmnx 2.2.0 does not re-export this as ox.InsufficientResponseError.
-lazy from osmnx._errors import InsufficientResponseError
 lazy from pyproj import Transformer
-lazy from shapely.geometry import box
 # Also lazy: modules that only the fetch/build path uses. tqdm and
 # ProcessPoolExecutor are imported where they are used, not here: the __main__
 # block uses them, and flake8 (F851) flags a lazy name used at module level.
-lazy from concurrent.futures import ThreadPoolExecutor
 lazy from maptoposter.fetch import street_network
-# --svg-layers (post-processing of the saved SVG file) and --gpx only.
+lazy from maptoposter.fetch.osm import fetch_layers
+# --ocean only.
+lazy from maptoposter.fetch.ocean import WATER_POLYGONS_ZIP_NAME, _fetch_ocean_gdf
+# --svg-layers only (post-processing of the saved SVG file).
 lazy import xml.etree.ElementTree as ET
 # --topo only: elevation tiles, contours and hillshade.
 lazy from maptoposter import terrain
 # --format stl only: the 3D-printable terrain model.
 lazy from maptoposter import model3d
+# Geocoding, unless --latitude/--longitude are given.
+lazy from maptoposter.geocode import get_coordinates
+# --gpx only.
+lazy from maptoposter.gpx import GpxError, load_gpx
 
 from maptoposter import config
+from maptoposter.config import FILE_ENCODING
 from maptoposter.cache import (
     CacheError,
     _cache_kind,
@@ -185,7 +183,10 @@ from maptoposter.cache import (
     cache_get,
     cache_set,
 )
+from maptoposter.layers import LayersConfig, _layers_config_hash, load_layers_config
 from maptoposter.log import _init_worker_logging, configure_logging
+from maptoposter.road_classes import ROAD_CLASSES, _BASE_ROAD_WIDTHS, _classify_highway
+from maptoposter.themes import Theme, get_available_themes, list_themes, load_theme
 
 import matplotlib
 
@@ -218,9 +219,7 @@ from maptoposter.fetch import postpass  # noqa: E402
 from maptoposter.fonts import load_fonts  # noqa: E402
 
 if TYPE_CHECKING:
-    # Only used for type hints. Not lazy imports: the FetchedLayers TypedDict
-    # evaluates its annotations at class creation, which would import
-    # networkx and geopandas at module import time.
+    # Only used for type hints.
     from geopandas import GeoDataFrame
     from matplotlib.backend_bases import RendererBase
     from networkx import MultiDiGraph
@@ -235,160 +234,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger("create_map_poster")
 
 
-THEMES_DIR = font_management.resource_path("themes")
 FONTS_DIR = "fonts"
 POSTERS_DIR = "posters"
-LAYERS_CONFIG_FILE = font_management.resource_path("layers.json")
-
-FILE_ENCODING = "utf-8"
-
-# --ocean support: OSM's natural=water/bay/strait Overpass tags don't cover the
-# open sea, so coastal posters otherwise render an empty background where the
-# ocean should be (issue #125). Optionally filled in from OpenStreetMap's
-# pre-built "water polygons" dataset (https://osmdata.openstreetmap.de/data/water-polygons.html),
-# a global shapefile distributed as a single zip. It is NOT an Overpass-fetched
-# layer (no fetch_layers job) and is only ever touched on the --ocean build path.
-WATER_POLYGONS_URL = "https://osmdata.openstreetmap.de/download/water-polygons-split-4326.zip"
-WATER_POLYGONS_ZIP_NAME = "water-polygons-split-4326.zip"
-WATER_POLYGONS_INTERNAL_SHP = "water-polygons-split-4326/water_polygons.shp"
-# The zip is ~860MB as of this writing; require a bit of headroom on top of that.
-MIN_FREE_BYTES_FOR_OCEAN_DOWNLOAD = 1_073_741_824  # 1GiB
-
-type OsmTags = dict[str, bool | str | list[str]]
-"""OSM tag filter as passed to osmnx.features_from_point (key -> value or list of values)."""
-
-
-class Theme(TypedDict):
-    """Theme JSON (themes/*.json). Colors are any matplotlib color string."""
-
-    bg: ReadOnly[str]
-    text: ReadOnly[str]
-    gradient_color: ReadOnly[str]
-    water: ReadOnly[str]
-    parks: ReadOnly[str]
-    road_motorway: ReadOnly[str]
-    road_primary: ReadOnly[str]
-    road_secondary: ReadOnly[str]
-    road_tertiary: ReadOnly[str]
-    road_residential: ReadOnly[str]
-    road_default: ReadOnly[str]
-    name: NotRequired[ReadOnly[str]]
-    description: NotRequired[ReadOnly[str]]
-    # Optional layer colors, looked up through PolygonLayer/LineLayer color_key,
-    # fallback_key and core_key.
-    farmland: NotRequired[ReadOnly[str]]
-    forest: NotRequired[ReadOnly[str]]
-    grass: NotRequired[ReadOnly[str]]
-    rail: NotRequired[ReadOnly[str]]
-    rail_core: NotRequired[ReadOnly[str]]
-    ocean: NotRequired[ReadOnly[str]]
-    # Optional --gpx route color; falls back to "text".
-    route: NotRequired[ReadOnly[str]]
-    # --topo colors; both fall back to "text".
-    contour: NotRequired[ReadOnly[str]]
-    hillshade: NotRequired[ReadOnly[str]]
-
-
-class PolygonLayer(TypedDict):
-    """One entry of layers.json "polygon_layers"."""
-
-    name: ReadOnly[str]
-    # Missing only for the render-only "ocean" layer injected in __main__, which
-    # is not Overpass-fetched.
-    tags: NotRequired[ReadOnly[OsmTags]]
-    color_key: ReadOnly[str]
-    fallback_key: NotRequired[ReadOnly[str | None]]
-    zorder: ReadOnly[float]
-
-
-class LineLayer(TypedDict):
-    """One entry of layers.json "line_layers"."""
-
-    name: ReadOnly[str]
-    tags: ReadOnly[OsmTags]
-    color_key: ReadOnly[str]
-    fallback_key: NotRequired[ReadOnly[str | None]]
-    zorder: ReadOnly[float]
-    linewidth: ReadOnly[float]
-    core_key: NotRequired[ReadOnly[str | None]]
-    core_width_ratio: NotRequired[ReadOnly[float]]
-
-
-class LayersConfig(TypedDict):
-    """Parsed layers.json."""
-
-    polygon_layers: list[PolygonLayer]
-    line_layers: list[LineLayer]
-
-
-# Embedded fallback used when layers.json is missing (same pattern as
-# load_theme's embedded terracotta fallback). Keep the "water" and "parks"
-# entries' tags identical to their historical hard-coded values so their raw
-# fetch_features() cache keys (derived from tag dict keys) stay valid.
-DEFAULT_LAYERS_CONFIG: LayersConfig = {
-    "polygon_layers": [
-        {
-            "name": "water",
-            "tags": {"natural": ["water", "bay", "strait"], "waterway": "riverbank"},
-            "color_key": "water",
-            "fallback_key": None,
-            "zorder": 0.5,
-        },
-        {
-            "name": "farmland",
-            "tags": {"landuse": ["farmland", "orchard", "vineyard"]},
-            "color_key": "farmland",
-            "fallback_key": "parks",
-            "zorder": 0.6,
-        },
-        {
-            "name": "forest",
-            "tags": {"landuse": ["forest"], "natural": ["wood"]},
-            "color_key": "forest",
-            "fallback_key": "parks",
-            "zorder": 0.65,
-        },
-        {
-            "name": "grass",
-            "tags": {"landuse": ["meadow", "village_green", "recreation_ground"], "natural": ["grassland"]},
-            "color_key": "grass",
-            "fallback_key": "parks",
-            "zorder": 0.75,
-        },
-        {
-            "name": "parks",
-            "tags": {"leisure": "park", "landuse": "grass"},
-            "color_key": "parks",
-            "fallback_key": None,
-            "zorder": 0.8,
-        },
-    ],
-    "line_layers": [
-        {
-            "name": "rail",
-            "tags": {"railway": ["rail", "subway", "tram", "light_rail"]},
-            "color_key": "rail",
-            "fallback_key": "road_secondary",
-            "zorder": 1.05,
-            "linewidth": 0.5,
-            "core_key": "rail_core",
-            "core_width_ratio": 0.4,
-        },
-    ],
-}
-
-# Road classification hierarchy shared by width + color assignment.
-# Order matters and mirrors the original get_edge_colors_by_type/get_edge_widths_by_type.
-_BASE_ROAD_WIDTHS: frozendict[str, float] = frozendict({
-    "motorway": 1.2,
-    "primary": 1.0,
-    "secondary": 0.8,
-    "tertiary": 0.6,
-    "residential": 0.4,
-    "default": 0.4,
-})
-# Road class codes of PreparedData["road_classes"]: index into this tuple.
-ROAD_CLASSES: tuple[str, ...] = tuple(_BASE_ROAD_WIDTHS)
 
 # --road-render modes. "separate": one LineCollection with one path per edge,
 # in edge order (classes interleaved). "combined": one compound path per road
@@ -499,79 +346,6 @@ def generate_output_filename(city: str, theme_name: str, output_format: str) -> 
     if not Path(POSTERS_DIR).exists():
         Path(POSTERS_DIR).mkdir(parents=True, exist_ok=True)
     return _output_path(city, theme_name, output_format)
-
-
-def get_available_themes() -> list[str]:
-    """
-    Scans the themes directory and returns a list of available theme names.
-    """
-    if not Path(THEMES_DIR).exists():
-        Path(THEMES_DIR).mkdir(parents=True, exist_ok=True)
-        return []
-
-    themes: list[str] = []
-    for file in sorted(p.name for p in Path(THEMES_DIR).iterdir()):
-        if file.endswith(".json"):
-            theme_name = file[:-5]  # Remove .json extension
-            themes.append(theme_name)
-    return themes
-
-
-def load_theme(theme_name: str = "terracotta") -> Theme:
-    """
-    Load theme from JSON file in themes directory.
-    """
-    theme_file = str(Path(THEMES_DIR) / f"{theme_name}.json")
-
-    if not Path(theme_file).exists():
-        logger.warning("⚠ Theme file '%s' not found. Using default terracotta theme.", theme_file)
-        # Fallback to embedded terracotta theme
-        return {
-            "name": "Terracotta",
-            "description": "Mediterranean warmth - burnt orange and clay tones on cream",
-            "bg": "#F5EDE4",
-            "text": "#8B4513",
-            "gradient_color": "#F5EDE4",
-            "water": "#A8C4C4",
-            "parks": "#E8E0D0",
-            "road_motorway": "#A0522D",
-            "road_primary": "#B8653A",
-            "road_secondary": "#C9846A",
-            "road_tertiary": "#D9A08A",
-            "road_residential": "#E5C4B0",
-            "road_default": "#D9A08A",
-        }
-
-    with Path(theme_file).open(encoding=FILE_ENCODING) as f:
-        theme = cast("Theme", json.load(f))
-        logger.info("✓ Loaded theme: %s", theme.get("name", theme_name))
-        if "description" in theme:
-            logger.info("  %s", theme["description"])
-        return theme
-
-
-def load_layers_config() -> LayersConfig:
-    """
-    Load the declarative non-road layer configuration from layers.json.
-
-    Falls back to the embedded DEFAULT_LAYERS_CONFIG (same pattern as
-    load_theme's embedded terracotta fallback) if the file is missing.
-    """
-    if not Path(LAYERS_CONFIG_FILE).exists():
-        logger.warning("⚠ Layers file '%s' not found. Using default layer configuration.", LAYERS_CONFIG_FILE)
-        return DEFAULT_LAYERS_CONFIG
-
-    with Path(LAYERS_CONFIG_FILE).open(encoding=FILE_ENCODING) as f:
-        return cast("LayersConfig", json.load(f))
-
-
-def _layers_config_hash(layers_config: Mapping[str, object]) -> str:
-    """
-    Short stable hash of the layers config, used in the prepared cache key so
-    editing layers.json invalidates prepared_v4 bundles built from the old config.
-    """
-    canonical = json.dumps(layers_config, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:8]
 
 
 def _agg_buffer(renderer: RendererAgg) -> NDArray[np.uint8]:
@@ -732,32 +506,6 @@ def create_gradient_fade(ax: Axes, color: str, location: str = "bottom", zorder:
     image.__class__ = _FadeImage
 
 
-def _classify_highway(highway: str | list[str] | None) -> str:
-    """
-    Classify a highway tag into a road-class label.
-
-    Mirrors the priority order used by the original get_edge_colors_by_type /
-    get_edge_widths_by_type functions, but produces a single label used to look
-    up both width and (theme-dependent) color.
-    """
-    if isinstance(highway, list):
-        highway = highway[0] if highway else "unclassified"
-    if highway is None:
-        highway = "unclassified"
-
-    if highway in ("motorway", "motorway_link"):
-        return "motorway"
-    if highway in ("trunk", "trunk_link", "primary", "primary_link"):
-        return "primary"
-    if highway in ("secondary", "secondary_link"):
-        return "secondary"
-    if highway in ("tertiary", "tertiary_link"):
-        return "tertiary"
-    if highway in ("residential", "living_street", "unclassified"):
-        return "residential"
-    return "default"
-
-
 def _theme_road_colors(theme: Theme) -> dict[str, str]:
     """Map road-class labels to this theme's colors."""
     return {
@@ -768,47 +516,6 @@ def _theme_road_colors(theme: Theme) -> dict[str, str]:
         "residential": theme["road_residential"],
         "default": theme["road_default"],
     }
-
-
-def get_coordinates(city: str, country: str) -> tuple[float, float]:
-    """
-    Fetches coordinates for a given city and country using geopy.
-    Includes rate limiting to be respectful to the geocoding service.
-    """
-    coords = _coords_key(city, country)
-    cached = cache_get(coords)
-    if cached:
-        logger.info("✓ Using cached coordinates for %s, %s", city, country)
-        logger.debug("Coordinate source: cache (%s) -> %s", coords, cached)
-        return cast("tuple[float, float]", cached)
-
-    logger.info("Looking up coordinates...")
-    logger.debug("Coordinate source: Nominatim geocoder (cache key %s)", coords)
-    geolocator = Nominatim(user_agent="city_map_poster", timeout=10)
-
-    # Add a small delay to respect Nominatim's usage policy
-    time.sleep(1)
-
-    try:
-        location = geolocator.geocode(f"{city}, {country}")
-    except Exception as e:
-        raise ValueError(f"Geocoding failed for {city}, {country}: {e}") from e
-
-    if location:
-        # Use getattr to safely access address (helps static analyzers)
-        addr = getattr(location, "address", None)
-        if addr:
-            logger.info("✓ Found: %s", addr)
-        else:
-            logger.info("✓ Found location (address not available)")
-        logger.info("✓ Coordinates: %s, %s", location.latitude, location.longitude)
-        try:
-            cache_set(coords, (location.latitude, location.longitude))
-        except CacheError as e:
-            logger.warning("%s", e)
-        return (location.latitude, location.longitude)
-
-    raise ValueError(f"Could not find coordinates for {city}, {country}")
 
 
 def get_crop_limits(
@@ -849,270 +556,6 @@ def get_crop_limits(
         (center_x - half_x, center_x + half_x),
         (center_y - half_y, center_y + half_y),
     )
-
-
-type Streets = street_network.StreetNetwork | MultiDiGraph
-"""Street data of one area: a StreetNetwork, or an osmnx graph (legacy cache or fallback)."""
-
-
-def _cached_streets(key: str) -> object:
-    """cache_get for a street network key; an unreadable entry is a miss, with a warning."""
-    try:
-        return cache_get(key)
-    except CacheError as e:
-        # The cause only: a file error's message has the path, which has the coordinates.
-        cause = e.__cause__ or e
-        logger.warning("⚠ Ignoring an unreadable street network cache (%s): %s", _cache_kind(key), type(cause).__name__)
-        return None
-
-
-def _build_streets(point: tuple[float, float], dist: float) -> street_network.StreetNetwork | None:
-    """
-    Download and build the StreetNetwork, or None (with a warning) when the
-    caller must use ox.graph_from_point: the builder is unavailable, or it
-    failed with an internal error on a valid response.
-
-    Raises:
-        Download errors, and StreetNetworkError for bad street data.
-    """
-    unavailable = street_network.builder_unavailable_reason()
-    if unavailable is not None:
-        logger.warning("⚠ Street network builder unavailable (%s); using osmnx.graph_from_point.", unavailable)
-        return None
-    polygon, buffered = street_network.query_polygons(point, dist)
-    try:
-        responses = street_network.download_overpass_network(buffered)
-    except Exception as e:
-        if not postpass.active():
-            raise
-        logger.warning("⚠ Overpass failed for the street network (%s); trying Postpass", type(e).__name__)
-        try:
-            responses = postpass.street_responses(buffered)
-        except postpass.PostpassError as pe:
-            logger.warning("⚠ Postpass failed for the street network: %s", pe)
-            raise e from None
-    try:
-        return street_network.build_street_network(responses, buffered, polygon, _highway_rank)
-    except street_network.StreetNetworkError:
-        raise
-    except Exception as e:
-        # A builder bug, not bad data. With ox.settings.use_cache (the
-        # default) osmnx reads the same response from its own cache.
-        logger.warning("⚠ Street network builder failed (%s: %s); using osmnx.graph_from_point.", type(e).__name__, e)
-        return None
-
-
-def fetch_streets(point: tuple[float, float], dist: float) -> Streets | None:
-    """
-    Fetch the street network from OpenStreetMap.
-
-    Same network as ox.graph_from_point(point, dist, dist_type='bbox',
-    network_type='all', truncate_by_edge=True), built by street_network from
-    the Overpass response that osmnx's own downloader returns, and cached as a
-    compact StreetNetwork (streets_v1 key). A graph pickle cached by an older
-    version (graph key) is used as is, without a new download. If the
-    installed osmnx lacks what the builder needs, or the builder fails with an
-    internal error on a valid response, this falls back to ox.graph_from_point
-    (cached under the graph key) with a warning. An unreadable cache entry is
-    a miss, with a warning.
-
-    Args:
-        point: (latitude, longitude) tuple for center point
-        dist: Distance in meters from center point
-
-    Returns:
-        StreetNetwork or MultiDiGraph, or None if the fetch fails (nothing is
-        cached then, so the next run retries)
-    """
-    streets_key = _streets_key(point, dist)
-    cached = _cached_streets(streets_key)
-    if isinstance(cached, street_network.StreetNetwork):
-        logger.info("✓ Using cached street network")
-        return cached
-    if cached is not None:
-        logger.warning("⚠ Ignoring the cached street network: not a StreetNetwork")
-    graph_key = _graph_key(point, dist)
-    legacy = _cached_streets(graph_key)
-    if legacy is not None:
-        logger.info("✓ Using cached street network")
-        return cast("MultiDiGraph", legacy)
-
-    streets: Streets | None
-    try:
-        streets = _build_streets(point, dist)
-        key = streets_key
-        if streets is None:
-            streets = ox.graph_from_point(point, dist=dist, dist_type='bbox', network_type='all', truncate_by_edge=True)
-            key = graph_key
-    except Exception as e:
-        logger.error("Error while fetching the street network: %s", e)
-        return None
-    # Rate limit between requests
-    time.sleep(0.5)
-    try:
-        cache_set(key, streets)
-    except CacheError as e:
-        logger.warning("%s", e)
-    return streets
-
-
-def fetch_features(point: tuple[float, float], dist: float, tags: OsmTags, name: str) -> GeoDataFrame | None:
-    """
-    Fetch geographic features (water, parks, etc.) from OpenStreetMap.
-
-    Uses caching to avoid redundant downloads. Fetches features matching
-    the specified OSM tags within distance from center point.
-
-    Args:
-        point: (latitude, longitude) tuple for center point
-        dist: Distance in meters from center point
-        tags: Dictionary of OSM tags to filter features
-        name: Name for this feature type (for caching and logging)
-
-    Returns:
-        GeoDataFrame of features (empty if the area has none; cached like any
-        other result), or None if the fetch fails (not cached, so it retries)
-    """
-    features = _features_key(point, dist, tags, name)
-    cached = cache_get(features)
-    if cached is not None:
-        logger.info("✓ Using cached %s", name)
-        return cast("GeoDataFrame", cached)
-
-    try:
-        data = _download_features(point, dist, tags, name)
-        # Rate limit between requests
-        time.sleep(0.3)
-        try:
-            cache_set(features, data)
-        except CacheError as e:
-            logger.warning("%s", e)
-        return data
-    except InsufficientResponseError as e:
-        # osmnx also raises this for a malformed Overpass response (non-JSON or
-        # non-dict body), which is a real failure. Only its "No matching
-        # features" message means the area has no features for these tags.
-        if not str(e).startswith("No matching features"):
-            logger.error("OSMnx error while fetching features: %s", e)
-            return None
-        time.sleep(0.3)
-        empty = gpd.GeoDataFrame(geometry=[], crs="EPSG:4326")
-        logger.info("✓ No %s features in this area", name)
-        try:
-            cache_set(features, empty)
-        except CacheError as cache_err:
-            logger.warning("%s", cache_err)
-        return empty
-    except Exception as e:
-        logger.error("OSMnx error while fetching features: %s", e)
-        return None
-
-
-def _download_features(point: tuple[float, float], dist: float, tags: OsmTags, name: str) -> GeoDataFrame:
-    """
-    ox.features_from_point, then Postpass (if on) when it fails.
-
-    Raises:
-        osmnx's error (Postpass off or failed too), or the "No matching
-        features" InsufficientResponseError (real data: never Postpass).
-    """
-    try:
-        return ox.features_from_point(point, tags=tags, dist=dist)
-    except Exception as e:
-        no_match = isinstance(e, InsufficientResponseError) and str(e).startswith("No matching features")
-        if no_match or not postpass.active():
-            raise
-        logger.warning("⚠ Overpass failed for %s (%s); trying Postpass", name, type(e).__name__)
-        try:
-            return postpass.features(point, dist, tags)
-        except postpass.PostpassError as pe:
-            logger.warning("⚠ Postpass failed for %s: %s", name, pe)
-            raise e from None
-
-
-class FetchedLayers(TypedDict):
-    """Raw (un-prepared) fetch results: the street network plus every configured layer."""
-
-    streets: Streets | None
-    polygons: dict[str, GeoDataFrame | None]
-    lines: dict[str, GeoDataFrame | None]
-
-
-def fetch_layers(point: tuple[float, float], dist: float, layers_config: LayersConfig) -> FetchedLayers:
-    """
-    Fetch the street network and every configured polygon/line layer concurrently.
-
-    Each fetch still checks its own raw pickle cache first (cache_get), so this
-    is cheap on warm runs and only hits the network for missing pieces. The
-    per-request rate-limit sleeps in fetch_streets/fetch_features only run on
-    actual network fetches, and now happen inside worker threads.
-
-    ThreadPoolExecutor is capped at max_workers=3 (rather than one worker per
-    job) to stay polite to the Overpass API now that the layer count is
-    configurable and can grow past a handful.
-
-    While the pool runs, osmnx's Overpass requests go through
-    overpass_fallback (installed here, in the main thread, before the pool
-    starts): fallback endpoints, per-endpoint limits and a circuit breaker.
-    With Postpass on (opt-in), a fetch that fails on every Overpass endpoint
-    then tries Postpass: one combined query for all layers of the area,
-    one request at a time.
-
-    Args:
-        point: (latitude, longitude) tuple for center point
-        dist: Distance in meters from center point (already "compensated" for crop)
-        layers_config: Parsed layers.json (or DEFAULT_LAYERS_CONFIG), with
-            "polygon_layers" and "line_layers" lists.
-
-    Returns:
-        FetchedLayers with the street network and one GeoDataFrame (or None on failure)
-        per configured layer, keyed by layer name.
-    """
-    # Pre-warm the osmnx/geopandas/shapely import chain in this (main) thread
-    # before dispatching the pool below. osmnx and geopandas are first used
-    # inside fetch_streets/fetch_features/cache_get's unpickling, and importing the
-    # same heavy extension-module chain for the first time concurrently from
-    # multiple threads can deadlock Python's per-module import lock. `ox` is a
-    # lazy import: this attribute access reifies it (imports osmnx and its
-    # chain) here, before the pool starts. It is a no-op cost-wise once cached
-    # in sys.modules. street_network (also lazy, used by fetch_streets) likewise.
-    _ = ox.__name__, street_network.__name__
-    from tqdm import tqdm
-
-    polygon_layers = layers_config["polygon_layers"]
-    line_layers = layers_config["line_layers"]
-
-    jobs: dict[str, tuple[Callable[..., object], tuple[object, ...]]] = {"street network": (fetch_streets, (point, dist))}
-    for layer in polygon_layers:
-        jobs[f"polygon:{layer['name']}"] = (fetch_features, (point, dist, layer["tags"], layer["name"]))
-    for layer in line_layers:
-        jobs[f"line:{layer['name']}"] = (fetch_features, (point, dist, layer["tags"], layer["name"]))
-
-    results: dict[str, Any] = {}
-    with tqdm(
-        total=len(jobs),
-        desc="Fetching map data",
-        unit="step",
-        bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt}",
-    ) as pbar:
-        layer_tags = [layer["tags"] for layer in [*polygon_layers, *line_layers]]
-        with (
-            overpass_fallback.installed(),
-            postpass.session(point, dist, layer_tags),
-            ThreadPoolExecutor(max_workers=3) as executor,
-        ):
-            future_to_name = {executor.submit(fn, *fn_args): name for name, (fn, fn_args) in jobs.items()}
-            for future in as_completed(future_to_name):
-                name = future_to_name[future]
-                results[name] = future.result()
-                pbar.set_description(f"Downloaded {name}")
-                pbar.update(1)
-
-    return {
-        "streets": results["street network"],
-        "polygons": {layer["name"]: results[f"polygon:{layer['name']}"] for layer in polygon_layers},
-        "lines": {layer["name"]: results[f"line:{layer['name']}"] for layer in line_layers},
-    }
 
 
 def _polygon_paths(gdf: GeoDataFrame | None, crs: Any) -> list[MplPath] | None:
@@ -1250,14 +693,6 @@ def _project_road_segments(g: MultiDiGraph) -> tuple[list[np.ndarray], list[str]
     return segments, classes, crs
 
 
-_ROAD_CLASS_RANK: frozendict[str, int] = frozendict({c: i for i, c in enumerate(_BASE_ROAD_WIDTHS)})
-
-
-def _highway_rank(highway: str) -> int:
-    """Road-class rank of a highway value (0 = motorway), for street_network's merged edges."""
-    return _ROAD_CLASS_RANK[_classify_highway(highway)]
-
-
 # Latitude limits of ox.projection.project_gdf's UTM choice (UPS beyond them).
 _UTM_SOUTH_LIMIT = -80
 _UTM_NORTH_LIMIT = 84
@@ -1302,114 +737,6 @@ def _project_street_network(net: street_network.StreetNetwork) -> tuple[list[np.
     class_of = [_classify_highway(h) for h in net.highway_values] + [_classify_highway("unclassified")]
     classes = [class_of[c] for c in net.highway.tolist()]
     return segments, classes, crs
-
-
-def _ensure_water_polygons_zip() -> Path:
-    """
-    Ensure the OSM water-polygons dataset zip exists in CACHE_DIR, downloading
-    it on first use.
-
-    Build-path only: only reached when --ocean is set and the zip isn't
-    already cached. Streams to a ".part" file and atomically renames it into
-    place on success, so an interrupted download never leaves a corrupt file
-    that a later run would mistake for a complete one.
-    """
-    zip_path = config.CACHE_DIR / WATER_POLYGONS_ZIP_NAME
-    if zip_path.exists():
-        return zip_path
-
-    config.CACHE_DIR.mkdir(parents=True, exist_ok=True)
-
-    free_bytes = shutil.disk_usage(config.CACHE_DIR).free
-    if free_bytes < MIN_FREE_BYTES_FOR_OCEAN_DOWNLOAD:
-        raise RuntimeError(
-            "Not enough free disk space to download the OSM water-polygons dataset: "
-            f"{free_bytes / 1_073_741_824:.2f}GiB free in '{config.CACHE_DIR}', need at least "
-            f"{MIN_FREE_BYTES_FOR_OCEAN_DOWNLOAD / 1_073_741_824:.0f}GiB."
-        )
-
-    logger.warning(
-        "⚠ --ocean needs the global OSM water-polygons dataset (~800MB zipped, "
-        "https://osmdata.openstreetmap.de/data/water-polygons.html).\n"
-        "  Downloading once to '%s' (kept in cache for future runs)...",
-        zip_path,
-    )
-
-    from tqdm import tqdm
-
-    part_path = zip_path.with_name(zip_path.name + ".part")
-    try:
-        with requests.get(WATER_POLYGONS_URL, stream=True, timeout=60) as resp:
-            resp.raise_for_status()
-            total = int(resp.headers.get("content-length", 0)) or None
-            with part_path.open("wb") as f, tqdm(
-                total=total,
-                unit="B",
-                unit_scale=True,
-                unit_divisor=1024,
-                desc="Downloading water polygons",
-            ) as pbar:
-                for chunk in resp.iter_content(chunk_size=1024 * 1024):
-                    if chunk:
-                        f.write(chunk)
-                        pbar.update(len(chunk))
-    except BaseException:
-        # Partial/corrupt download: never let a ".part" masquerade as done, and
-        # don't leave one lying around to confuse a retry either.
-        part_path.unlink(missing_ok=True)
-        raise
-
-    part_path.replace(zip_path)
-    return zip_path
-
-
-def _ocean_bbox(point: tuple[float, float], dist: float) -> tuple[float, float, float, float]:
-    """
-    Approximate WGS84 lon/lat bbox (minx, miny, maxx, maxy) covering `dist`
-    meters around `point`, padded by 20%.
-
-    Uses a simple degrees-per-meter approximation (good enough at poster
-    scale): 1 degree latitude ~= 111320m, 1 degree longitude ~= 111320m *
-    cos(latitude).
-    """
-    lat, lon = point
-    dlat = (dist / 111320) * 1.2
-    dlon = (dist / (111320 * math.cos(math.radians(lat)))) * 1.2
-    return (lon - dlon, lat - dlat, lon + dlon, lat + dlat)
-
-
-def _fetch_ocean_gdf(point: tuple[float, float], dist: float) -> GeoDataFrame | None:
-    """
-    Bbox-read and clip the OSM water-polygons dataset (open sea / ocean fill;
-    see module-level WATER_POLYGONS_URL comment) for the area around
-    (point, dist).
-
-    Build-path only (--ocean); never called on the warm cached-bundle path.
-    Reads directly out of the downloaded zip via GDAL's virtual filesystem
-    (no extraction needed). The dataset's polygons can be enormous (a single
-    sea can span an entire ocean basin) and the bbox= read is only an
-    intersects() prefilter, so this clips geometries down to the exact bbox
-    here, before projection - projecting a basin-spanning geometry first
-    would be far more expensive.
-    """
-    zip_path = _ensure_water_polygons_zip()
-
-    minx, miny, maxx, maxy = _ocean_bbox(point, dist)
-    shp_uri = f"zip://{zip_path.resolve()}!/{WATER_POLYGONS_INTERNAL_SHP}"
-
-    logger.info("Reading ocean/sea polygons for the requested area...")
-    gdf = pyogrio.read_dataframe(shp_uri, bbox=(minx, miny, maxx, maxy))
-    if gdf is None or gdf.empty:
-        return None
-
-    bbox_poly = box(minx, miny, maxx, maxy)
-    gdf = gdf.copy()
-    gdf["geometry"] = gdf.geometry.intersection(bbox_poly)
-    gdf = gdf[~gdf.geometry.is_empty]
-    if gdf.empty:
-        return None
-
-    return cast("GeoDataFrame", gdf)
 
 
 def prepare_render_data(
@@ -1906,83 +1233,10 @@ def _add_road_artists(
     ax.add_collection(line_collection, autolim=False)
 
 
-# --gpx: namespaces of GPX 1.1 and 1.0; "" is a file without a namespace.
-GPX_NAMESPACES = frozenset({"http://www.topografix.com/GPX/1/1", "http://www.topografix.com/GPX/1/0", ""})
 # Route line width in points at the 12 in reference size (scaled like roads).
 ROUTE_LINEWIDTH = 2.0
 # Above roads (1) and line layers (~1.05), below the gradient fades (10) and text (11).
 ROUTE_ZORDER = 9
-
-
-class GpxError(ValueError):
-    """A --gpx file that cannot be used. The message names the file and is one line."""
-
-
-def load_gpx(path: str) -> list[NDArray[np.float64]]:
-    """
-    Parse one GPX file into polylines of (lat, lon) points.
-
-    Each track segment (trk/trkseg/trkpt) and each route (rte/rtept) gives one
-    (N, 2) float64 array with N >= 2; a one-point segment is skipped (it draws
-    no line). Waypoints (wpt) are ignored. GPX 1.1, GPX 1.0 and files without a
-    namespace are accepted.
-
-    The file is untrusted input. A DOCTYPE declaration is rejected when expat
-    reports its start, before its internal subset is read, so no entity is
-    defined or expanded ("billion laughs"); a GPX file never needs one. expat
-    does not fetch external entities.
-
-    Raises:
-        GpxError: The file cannot be read, is not GPX XML, has a DOCTYPE, has a
-            point with a missing, non-numeric, non-finite or out-of-range lat/lon,
-            or has no track segment or route with two or more points.
-    """
-    try:
-        data = Path(path).read_bytes()
-    except OSError as e:
-        raise GpxError(f"GPX file '{path}': cannot read it: {e.strerror or e}") from e
-
-    class _NoDoctypeBuilder(ET.TreeBuilder):
-        def doctype(self, name: str, pubid: str | None, system: str | None) -> None:
-            raise GpxError(f"GPX file '{path}': DOCTYPE declarations are not allowed")
-
-    parser = ET.XMLParser(target=_NoDoctypeBuilder())
-    try:
-        parser.feed(data)
-        root: ET.Element = parser.close()
-    except ET.ParseError as e:
-        raise GpxError(f"GPX file '{path}': not valid XML: {e}") from e
-
-    ns, _, local = root.tag.rpartition("}")
-    ns = ns.removeprefix("{")
-    if local != "gpx" or ns not in GPX_NAMESPACES:
-        raise GpxError(f"GPX file '{path}': not a GPX 1.0 or 1.1 file (root element {root.tag[:80]!r})")
-    p = f"{{{ns}}}" if ns else ""
-    polylines = [seg.findall(f"{p}trkpt") for seg in root.iterfind(f"{p}trk/{p}trkseg")]
-    polylines += [rte.findall(f"{p}rtept") for rte in root.iterfind(f"{p}rte")]
-    if not any(polylines):
-        raise GpxError(f"GPX file '{path}': no track or route points")
-
-    routes: list[NDArray[np.float64]] = []
-    for points in polylines:
-        coords = np.empty((len(points), 2), dtype=np.float64)
-        for i, point in enumerate(points):
-            for j, (name, limit) in enumerate((("lat", 90.0), ("lon", 180.0))):
-                raw = point.get(name)
-                if raw is None:
-                    raise GpxError(f"GPX file '{path}': a point has no {name} attribute")
-                try:
-                    value = float(raw)
-                except ValueError:
-                    raise GpxError(f"GPX file '{path}': {name} {raw[:40]!r} is not a number") from None
-                if not math.isfinite(value) or abs(value) > limit:
-                    raise GpxError(f"GPX file '{path}': {name} {raw[:40]!r} is out of range")
-                coords[i, j] = value
-        if len(coords) >= 2:
-            routes.append(coords)
-    if not routes:
-        raise GpxError(f"GPX file '{path}': no track segment or route with two or more points")
-    return routes
 
 
 def _add_route_artists(
@@ -2897,32 +2151,6 @@ Distance guide:
 Available themes can be found in the 'themes/' directory.
 Generated posters are saved to 'posters/' directory.
 """)
-
-
-def list_themes() -> None:
-    """List all available themes with descriptions."""
-    available_themes = get_available_themes()
-    if not available_themes:
-        print("No themes found in 'themes/' directory.")
-        return
-
-    print("\nAvailable Themes:")
-    print("-" * 60)
-    for theme_name in available_themes:
-        theme_path = str(Path(THEMES_DIR) / f"{theme_name}.json")
-        try:
-            with Path(theme_path).open(encoding=FILE_ENCODING) as f:
-                theme_data = json.load(f)
-                display_name = theme_data.get('name', theme_name)
-                description = theme_data.get('description', '')
-        except (OSError, json.JSONDecodeError):
-            display_name = theme_name
-            description = ""
-        print(f"  {theme_name}")
-        print(f"    {display_name}")
-        if description:
-            print(f"    {description}")
-        print()
 
 
 # --format stl command line values: defaults and limits (model3d itself has no defaults).

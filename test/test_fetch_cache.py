@@ -25,6 +25,10 @@ from street_fixture import install_fake_download
 import create_map_poster as cmp
 from maptoposter import cache as pickle_cache
 from maptoposter import config
+from maptoposter import layers as layers_lib
+from maptoposter import road_classes
+from maptoposter import themes as theme_lib
+from maptoposter.fetch import osm
 from maptoposter.fetch import street_network
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -75,13 +79,13 @@ def test_empty_result_is_cached(monkeypatch: pytest.MonkeyPatch, cache_dir: Path
     fetcher = FakeFetcher(InsufficientResponseError("No matching features. Check query location, tags, and log."))
     _install_fetcher(monkeypatch, fetcher)
 
-    first = cmp.fetch_features(POINT, DIST, TAGS, NAME)
+    first = osm.fetch_features(POINT, DIST, TAGS, NAME)
     assert isinstance(first, gpd.GeoDataFrame)
     assert first.empty
     assert first.crs == "EPSG:4326"
     assert os.path.exists(pickle_cache._cache_path(RAW_KEY))
 
-    second = cmp.fetch_features(POINT, DIST, TAGS, NAME)
+    second = osm.fetch_features(POINT, DIST, TAGS, NAME)
     assert isinstance(second, gpd.GeoDataFrame)
     assert second.empty
     assert fetcher.calls == 1
@@ -91,9 +95,9 @@ def test_malformed_response_is_not_cached(monkeypatch: pytest.MonkeyPatch, cache
     fetcher = FakeFetcher(InsufficientResponseError("Overpass API did not return a dict of results."))
     _install_fetcher(monkeypatch, fetcher)
 
-    assert cmp.fetch_features(POINT, DIST, TAGS, NAME) is None
+    assert osm.fetch_features(POINT, DIST, TAGS, NAME) is None
     assert not os.path.exists(pickle_cache._cache_path(RAW_KEY))
-    assert cmp.fetch_features(POINT, DIST, TAGS, NAME) is None
+    assert osm.fetch_features(POINT, DIST, TAGS, NAME) is None
     assert fetcher.calls == 2
 
 
@@ -101,9 +105,9 @@ def test_real_failure_is_not_cached(monkeypatch: pytest.MonkeyPatch, cache_dir: 
     fetcher = FakeFetcher(ConnectionError("network down"))
     _install_fetcher(monkeypatch, fetcher)
 
-    assert cmp.fetch_features(POINT, DIST, TAGS, NAME) is None
+    assert osm.fetch_features(POINT, DIST, TAGS, NAME) is None
     assert not os.path.exists(pickle_cache._cache_path(RAW_KEY))
-    assert cmp.fetch_features(POINT, DIST, TAGS, NAME) is None
+    assert osm.fetch_features(POINT, DIST, TAGS, NAME) is None
     assert fetcher.calls == 2
 
 
@@ -112,9 +116,9 @@ def test_success_is_cached(monkeypatch: pytest.MonkeyPatch, cache_dir: Path) -> 
     fetcher = FakeFetcher(data)
     _install_fetcher(monkeypatch, fetcher)
 
-    assert cmp.fetch_features(POINT, DIST, TAGS, NAME) is data
+    assert osm.fetch_features(POINT, DIST, TAGS, NAME) is data
     assert os.path.exists(pickle_cache._cache_path(RAW_KEY))
-    cached = cmp.fetch_features(POINT, DIST, TAGS, NAME)
+    cached = osm.fetch_features(POINT, DIST, TAGS, NAME)
     assert cached is not None
     assert data is not None
     assert cached.geometry.equals(data.geometry)
@@ -134,15 +138,15 @@ def _patch_prepare_inputs(monkeypatch: pytest.MonkeyPatch, failed: set[str]) -> 
     def fake_features(point: tuple[float, float], dist: float, tags: dict[str, Any], name: str) -> gpd.GeoDataFrame | None:
         return None if name in failed else _empty_gdf()
 
-    monkeypatch.setattr(cmp, "fetch_streets", fake_graph)
-    monkeypatch.setattr(cmp, "fetch_features", fake_features)
+    monkeypatch.setattr(osm, "fetch_streets", fake_graph)
+    monkeypatch.setattr(osm, "fetch_features", fake_features)
 
 
 def test_prepare_does_not_cache_when_layer_failed(
     monkeypatch: pytest.MonkeyPatch, cache_dir: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _patch_prepare_inputs(monkeypatch, {FAILED_LAYER})
-    layers = cmp.load_layers_config()
+    layers = layers_lib.load_layers_config()
 
     bundle = cmp.prepare_render_data(POINT, DIST, layers)
 
@@ -158,7 +162,7 @@ def test_prepare_caches_when_layers_empty(
     monkeypatch: pytest.MonkeyPatch, cache_dir: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _patch_prepare_inputs(monkeypatch, set())
-    layers = cmp.load_layers_config()
+    layers = layers_lib.load_layers_config()
 
     bundle = cmp.prepare_render_data(POINT, DIST, layers)
 
@@ -209,7 +213,7 @@ def test_all_themes_renders_when_layer_failed(
     out = capsys.readouterr().out
     assert f"⚠ Could not fetch: {FAILED_LAYER}." in out
     assert "sequentially" in out
-    themes = cmp.get_available_themes()
+    themes = theme_lib.get_available_themes()
     assert len(list((work / "posters").glob("*.png"))) == len(themes)
     assert list(cache.glob(f"{pickle_cache.PREPARED_CACHE_VERSION}_*.pkl")) == []
 
@@ -228,12 +232,12 @@ def test_streets_are_built_then_read_from_cache(monkeypatch: pytest.MonkeyPatch,
     download = install_fake_download(monkeypatch)
     monkeypatch.setattr(ox, "graph_from_point", _refuse_graph_from_point)
 
-    first = cmp.fetch_streets(POINT, DIST)
+    first = osm.fetch_streets(POINT, DIST)
     assert isinstance(first, street_network.StreetNetwork)
     assert os.path.exists(pickle_cache._cache_path(STREETS_KEY))
     assert not os.path.exists(pickle_cache._cache_path(GRAPH_KEY))
 
-    second = cmp.fetch_streets(POINT, DIST)
+    second = osm.fetch_streets(POINT, DIST)
     assert isinstance(second, street_network.StreetNetwork)
     assert download.calls == 1
     assert second.edge_highways() == first.edge_highways()
@@ -246,7 +250,7 @@ def test_legacy_graph_pickle_is_used_without_fetch(monkeypatch: pytest.MonkeyPat
     download = install_fake_download(monkeypatch)
     monkeypatch.setattr(ox, "graph_from_point", _refuse_graph_from_point)
 
-    streets = cmp.fetch_streets(POINT, DIST)
+    streets = osm.fetch_streets(POINT, DIST)
 
     assert isinstance(streets, nx.MultiDiGraph)
     assert len(streets.edges) == len(graph.edges)
@@ -267,7 +271,7 @@ def test_fallback_to_graph_from_point_without_private_api(
     monkeypatch.delattr(_overpass, "_download_overpass_network")
     monkeypatch.setattr(ox, "graph_from_point", fake_graph_from_point)
 
-    streets = cmp.fetch_streets(POINT, DIST)
+    streets = osm.fetch_streets(POINT, DIST)
 
     assert streets is graph
     assert calls == [POINT]
@@ -288,8 +292,8 @@ def test_partial_overpass_response_is_not_used_or_cached(
 
     download = install_fake_download(monkeypatch, partial)
 
-    assert cmp.fetch_streets(POINT, DIST) is None
-    assert cmp.fetch_streets(POINT, DIST) is None
+    assert osm.fetch_streets(POINT, DIST) is None
+    assert osm.fetch_streets(POINT, DIST) is None
     assert download.calls == 2  # nothing cached, so every run retries
     assert list(cache_dir.iterdir()) == []
     assert "remark" in capsys.readouterr().out
@@ -298,8 +302,8 @@ def test_partial_overpass_response_is_not_used_or_cached(
 def test_prepare_from_streets_matches_legacy_graph(monkeypatch: pytest.MonkeyPatch, cache_dir: Path) -> None:
     """The same area prepared from the StreetNetwork and from the legacy graph pickle."""
     install_fake_download(monkeypatch)
-    monkeypatch.setattr(cmp, "fetch_features", lambda point, dist, tags, name: _empty_gdf())
-    layers = cmp.load_layers_config()
+    monkeypatch.setattr(osm, "fetch_features", lambda point, dist, tags, name: _empty_gdf())
+    layers = layers_lib.load_layers_config()
     built = cmp.prepare_render_data(POINT, DIST, layers)
     for f in cache_dir.iterdir():
         f.unlink()
@@ -322,11 +326,11 @@ def test_prepare_from_streets_matches_legacy_graph(monkeypatch: pytest.MonkeyPat
     edges.sort(key=lambda e: rank[e[0]])  # draw order, as _project_road_segments
     highways = [d.get("highway", "unclassified") for _u, _v, d in edges]
     expected = [
-        cmp._classify_highway(min(h, key=lambda x: (cmp._highway_rank(x), x)) if isinstance(h, list) else h) for h in highways
+        road_classes._classify_highway(min(h, key=lambda x: (road_classes._highway_rank(x), x)) if isinstance(h, list) else h) for h in highways
     ]
     assert any(isinstance(h, list) for h in highways), "the fixture must have mixed-value edges"
-    built_classes = [cmp.ROAD_CLASSES[c] for c in built["road_classes"]]
-    legacy_classes = [cmp.ROAD_CLASSES[c] for c in legacy["road_classes"]]
+    built_classes = [road_classes.ROAD_CLASSES[c] for c in built["road_classes"]]
+    legacy_classes = [road_classes.ROAD_CLASSES[c] for c in legacy["road_classes"]]
     assert built_classes == expected
     assert [c for c, h in zip(legacy_classes, highways) if not isinstance(h, list)] == [
         c for c, h in zip(built_classes, highways) if not isinstance(h, list)
@@ -344,7 +348,7 @@ def test_missing_osmnx_setting_falls_back_to_graph_from_point(
     monkeypatch.setattr(ox, "graph_from_point", lambda point, **_kwargs: graph)
 
     assert setting in (street_network.builder_unavailable_reason() or "")
-    assert cmp.fetch_streets(POINT, DIST) is graph
+    assert osm.fetch_streets(POINT, DIST) is graph
     assert "builder unavailable" in capsys.readouterr().out
 
 
@@ -356,7 +360,7 @@ def test_unverified_osmnx_version_falls_back_to_graph_from_point(
     monkeypatch.setattr(ox, "graph_from_point", lambda point, **_kwargs: graph)
     monkeypatch.setitem(street_network.VERIFIED_SERIES, "osmnx", (9, 9))
 
-    assert cmp.fetch_streets(POINT, DIST) is graph
+    assert osm.fetch_streets(POINT, DIST) is graph
     assert download.calls == 0
     assert capsys.readouterr().out.count("builder unavailable") == 1
 
@@ -369,7 +373,7 @@ def test_corrupt_street_cache_is_a_miss(
     download = install_fake_download(monkeypatch)
     monkeypatch.setattr(ox, "graph_from_point", _refuse_graph_from_point)
 
-    streets = cmp.fetch_streets(POINT, DIST)
+    streets = osm.fetch_streets(POINT, DIST)
 
     assert isinstance(streets, street_network.StreetNetwork)
     assert download.calls == 1
@@ -396,7 +400,7 @@ def test_unexpected_builder_error_falls_back_to_graph_from_point(
     monkeypatch.setattr(street_network, "build_street_network", broken_build)
     monkeypatch.setattr(ox, "graph_from_point", fake_graph_from_point)
 
-    assert cmp.fetch_streets(POINT, DIST) is graph
+    assert osm.fetch_streets(POINT, DIST) is graph
     assert download.calls == 1 and calls == [POINT]
     assert os.path.exists(pickle_cache._cache_path(GRAPH_KEY))
     assert not os.path.exists(pickle_cache._cache_path(STREETS_KEY))
@@ -416,7 +420,7 @@ def test_download_error_fails_without_fallback(monkeypatch: pytest.MonkeyPatch, 
     monkeypatch.setattr(_overpass, "_download_overpass_network", failing)
     monkeypatch.setattr(ox, "graph_from_point", _refuse_graph_from_point)
 
-    assert cmp.fetch_streets(POINT, DIST) is None
+    assert osm.fetch_streets(POINT, DIST) is None
     assert list(cache_dir.iterdir()) == []
 
 
@@ -432,7 +436,7 @@ def test_street_data_error_fails_without_fallback(
     install_fake_download(monkeypatch, lambda: responses)
     monkeypatch.setattr(ox, "graph_from_point", _refuse_graph_from_point)
 
-    assert cmp.fetch_streets(POINT, DIST) is None
+    assert osm.fetch_streets(POINT, DIST) is None
     assert list(cache_dir.iterdir()) == []
 
 
