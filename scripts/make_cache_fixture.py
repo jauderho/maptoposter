@@ -44,7 +44,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 import create_map_poster as cmp  # noqa: E402
-import street_network  # noqa: E402
+from maptoposter.fetch import street_network  # noqa: E402
 
 STREET_FIXTURE = REPO_ROOT / "test" / "street_fixture.py"
 VENICE_POINT: tuple[float, float] = (45.4371908, 12.3345898)

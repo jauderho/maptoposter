@@ -107,7 +107,7 @@ from pathlib import Path
 from typing import Final
 from urllib.parse import urlsplit
 
-lazy import street_network
+lazy from maptoposter.fetch import street_network
 
 lazy import msgspec
 lazy import requests

@@ -480,8 +480,8 @@ def test_bad_gpx_is_a_one_line_error(
 # import. pyproj is not here: get_crop_limits projects the map center with it,
 # and the bundle holds a pickled pyproj CRS. xml.etree is for --gpx and --svg-layers only.
 COLD_PATH_MODULES = frozenset({
-    "geopandas", "geopy", "matplotlib.pyplot", "model3d", "networkx", "osmnx", "pandas", "pyogrio",
-    "requests", "scipy", "shapely", "street_network", "terrain", "tqdm", "urllib3", "xml.etree.ElementTree",
+    "geopandas", "geopy", "matplotlib.pyplot", "maptoposter.model3d", "networkx", "osmnx", "pandas", "pyogrio",
+    "requests", "scipy", "shapely", "maptoposter.fetch.street_network", "maptoposter.terrain", "tqdm", "urllib3", "xml.etree.ElementTree",
 })
 
 # Runs the CLI (argv[1] is the script) with the network off, then prints the
@@ -532,7 +532,7 @@ def test_warm_render_does_not_import_cold_path_modules(env: _Env, capsys: pytest
 
 def _fake_tile_fetch(env: _Env) -> list[tuple[int, int, int]]:
     """Serve synthetic Terrarium tiles (a 50 m cone on the map center) instead of downloading; returns the fetch log."""
-    import terrain
+    from maptoposter import terrain
     from terrain_fixture import cone, tile_png, world_pixel
 
     fetched: list[tuple[int, int, int]] = []
@@ -548,7 +548,7 @@ def _fake_tile_fetch(env: _Env) -> list[tuple[int, int, int]]:
 
 
 def _refuse_tile_fetch(env: _Env) -> None:
-    import terrain
+    from maptoposter import terrain
 
     def refuse(*_args: Any) -> bytes:
         raise AssertionError("elevation tile download attempted")
@@ -638,7 +638,7 @@ STL_SMALL = ("--model-width-mm", "20", "--mesh-resolution-mm", "0.5")
 
 
 def test_stl_cli_writes_a_valid_model_offline(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
-    import model3d
+    from maptoposter import model3d
 
     env.cache_coordinates()
     env.fake_osm()
@@ -890,7 +890,7 @@ def test_max_quality_cli_render_uses_600_dpi_separate_keep(env: _Env, capsys: py
 
 
 def test_max_quality_terrain_parameters_reach_load_terrain(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
-    import terrain
+    from maptoposter import terrain
 
     env.cache_coordinates()
     env.fake_osm()

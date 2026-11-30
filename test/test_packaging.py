@@ -11,7 +11,7 @@ from typing import cast
 import pytest
 
 import create_map_poster as cmp
-import font_management as fm
+from maptoposter import fonts as fm
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -24,7 +24,7 @@ def _hatch_wheel() -> dict[str, object]:
 
 def test_wheel_holds_every_program_module() -> None:
     """Every top-level module is in the wheel: create_map_poster imports them all."""
-    modules = {p.name for p in REPO_ROOT.glob("*.py")}
+    modules = {p.name for p in REPO_ROOT.glob("*.py")} | {p.parent.name for p in REPO_ROOT.glob("*/__init__.py")}
     assert set(cast(list[str], _hatch_wheel()["only-include"])) == modules
 
 
@@ -54,7 +54,7 @@ def dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, P
     for d in (cwd, bundled):
         d.mkdir(parents=True)
     monkeypatch.chdir(cwd)
-    monkeypatch.setattr(fm, "_MODULE_DIR", module)
+    monkeypatch.setattr(fm, "_ROOT_DIR", module)
     monkeypatch.setattr(fm, "BUNDLED_DATA_DIR", bundled)
     return cwd, module, bundled
 

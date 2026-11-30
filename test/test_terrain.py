@@ -25,7 +25,7 @@ from pyproj import Transformer
 from terrain_fixture import seed_tiles, tile_png, world_pixel
 
 import create_map_poster as cmp
-import terrain
+from maptoposter import terrain
 
 CRS = "EPSG:32633"
 LON, LAT = 13.4, 52.5

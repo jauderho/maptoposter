@@ -28,7 +28,7 @@ from osmnx._errors import InsufficientResponseError
 from street_fixture import VENICE_DIST, VENICE_POINT, load_venice_overpass
 
 import create_map_poster as cmp
-import street_network as sn
+from maptoposter.fetch import street_network as sn
 
 type Json = dict[str, Any]
 

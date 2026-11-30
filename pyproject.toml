@@ -49,18 +49,14 @@ maptoposter = "create_map_poster:main"
 requires = ["hatchling>=1.29.0,<2"]
 build-backend = "hatchling.build"
 
-# The wheel holds the program modules at the top level and the read-only
-# resources in maptoposter_data/ (found by font_management.resource_path).
+# The wheel holds create_map_poster.py and the maptoposter package at the top
+# level and the read-only resources in maptoposter_data/ (found by
+# maptoposter.fonts.resource_path).
 # Only tracked project files: hatch otherwise packs every file not in .gitignore.
 [tool.hatch.build.targets.sdist]
 only-include = [
     "create_map_poster.py",
-    "font_management.py",
-    "model3d.py",
-    "overpass_fallback.py",
-    "postpass.py",
-    "street_network.py",
-    "terrain.py",
+    "maptoposter",
     "fonts/Roboto-Bold.ttf",
     "fonts/Roboto-Light.ttf",
     "fonts/Roboto-Regular.ttf",
@@ -76,12 +72,7 @@ only-include = [
 [tool.hatch.build.targets.wheel]
 only-include = [
     "create_map_poster.py",
-    "font_management.py",
-    "model3d.py",
-    "overpass_fallback.py",
-    "postpass.py",
-    "street_network.py",
-    "terrain.py",
+    "maptoposter",
 ]
 
 [tool.hatch.build.targets.wheel.force-include]

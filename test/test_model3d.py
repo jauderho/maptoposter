@@ -10,8 +10,8 @@ from matplotlib.path import Path as MplPath
 from numpy.typing import NDArray
 
 import create_map_poster as cmp
-import model3d
-import terrain
+from maptoposter import model3d
+from maptoposter import terrain
 
 
 def _directed_edges(faces: NDArray[np.intp]) -> list[tuple[int, int]]:

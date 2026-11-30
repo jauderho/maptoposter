@@ -25,8 +25,8 @@ from osmnx import _http, _overpass
 from osmnx._errors import InsufficientResponseError
 from requests.structures import CaseInsensitiveDict
 
-import overpass_fallback as of
-import street_network
+from maptoposter.fetch import overpass as of
+from maptoposter.fetch import street_network
 
 TOKEN = "tok-SECRET-1234567890"
 PRIMARY = "https://overpass-api.de/api/interpreter"
