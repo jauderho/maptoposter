@@ -61,10 +61,16 @@ Switches (short forms in parentheses):
                               https://overpass-api.de/api). A URL ending in /interpreter
                               is accepted. Fallback endpoints stay in place; see
                               overpass_fallback.py.
+  --postpass                  Opt in to Geofabrik Postpass as the last fallback, after
+                              every Overpass endpoint failed. Off by default; also
+                              MAPTOPOSTER_POSTPASS=1. Respect its terms (README).
+  --postpass-url URL          Postpass interpreter URL, e.g. a self-hosted instance
+                              (default: https://postpass.geofabrik.de/api/interpreter).
+                              Does not enable Postpass by itself.
   --dryrun                    Validate arguments, resolve themes and output names, report
                               which cache entries exist, what would be fetched or
-                              written and the Overpass endpoint order (tokens never
-                              shown), then exit 0. No network access, no cache writes,
+                              written, the Overpass endpoint order (tokens never
+                              shown) and whether Postpass is on, then exit 0. No network access, no cache writes,
                               no poster writes.
   --help (-h)                 Show the argparse help and exit.
 
@@ -73,6 +79,7 @@ Environment:
   OVERPASS_CH_TOKEN           API key for the api.overpass.ch fallback endpoint (also
                               read from a .env file in the working directory; the
                               environment wins). Without it, that endpoint is skipped.
+  MAPTOPOSTER_POSTPASS        1 (or true, yes, on): same as --postpass.
 
 Overpass endpoints:
   Downloads go to the primary endpoint first. On a connection error, timeout,
@@ -144,6 +151,7 @@ from tqdm import tqdm  # noqa: E402
 
 import font_management  # noqa: E402
 import overpass_fallback  # noqa: E402
+import postpass  # noqa: E402
 import street_network  # noqa: E402
 from font_management import load_fonts  # noqa: E402
 
@@ -181,7 +189,7 @@ class _StdoutHandler(logging.Handler):
 
 def configure_logging(verbose: bool = False) -> None:
     """
-    Send this program's log records (this module's, font_management's and overpass_fallback's) to stdout.
+    Send this program's log records (this module's, font_management's, overpass_fallback's and postpass's) to stdout.
 
     Call only from an entry point (the __main__ block, a worker-process
     initializer, a test fixture); importing this module never configures logging.
@@ -192,7 +200,7 @@ def configure_logging(verbose: bool = False) -> None:
     Args:
         verbose: DEBUG level when True, INFO otherwise.
     """
-    for log in (logger, font_management.logger, overpass_fallback.logger):
+    for log in (logger, font_management.logger, overpass_fallback.logger, postpass.logger):
         # Match by name, not isinstance: re-running this file as __main__ (runpy)
         # defines a new _StdoutHandler class each time.
         for old in [h for h in log.handlers if h.get_name() == _LOG_HANDLER_NAME]:
@@ -804,7 +812,17 @@ def _build_streets(point: tuple[float, float], dist: float) -> street_network.St
         logger.warning("⚠ Street network builder unavailable (%s); using osmnx.graph_from_point.", unavailable)
         return None
     polygon, buffered = street_network.query_polygons(point, dist)
-    responses = street_network.download_overpass_network(buffered)
+    try:
+        responses = street_network.download_overpass_network(buffered)
+    except Exception as e:
+        if not postpass.active():
+            raise
+        logger.warning("⚠ Overpass failed for the street network (%s); trying Postpass", type(e).__name__)
+        try:
+            responses = postpass.street_responses(buffered)
+        except postpass.PostpassError as pe:
+            logger.warning("⚠ Postpass failed for the street network: %s", pe)
+            raise e from None
     try:
         return street_network.build_street_network(responses, buffered, polygon, _highway_rank)
     except street_network.StreetNetworkError:
@@ -894,7 +912,7 @@ def fetch_features(point: tuple[float, float], dist: float, tags: OsmTags, name:
         return cast("GeoDataFrame", cached)
 
     try:
-        data = ox.features_from_point(point, tags=tags, dist=dist)
+        data = _download_features(point, dist, tags, name)
         # Rate limit between requests
         time.sleep(0.3)
         try:
@@ -922,6 +940,28 @@ def fetch_features(point: tuple[float, float], dist: float, tags: OsmTags, name:
         return None
 
 
+def _download_features(point: tuple[float, float], dist: float, tags: OsmTags, name: str) -> GeoDataFrame:
+    """
+    ox.features_from_point, then Postpass (if on) when it fails.
+
+    Raises:
+        osmnx's error (Postpass off or failed too), or the "No matching
+        features" InsufficientResponseError (real data: never Postpass).
+    """
+    try:
+        return ox.features_from_point(point, tags=tags, dist=dist)
+    except Exception as e:
+        no_match = isinstance(e, InsufficientResponseError) and str(e).startswith("No matching features")
+        if no_match or not postpass.active():
+            raise
+        logger.warning("⚠ Overpass failed for %s (%s); trying Postpass", name, type(e).__name__)
+        try:
+            return postpass.features(point, dist, tags)
+        except postpass.PostpassError as pe:
+            logger.warning("⚠ Postpass failed for %s: %s", name, pe)
+            raise e from None
+
+
 class FetchedLayers(TypedDict):
     """Raw (un-prepared) fetch results: the street network plus every configured layer."""
 
@@ -946,6 +986,9 @@ def fetch_layers(point: tuple[float, float], dist: float, layers_config: LayersC
     While the pool runs, osmnx's Overpass requests go through
     overpass_fallback (installed here, in the main thread, before the pool
     starts): fallback endpoints, per-endpoint limits and a circuit breaker.
+    With Postpass on (opt-in), a fetch that fails on every Overpass endpoint
+    then tries Postpass: one combined query for all layers of the area,
+    one request at a time.
 
     Args:
         point: (latitude, longitude) tuple for center point
@@ -983,7 +1026,12 @@ def fetch_layers(point: tuple[float, float], dist: float, layers_config: LayersC
         unit="step",
         bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt}",
     ) as pbar:
-        with overpass_fallback.installed(), ThreadPoolExecutor(max_workers=3) as executor:
+        layer_tags = [layer["tags"] for layer in [*polygon_layers, *line_layers]]
+        with (
+            overpass_fallback.installed(),
+            postpass.session(point, dist, layer_tags),
+            ThreadPoolExecutor(max_workers=3) as executor,
+        ):
             future_to_name = {executor.submit(fn, *fn_args): name for name, (fn, fn_args) in jobs.items()}
             for future in as_completed(future_to_name):
                 name = future_to_name[future]
@@ -1857,6 +1905,7 @@ def _dry_run_report(
         logger.info("Coordinates: not cached for %s, %s; they would be geocoded (network)", args.city, args.country)
         logger.info("Graph, layers and prepared bundle: cache state unknown until coordinates are known")
         logger.info("Overpass endpoints: %s", overpass_fallback.describe_endpoints(None))
+        logger.info("Postpass: %s", postpass.describe())
     else:
         logger.info("Coordinates: %s, %s", point[0], point[1])
         prepared_key = _prepared_key(point, compensated_dist, layers_hash, args.ocean)
@@ -1883,6 +1932,7 @@ def _dry_run_report(
             "Overpass endpoints: %s",
             overpass_fallback.describe_endpoints(overpass_fallback.bbox_around(point, compensated_dist)),
         )
+        logger.info("Postpass: %s", postpass.describe())
         if args.ocean:
             zip_state = "cached" if (CACHE_DIR / WATER_POLYGONS_ZIP_NAME).exists() else "missing (would download ~800MB)"
             logger.info("Ocean water-polygons dataset: %s", zip_state)
@@ -1942,6 +1992,7 @@ Options:
   --list-themes     List all available themes
   --verbose, -v     Log DEBUG detail (cache hits, timings, CRS, counts)
   --overpass-url    Primary Overpass API endpoint (fallbacks stay in place)
+  --postpass        Opt in to Geofabrik Postpass as the last fallback (respect its terms)
   --dryrun          Show what would be fetched/written, then exit (no network, no writes)
 
 Distance guide:
@@ -2105,6 +2156,19 @@ Examples:
         help="Primary Overpass API endpoint (default: osmnx's https://overpass-api.de/api); fallbacks stay in place",
     )
     parser.add_argument(
+        "--postpass",
+        action="store_true",
+        help="Opt in to Geofabrik Postpass as the last fallback after every Overpass endpoint (also MAPTOPOSTER_POSTPASS=1)",
+    )
+    parser.add_argument(
+        "--postpass-url",
+        dest="postpass_url",
+        type=postpass.parse_url,
+        default=postpass.DEFAULT_URL,
+        metavar="URL",
+        help=f"Postpass interpreter URL (default: {postpass.DEFAULT_URL}); does not enable Postpass by itself",
+    )
+    parser.add_argument(
         "--dryrun",
         action="store_true",
         help="Validate arguments and report what would be fetched/written, then exit (no network, no writes)",
@@ -2113,6 +2177,7 @@ Examples:
     args = parser.parse_args()
     configure_logging(args.verbose)
     overpass_fallback.set_primary_url(args.overpass_url)
+    postpass.configure(args.postpass or postpass.env_enabled(), args.postpass_url)
 
     # If no arguments provided, show examples
     if len(sys.argv) == 1:

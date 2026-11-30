@@ -26,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     - Cache files are compact UTF-8 JSON, not byte-identical to osmnx's `json.dumps` output (Tokyo streets: 48.62 MB → 43.26 MB)
     - A cache file that msgspec cannot decode is read with `json`, as osmnx does; a corrupt file still fails as in osmnx
     - A response that is not UTF-8 or holds `NaN`/`Infinity` is now not a complete result and goes to the next endpoint
+- **Geofabrik Postpass as an opt-in last fallback** (`--postpass`, `MAPTOPOSTER_POSTPASS=1`, `--postpass-url`)
+  - Off by default; used only after every Overpass endpoint failed
+  - One request at a time, its own User-Agent, index-first queries, results in the normal caches
+  - Street networks are built from the same node ids as Overpass data; feature layers come from one combined query per area
 
 ### Fixed
 - **Z-order bug** - Roads now render above parks and water features (fixes [#39](https://github.com/originalankur/maptoposter/issues/39), relates to [PR #42](https://github.com/originalankur/maptoposter/pull/42))
