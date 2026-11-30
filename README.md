@@ -479,8 +479,33 @@ G = ox.graph_from_point(point, dist=dist, network_type='walk')   # pedestrian
 
 ### Performance Tips
 
-- Everything is cached in `cache/` (override with the `CACHE_DIR` env var): raw OSM downloads per layer, plus a prepared render bundle per (location, distance, layer-config). Repeat runs skip fetching and preprocessing entirely — regenerating a poster in a new theme takes ~2s instead of minutes.
-- `--all-themes` prepares the data once and renders all themes in parallel worker processes.
-- Large `dist` values (>20km) = slow downloads + memory heavy.
+- **Cache:** everything is cached in `cache/` (override with `CACHE_DIR`): the raw OSM data per layer, plus one prepared render bundle per (location, distance, layers.json). A repeat run in another theme loads only the bundle: no download, no osmnx, geopandas or networkx.
+- **Precompiled bytecode:** run `uv sync --compile-bytecode` once. Without `.pyc` files, Python compiles about 260 modules on every run (about +0.5 s). Do not set `PYTHONDONTWRITEBYTECODE`.
+- **Street network:** built directly from the Overpass response with numpy (`street_network.py`), not as a networkx graph. Cached as a compact `streets_v1` entry. It falls back to osmnx if the osmnx/networkx versions are not the verified ones.
+- **Render bundle (`prepared_v4`):** roads are stored as flat arrays (coordinates, offsets, class codes, twin flags), not one array per road. Tokyo: 20 MB, loads in 0.04 s.
+- **Roads:** the default `--road-render combined --road-twins drop` draws one path per road class and each two-way street once. This makes the road draw about 2x faster. `--road-render separate --road-twins keep` gives the old output (see [Road Rendering](#road-rendering)).
+- **Imports:** a warm render does not import osmnx, geopandas, shapely, networkx, requests or pyplot. They are imported only when data must be fetched or built.
+- **PNG:** written with filter type 0 and zlib-ng at level 1. Same pixels as Pillow's encoder, about 3x faster to encode, and smaller files.
+- **Cache writes are atomic** (temporary file, then rename), so an interrupted run never leaves a broken cache entry. No fsync: the cache can always be rebuilt.
+- **Disk IO:** on an SSD, no stage is IO-bound. Bundle and PNG IO take milliseconds; the time is CPU (draw, PNG compression, imports).
+- **`--all-themes`** prepares the data once and renders all themes in parallel worker processes.
+- **Large `dist` values** (>20 km) mean slow downloads and high memory use.
 - Use `network_type='drive'` instead of `'all'` for faster renders.
 - Reduce `dpi` from 300 to 150 for quick previews.
+
+### Performance: upstream vs current
+
+Warm re-render: the data is already cached and the run makes no download. `-t noir`, 300 dpi. CPU seconds (user + sys), median of 3+ separate processes; peak RSS from `/usr/bin/time -l`.
+
+| City (args) | Upstream CPU s | Current CPU s | Speed-up | Upstream peak RSS | Current peak RSS | Cache read: upstream / current | PNG: upstream / current |
+|---|---|---|---|---|---|---|---|
+| Boston (`-d 8000`) | 5.62 | 0.65 | 8.6x | 930 MB | 672 MB | 21.5 / 12.7 MB | 6.0 / 8.1 MB |
+| Hong Kong (`-d 18000`) | 8.10 | 0.69 | 11.8x | 1087 MB | 678 MB | 27.1 / 13.2 MB | 4.7 / 6.5 MB |
+| New York (`-d 12000`) | 8.19 | 0.68 | 12.0x | 1079 MB | 681 MB | 24.4 / 9.0 MB | 5.8 / 7.8 MB |
+| Tokyo (`-d 18000 -W 12 -H 16`) | 18.37 | 0.90 | 20.4x | 1805 MB | 722 MB | 54.6 / 20.5 MB | 8.4 / 11.4 MB |
+
+- **Upstream:** [originalankur/maptoposter](https://github.com/originalankur/maptoposter) `6d03069` (2026-03-01), Python 3.11, from its own `uv.lock`. Upstream re-projects the street graph and rebuilds the edge tables on every run; that is 70-85% of its time.
+- **Current:** this branch, Python 3.15, defaults (`--road-render combined --road-twins drop`).
+- **Same data:** both use the same Overpass queries and the same fetch radius. Current also draws farmland, forest, grass and rail, so it does more work per poster and its PNGs are larger.
+- **Machine:** Apple M2 with background load. Use the ratios more than the absolute numbers.
+- **Updating this table:** after a performance change, re-run the 4 cities above (warm cache, precompiled bytecode, network blocked) and replace the Current columns. Change the Upstream columns only when upstream changes.
