@@ -71,7 +71,7 @@ Usage (library):
         postpass.street_responses(buffered)      # Overpass-style responses
         postpass.features(point, dist, tags)     # one layer's GeoDataFrame
 
-This module has no CLI; create_map_poster.py documents the switches.
+This module has no CLI; maptoposter/cli.py documents the switches.
 Importing it has no side effects.
 """
 

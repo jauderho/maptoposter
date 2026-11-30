@@ -13,10 +13,10 @@ from matplotlib.path import Path as MplPath
 from numpy.typing import NDArray
 from pyproj import Transformer
 
-import create_map_poster as cmp
 from maptoposter import cache as pickle_cache
 from maptoposter import config
 from maptoposter import layers as layers_lib
+from maptoposter import parallel
 from maptoposter import prepare
 from maptoposter import road_classes
 from maptoposter import themes as theme_lib
@@ -299,11 +299,11 @@ def test_render_worker_passes_road_options(monkeypatch: pytest.MonkeyPatch) -> N
     def fake_render(*_args: object, **kwargs: object) -> None:
         seen.append((kwargs.get("road_render"), kwargs.get("road_twins"), kwargs.get("no_text")))
 
-    monkeypatch.setattr(cmp, "render_poster", fake_render)
-    monkeypatch.setitem(cmp._PREPARED_CACHE_MEMO, "key", _prepared([], []))
+    monkeypatch.setattr(parallel, "render_poster", fake_render)
+    monkeypatch.setitem(parallel._PREPARED_CACHE_MEMO, "key", _prepared([], []))
     theme = theme_lib.load_theme("noir")
-    out = cmp._render_worker(theme, "key", (45.0, 12.3), 500.0, "x.png", "png", layers_lib.DEFAULT_LAYERS_CONFIG,
-                             2, 2, "c", "C", None, None, None, None, "combined", "drop", True)
+    out = parallel._render_worker(theme, "key", (45.0, 12.3), 500.0, "x.png", "png", layers_lib.DEFAULT_LAYERS_CONFIG,
+                                  2, 2, "c", "C", None, None, None, None, "combined", "drop", True)
     assert out == "x.png"
     assert seen == [("combined", "drop", True)]
 
@@ -643,8 +643,8 @@ def test_render_worker_passes_svg_layers(monkeypatch: pytest.MonkeyPatch) -> Non
     def fake_render(*_args: object, **kwargs: object) -> None:
         seen.append(kwargs.get("svg_layers"))
 
-    monkeypatch.setattr(cmp, "render_poster", fake_render)
-    monkeypatch.setitem(cmp._PREPARED_CACHE_MEMO, "key", _prepared([], []))
-    cmp._render_worker(theme_lib.load_theme("noir"), "key", (45.0, 12.3), 500.0, "x.svg", "svg", layers_lib.DEFAULT_LAYERS_CONFIG,
-                       2, 2, "c", "C", None, None, None, None, "combined", "drop", False, True)
+    monkeypatch.setattr(parallel, "render_poster", fake_render)
+    monkeypatch.setitem(parallel._PREPARED_CACHE_MEMO, "key", _prepared([], []))
+    parallel._render_worker(theme_lib.load_theme("noir"), "key", (45.0, 12.3), 500.0, "x.svg", "svg", layers_lib.DEFAULT_LAYERS_CONFIG,
+                            2, 2, "c", "C", None, None, None, None, "combined", "drop", False, True)
     assert seen == [True]

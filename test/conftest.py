@@ -82,15 +82,15 @@ def _open_version_gate(request: pytest.FixtureRequest, monkeypatch: pytest.Monke
 
 @pytest.fixture(autouse=True)
 def _stdout_logging() -> Iterator[None]:
-    """Route the program's log records to stdout, as the __main__ block does.
+    """Route the program's log records to stdout, as maptoposter.cli.main does.
 
     The library never configures logging on import, so tests that assert on
     printed messages (capsys) configure it here, like the CLI entry point.
     """
     import logging
 
-    import create_map_poster
     from maptoposter import cache as pickle_cache
+    from maptoposter import cli
     from maptoposter import fonts as font_management
     from maptoposter.fetch import overpass as overpass_fallback
     from maptoposter.fetch import postpass
@@ -98,16 +98,15 @@ def _stdout_logging() -> Iterator[None]:
 
     configure_logging()
     yield
-    # "__main__" is the logger of the script re-run through runpy in CLI tests.
     loggers = (
-        create_map_poster.logger, font_management.logger, overpass_fallback.logger, postpass.logger,
+        cli.logger, font_management.logger, overpass_fallback.logger, postpass.logger,
         logging.getLogger("maptoposter.terrain"), pickle_cache.logger, logging.getLogger("maptoposter.themes"),
         logging.getLogger("maptoposter.layers"), logging.getLogger("maptoposter.geocode"),
         logging.getLogger("maptoposter.fetch.osm"), logging.getLogger("maptoposter.fetch.ocean"),
         logging.getLogger("maptoposter.prepare"), logging.getLogger("maptoposter.render.roads"),
         logging.getLogger("maptoposter.render.routes"), logging.getLogger("maptoposter.render.poster"),
     )
-    for log in (*loggers, logging.getLogger("__main__")):
+    for log in loggers:
         for handler in list(log.handlers):
             log.removeHandler(handler)
         log.setLevel(logging.NOTSET)

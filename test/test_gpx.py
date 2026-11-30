@@ -12,9 +12,9 @@ from matplotlib.figure import Figure
 from numpy.typing import NDArray
 from pyproj import Transformer
 
-import create_map_poster as cmp
 from maptoposter import gpx as gpx_lib
 from maptoposter import layers as layers_lib
+from maptoposter import parallel
 from maptoposter import prepare
 from maptoposter import themes as theme_lib
 from maptoposter.render import poster
@@ -271,13 +271,13 @@ def test_render_worker_passes_routes(monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_render(*_args: object, **kwargs: object) -> None:
         seen.append(kwargs.get("routes"))
 
-    monkeypatch.setattr(cmp, "render_poster", fake_render)
-    monkeypatch.setitem(cmp._PREPARED_CACHE_MEMO, "key", _prepared())
+    monkeypatch.setattr(parallel, "render_poster", fake_render)
+    monkeypatch.setitem(parallel._PREPARED_CACHE_MEMO, "key", _prepared())
     routes = [_route_near_center()]
     theme = theme_lib.load_theme("noir")
     for given in (routes, None):
-        cmp._render_worker(theme, "key", CENTER, 500.0, "x.png", "png", layers_lib.DEFAULT_LAYERS_CONFIG,
-                           2, 2, "c", "C", None, None, None, None, "combined", "drop", False, False, given)
-    cmp._render_worker(theme, "key", CENTER, 500.0, "x.png", "png", layers_lib.DEFAULT_LAYERS_CONFIG,
-                       2, 2, "c", "C", None, None, None, None, "combined", "drop", False)
+        parallel._render_worker(theme, "key", CENTER, 500.0, "x.png", "png", layers_lib.DEFAULT_LAYERS_CONFIG,
+                                2, 2, "c", "C", None, None, None, None, "combined", "drop", False, False, given)
+    parallel._render_worker(theme, "key", CENTER, 500.0, "x.png", "png", layers_lib.DEFAULT_LAYERS_CONFIG,
+                            2, 2, "c", "C", None, None, None, None, "combined", "drop", False)
     assert seen == [routes, None, None]

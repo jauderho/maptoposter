@@ -780,14 +780,14 @@ def _quality(**given: Any) -> tuple[Any, set[str]]:
     """Resolve a namespace with the options in `given` set (the others not given) as main() does."""
     import argparse
 
-    import create_map_poster as cmp
+    from maptoposter import cli
 
     fields: dict[str, Any] = {
         "max_quality": False, "format": "png", "topo": False,
         "dpi": None, "road_render": None, "road_twins": None, "mesh_resolution_mm": None,
     }
     args = argparse.Namespace(**{**fields, **given})
-    return args, cmp._resolve_quality(args)
+    return args, cli._resolve_quality(args)
 
 
 def test_resolve_quality_defaults_without_max_quality() -> None:

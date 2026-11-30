@@ -1,9 +1,9 @@
 """
 Elevation grids from the AWS Terrain Tiles dataset (Terrarium PNG encoding).
 
-General module: create_map_poster uses it for --topo (contour lines and
+General module: maptoposter.cli uses it for --topo (contour lines and
 hillshade); other outputs (e.g. a 3D model export) can use the same grid.
-It does not import create_map_poster: callers pass the cache directory in.
+It does not import maptoposter.cli: callers pass the cache directory in.
 
 Data source: https://registry.opendata.aws/terrain-tiles/ (free, no API key).
 Tiles are Web-Mercator XYZ tiles, 256x256 pixels, and each pixel encodes

@@ -5,7 +5,7 @@ The model covers exactly the poster's map crop (no text, fades or margins):
 terrain relief on a solid base, roads and --gpx routes raised above the
 terrain and water lowered into it, printable in one colour.
 
-Pipeline (create_map_poster builds the inputs; this module does not import it):
+Pipeline (maptoposter.cli builds the inputs; this module does not import it):
   1. model_grid()      - a regular vertex grid over the crop limits: width
                          width_mm, depth from the crop aspect (= poster aspect),
                          about resolution_mm between vertices.

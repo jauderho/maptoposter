@@ -22,8 +22,8 @@ from PIL import Image
 from pyproj import Transformer
 from shapely.geometry import LineString, box
 
-import create_map_poster as cmp
 from maptoposter import cache as pickle_cache
+from maptoposter import cli
 from maptoposter import config
 from maptoposter import layers as layers_lib
 from maptoposter import prepare
@@ -203,16 +203,16 @@ def test_crop_limits_centered_on_projected_point() -> None:
 
 def test_output_filename_pattern_and_normalisation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     posters = tmp_path / "posters"
-    monkeypatch.setattr(cmp, "POSTERS_DIR", str(posters))
-    result = Path(cmp.generate_output_filename("New York", "noir", "PNG"))
+    monkeypatch.setattr(cli, "POSTERS_DIR", str(posters))
+    result = Path(cli.generate_output_filename("New York", "noir", "PNG"))
     assert result.parent == posters
     assert re.fullmatch(r"new_york_noir_\d{8}_\d{6}\.png", result.name)
 
 
 def test_output_filename_creates_posters_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     posters = tmp_path / "nested_posters"
-    monkeypatch.setattr(cmp, "POSTERS_DIR", str(posters))
-    cmp.generate_output_filename("Paris", "noir", "svg")
+    monkeypatch.setattr(cli, "POSTERS_DIR", str(posters))
+    cli.generate_output_filename("Paris", "noir", "svg")
     assert posters.is_dir()
 
 

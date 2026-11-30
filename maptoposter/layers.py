@@ -29,7 +29,7 @@ class PolygonLayer(TypedDict):
     """One entry of layers.json "polygon_layers"."""
 
     name: ReadOnly[str]
-    # Missing only for the render-only "ocean" layer injected in __main__, which
+    # Missing only for the render-only "ocean" layer injected in cli.main(), which
     # is not Overpass-fetched.
     tags: NotRequired[ReadOnly[OsmTags]]
     color_key: ReadOnly[str]
