@@ -74,6 +74,8 @@ Otherwise (pip + venv):
 python create_map_poster.py --city <city> --country <country> [options]
 ```
 
+`python -m maptoposter` and the installed `maptoposter` command take the same options.
+
 ### Required Options
 
 | Option | Short | Description |
@@ -473,8 +475,11 @@ Themes may additionally style the configurable layers (see [Map Layers](#map-lay
 
 ```text
 map_poster/
-├── create_map_poster.py    # Main script
+├── create_map_poster.py    # Runs maptoposter.cli (same as python -m maptoposter)
 ├── maptoposter/            # Package
+│   ├── __main__.py         # python -m maptoposter
+│   ├── cli.py              # Command line: options, checks, main() flow, --dryrun
+│   ├── parallel.py         # --all-themes process-pool worker
 │   ├── fonts.py            # Font loading and Google Fonts integration
 │   ├── themes.py           # Theme loading and the theme list
 │   ├── layers.py           # layers.json types, loader and embedded default
