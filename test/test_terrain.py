@@ -612,3 +612,12 @@ def test_hillshade_is_drawn_in_vector_output(fmt: str, image_marker: bytes) -> N
     buf = io.BytesIO()
     fig.savefig(buf, format=fmt)
     assert image_marker in buf.getvalue()
+
+
+@pytest.mark.parametrize("under", [False, True])
+@pytest.mark.parametrize("band_rows", [7, 1000])
+def test_hillshade_bands_do_not_change_the_pixels(monkeypatch: pytest.MonkeyPatch, under: bool, band_rows: int) -> None:
+    """Bands that do not divide the 200 rows, or that are taller than the image, give the pixels of one band per 64 rows."""
+    reference = _hillshade_pixels("#F5EDE3", under, fast=True)
+    monkeypatch.setattr(cmp, "HILLSHADE_BAND_ROWS", band_rows)
+    assert np.array_equal(_hillshade_pixels("#F5EDE3", under, fast=True), reference)

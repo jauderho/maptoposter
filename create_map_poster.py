@@ -2192,6 +2192,8 @@ HILLSHADE_MAX_ALPHA = 0.25
 # Real slopes at poster scale are shallow; exaggerate them so hills show.
 HILLSHADE_VERT_EXAG = 3.0
 HILLSHADE_ZORDER = 0.4
+# Rows of the hillshade blended at once on the Agg canvas (bounds the temporary arrays).
+HILLSHADE_BAND_ROWS = 64
 CONTOUR_ZORDER = 0.9
 # Alpha of contours drawn in the theme "text" color (no "contour" key).
 CONTOUR_FALLBACK_ALPHA = 0.35
@@ -2283,20 +2285,26 @@ class _HillshadeImage(AxesImage):
         # Pixel centres in grid cell units (cell centres at 0..n-1); buffer rows go top-down.
         u = (np.arange(x0, x1) + 0.5 - dx0) / (dx1 - dx0) * nx - 0.5
         v = (np.arange(y1 - 1, y0 - 1, -1) + 0.5 - dy0) / (dy1 - dy0) * ny - 0.5
-        alpha = (_upsample_bilinear(self.hillshade_alpha, u, v) * 256 + 0.5).astype(np.intp)
         first = region32[0, 0]
-        if (region32 == first).all():
+        uniform = (region32 == first).all()
+        if uniform:
             # Usual case: only the axes background is below (zorder < HILLSHADE_ZORDER),
             # so every pixel is one color. One table lookup per pixel: 257 alpha levels.
             levels = np.arange(257, dtype=np.int32)[:, None]
             pixel = region[0, 0].astype(np.int32)
             table = pixel + (((np.array(self.hillshade_rgb + (255,), dtype=np.int32) - pixel) * levels) >> 8)
             table[:, 3] = pixel[3]
-            region32[...] = np.ascontiguousarray(table.astype(np.uint8)).view(np.uint32)[:, 0][alpha]
-            return True
-        for channel, value in enumerate(self.hillshade_rgb):
-            pixel = region[..., channel].astype(np.int32)
-            region[..., channel] = pixel + (((value - pixel) * alpha) >> 8)
+            words = np.ascontiguousarray(table.astype(np.uint8)).view(np.uint32)[:, 0]
+        # Bands of rows keep the float and index temporaries small at high dpi.
+        for start in range(0, len(v), HILLSHADE_BAND_ROWS):
+            rows = slice(start, start + HILLSHADE_BAND_ROWS)
+            alpha = (_upsample_bilinear(self.hillshade_alpha, u, v[rows]) * 256 + 0.5).astype(np.intp)
+            if uniform:
+                region32[rows] = words[alpha]
+                continue
+            for channel, value in enumerate(self.hillshade_rgb):
+                pixel = region[rows, :, channel].astype(np.int32)
+                region[rows, :, channel] = pixel + (((value - pixel) * alpha) >> 8)
         return True
 
 
