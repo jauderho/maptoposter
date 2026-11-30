@@ -12,9 +12,11 @@ import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
-lazy import pyogrio
+lazy import geopandas as gpd
 lazy import requests
 lazy from shapely.geometry import box
+
+lazy from maptoposter.fetch.shapefile import read_polygons_bbox
 
 from maptoposter import config
 
@@ -117,22 +119,25 @@ def _fetch_ocean_gdf(point: tuple[float, float], dist: float) -> GeoDataFrame | 
     (point, dist).
 
     Build-path only (--ocean); never called on the warm cached-bundle path.
-    Reads directly out of the downloaded zip via GDAL's virtual filesystem
-    (no extraction needed). The dataset's polygons can be enormous (a single
-    sea can span an entire ocean basin) and the bbox= read is only an
-    intersects() prefilter, so this clips geometries down to the exact bbox
-    here, before projection - projecting a basin-spanning geometry first
-    would be far more expensive.
+    Streams the .shp member out of the downloaded zip with the pure-Python
+    reader in maptoposter.fetch.shapefile (no extraction, no GDAL). The
+    dataset's polygons can be enormous (a single sea can span an entire ocean
+    basin) and the read only skips records whose bounding box misses the
+    bbox, so this clips geometries down to the exact bbox here, before
+    projection - projecting a basin-spanning geometry first would be far more
+    expensive.
     """
     zip_path = _ensure_water_polygons_zip()
 
     minx, miny, maxx, maxy = _ocean_bbox(point, dist)
-    shp_uri = f"zip://{zip_path.resolve()}!/{WATER_POLYGONS_INTERNAL_SHP}"
 
     logger.info("Reading ocean/sea polygons for the requested area...")
-    gdf = pyogrio.read_dataframe(shp_uri, bbox=(minx, miny, maxx, maxy))
-    if gdf is None or gdf.empty:
+    geoms = read_polygons_bbox(zip_path, WATER_POLYGONS_INTERNAL_SHP, (minx, miny, maxx, maxy))
+    if not geoms:
         return None
+    # The dataset is WGS84 (its name and .prj say EPSG:4326). Only the geometry
+    # is used downstream, so the .dbf attributes (tile x/y) are not read.
+    gdf = gpd.GeoDataFrame(geometry=geoms, crs="EPSG:4326")
 
     bbox_poly = box(minx, miny, maxx, maxy)
     gdf = gdf.copy()
