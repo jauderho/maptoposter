@@ -58,7 +58,12 @@ def _assert_equal(got: object, want: object, where: str) -> None:
     if isinstance(want, np.ndarray):
         assert isinstance(got, np.ndarray)
         assert got.dtype == want.dtype, where
-        assert np.array_equal(got, want), where
+        assert got.shape == want.shape, where
+        if want.dtype.kind == "f":
+            # Projected coordinates differ by a few ULPs between platforms (PROJ builds).
+            np.testing.assert_allclose(got, want, rtol=1e-9, atol=0, err_msg=where)
+        else:
+            assert np.array_equal(got, want), where
     elif dataclasses.is_dataclass(want) and not isinstance(want, type):
         for field in dataclasses.fields(want):
             _assert_equal(getattr(got, field.name), getattr(want, field.name), f"{where}.{field.name}")
