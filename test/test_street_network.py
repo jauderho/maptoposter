@@ -27,7 +27,7 @@ import pytest
 from osmnx._errors import InsufficientResponseError
 from street_fixture import VENICE_DIST, VENICE_POINT, load_venice_overpass
 
-import create_map_poster as cmp
+from maptoposter import prepare
 from maptoposter import road_classes
 from maptoposter.fetch import street_network as sn
 
@@ -112,8 +112,8 @@ def assert_parity(g: nx.MultiDiGraph, net: sn.StreetNetwork) -> int:
     if len(g.edges) == 0:
         assert net.n_edges == 0
         return 0
-    seg_ox, cls_ox, crs_ox = cmp._project_road_segments(g)
-    seg, cls, crs = cmp._project_street_network(net)
+    seg_ox, cls_ox, crs_ox = prepare._project_road_segments(g)
+    seg, cls, crs = prepare._project_street_network(net)
     assert crs == crs_ox
     assert len(seg) == len(seg_ox)
     for a, b in zip(seg, seg_ox):
@@ -303,7 +303,7 @@ def test_highway_missing_and_mixed_values() -> None:
     ]
     net = check_parity([response(*els)])
     assert "primary" in net.edge_highways()  # residential+primary merged, primary wins
-    assert set(cmp._project_street_network(net)[1]) <= set(road_classes._BASE_ROAD_WIDTHS)
+    assert set(prepare._project_street_network(net)[1]) <= set(road_classes._BASE_ROAD_WIDTHS)
 
 
 def test_non_string_highway_tag_is_rejected() -> None:

@@ -17,6 +17,7 @@ import create_map_poster as cmp
 from maptoposter import cache as pickle_cache
 from maptoposter import config
 from maptoposter import layers as layers_lib
+from maptoposter import prepare
 from maptoposter import road_classes
 from maptoposter import themes as theme_lib
 
@@ -27,13 +28,13 @@ def _seg(*points: tuple[float, float]) -> NDArray[np.float64]:
     return np.array(points, dtype=float).reshape(-1, 2)
 
 
-def _prepared(segments: list[NDArray[np.float64]], classes: list[str]) -> cmp.PreparedData:
-    coords, offsets, codes = cmp._flat_roads(segments, classes)
+def _prepared(segments: list[NDArray[np.float64]], classes: list[str]) -> prepare.PreparedData:
+    coords, offsets, codes = prepare._flat_roads(segments, classes)
     return {
         "road_coords": coords,
         "road_offsets": offsets,
         "road_classes": codes,
-        "road_twins": cmp._road_twin_flags(coords, offsets, codes),
+        "road_twins": prepare._road_twin_flags(coords, offsets, codes),
         "polygons": {},
         "lines": {},
         "crs": "EPSG:32633",
@@ -44,7 +45,7 @@ def _paths(
     segments: list[NDArray[np.float64]], classes: list[str], edges: list[bool] | None = None
 ) -> list[tuple[str, MplPath]]:
     """_combined_road_paths of these segments (all edges drawn unless edges is given)."""
-    coords, offsets, codes = cmp._flat_roads(segments, classes)
+    coords, offsets, codes = prepare._flat_roads(segments, classes)
     draw = np.ones(len(segments), dtype=bool) if edges is None else np.array(edges, dtype=bool)
     return cmp._combined_road_paths(coords, offsets, codes, draw)
 
@@ -60,7 +61,7 @@ def _vertices(path: MplPath) -> NDArray[np.float64]:
 
 
 def _render_roads(
-    prepared: cmp.PreparedData, road_render: cmp.RoadRender, road_twins: cmp.RoadTwins = "keep"
+    prepared: prepare.PreparedData, road_render: cmp.RoadRender, road_twins: cmp.RoadTwins = "keep"
 ) -> NDArray[np.uint8]:
     """RGBA pixels of only the road layer on a small Agg canvas."""
     fig = Figure(figsize=(2, 2), dpi=100, facecolor="black")
@@ -150,7 +151,7 @@ def test_combined_paths_leave_out_edges_not_drawn() -> None:
 def test_flat_roads_round_trip() -> None:
     segments = [_seg((0, 0), (1, 2), (3, 1)), _seg(), _seg((5, 5)), _seg((7, 7), (8, 8))]
     classes = ["residential", "motorway", "default", "primary"]
-    coords, offsets, codes = cmp._flat_roads(segments, classes)
+    coords, offsets, codes = prepare._flat_roads(segments, classes)
     assert coords.dtype == np.float64 and coords.shape == (6, 2) and coords.flags.c_contiguous
     assert offsets.dtype == np.int64 and offsets.tolist() == [0, 3, 3, 4, 6]
     assert codes.dtype == np.uint8 and [road_classes.ROAD_CLASSES[c] for c in codes] == classes
@@ -161,12 +162,12 @@ def test_flat_roads_round_trip() -> None:
 
 
 def test_flat_roads_empty_and_unknown_class() -> None:
-    coords, offsets, codes = cmp._flat_roads([], [])
+    coords, offsets, codes = prepare._flat_roads([], [])
     assert coords.shape == (0, 2) and offsets.tolist() == [0] and codes.size == 0
     assert _paths([], []) == []
-    assert not cmp._road_twin_flags(coords, offsets, codes).any()
+    assert not prepare._road_twin_flags(coords, offsets, codes).any()
     with pytest.raises(KeyError):
-        cmp._flat_roads([_seg((0, 0), (1, 1))], ["footway"])
+        prepare._flat_roads([_seg((0, 0), (1, 1))], ["footway"])
 
 
 # --- _add_road_artists ---
@@ -309,8 +310,8 @@ def test_render_worker_passes_road_options(monkeypatch: pytest.MonkeyPatch) -> N
 
 def _keep(segments: list[NDArray[np.float64]], classes: list[str] | None = None) -> list[bool]:
     """Not-a-twin flag of each segment (what --road-twins drop draws)."""
-    coords, offsets, codes = cmp._flat_roads(segments, classes or ["residential"] * len(segments))
-    keep: list[bool] = (~cmp._road_twin_flags(coords, offsets, codes)).tolist()
+    coords, offsets, codes = prepare._flat_roads(segments, classes or ["residential"] * len(segments))
+    keep: list[bool] = (~prepare._road_twin_flags(coords, offsets, codes)).tolist()
     return keep
 
 
@@ -487,7 +488,7 @@ def test_v4_twin_flags_render_like_removing_the_twins(tmp_path: Path, road_rende
     assert not without["road_twins"].any()
     theme = theme_lib.load_theme("noir")
     outputs = []
-    cases: tuple[tuple[str, cmp.PreparedData, cmp.RoadTwins], ...] = (
+    cases: tuple[tuple[str, prepare.PreparedData, cmp.RoadTwins], ...] = (
         ("drop", full, "drop"), ("removed", without, "drop"), ("keep", full, "keep")
     )
     for name, data, twins in cases:

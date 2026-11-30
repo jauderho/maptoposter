@@ -50,6 +50,7 @@ from numpy.typing import NDArray
 import create_map_poster as cmp
 from maptoposter import config
 from maptoposter import layers as layers_lib
+from maptoposter import prepare
 from maptoposter import road_classes
 from maptoposter import themes as theme_lib
 from maptoposter.fetch import osm
@@ -142,7 +143,7 @@ def test_venice_golden(
     monkeypatch.setattr(osm, "fetch_features", fake_features)
 
     layers = layers_lib.load_layers_config()
-    prepared = cmp.prepare_render_data(POINT, DIST, layers)
+    prepared = prepare.prepare_render_data(POINT, DIST, layers)
     actual = tmp_path / f"venice_{THEME}{suffix}.png"
     args = (prepared, theme_lib.load_theme(THEME), POINT, DIST, str(actual), "png", layers)
     options = ROAD_OPTIONS[suffix]
