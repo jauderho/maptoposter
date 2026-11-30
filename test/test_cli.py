@@ -116,6 +116,23 @@ def test_dryrun_with_cached_coordinates_writes_nothing(env: _Env, capsys: pytest
     assert env.snapshot() == before
 
 
+def test_python_dash_m_runs_the_cli(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    """python -m maptoposter runs maptoposter.cli.main with the same output as the shim."""
+    env.cache_coordinates()
+    env.forbid_network()
+    args = ["-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "--dryrun"]
+    assert env.run(*args) == 0
+    shim_out = capsys.readouterr().out
+
+    env.monkeypatch.setattr(sys, "argv", ["maptoposter", *args])
+    with pytest.raises(SystemExit) as exit_info:
+        runpy.run_module("maptoposter", run_name="__main__")
+
+    assert exit_info.value.code in (None, 0)
+    assert capsys.readouterr().out == shim_out
+    assert "Dry run" in shim_out
+
+
 def test_dryrun_reports_the_overpass_endpoint_order(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
     env.cache_coordinates()
     env.forbid_network()

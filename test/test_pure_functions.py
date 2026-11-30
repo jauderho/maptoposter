@@ -1,4 +1,4 @@
-"""Offline unit tests for pure / near-pure functions in create_map_poster."""
+"""Offline unit tests for pure / near-pure functions in maptoposter."""
 
 import io
 import math

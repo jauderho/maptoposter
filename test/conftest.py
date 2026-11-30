@@ -1,6 +1,6 @@
-"""Shared pytest setup for create_map_poster unit tests.
+"""Shared pytest setup for maptoposter unit tests.
 
-create_map_poster reads CACHE_DIR at import time and resolves themes/fonts/layers
+maptoposter.config reads CACHE_DIR at import time and resolves themes/fonts/layers
 relative to the CWD, so both are fixed here before the module is imported.
 """
 
@@ -18,7 +18,7 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# Must happen before create_map_poster is imported by any test module.
+# Must happen before maptoposter is imported by any test module.
 _CACHE_TMP = tempfile.mkdtemp(prefix="maptoposter-test-cache-")
 os.environ["CACHE_DIR"] = _CACHE_TMP
 atexit.register(shutil.rmtree, _CACHE_TMP, ignore_errors=True)
@@ -59,9 +59,9 @@ def pytest_configure(config: pytest.Config) -> None:
 
 @pytest.fixture(autouse=True)
 def _open_version_gate(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Let the street builder and overpass_fallback run on the installed osmnx/networkx, whatever their series.
+    """Let the street builder and fetch.overpass run on the installed osmnx/networkx, whatever their series.
 
-    overpass_fallback reads street_network.VERIFIED_SERIES["osmnx"] too, so
+    fetch.overpass reads fetch.street_network.VERIFIED_SERIES["osmnx"] too, so
     opening that series opens both gates. Tests of the builder and fallback
     paths then still run on a new minor release. Only
     tests marked real_version_gate see the shipped series:

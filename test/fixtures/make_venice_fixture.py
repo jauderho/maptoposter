@@ -72,7 +72,7 @@ def log(verbose: bool, msg: str) -> None:
 
 
 def load_pickle(path: Path) -> object:
-    # The user's own cache, written by create_map_poster.cache_set.
+    # The user's own cache, written by maptoposter.cache.cache_set.
     with path.open("rb") as f:
         return pickle.load(f)
 
