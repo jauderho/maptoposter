@@ -26,6 +26,7 @@ import create_map_poster as cmp
 from maptoposter import cache as pickle_cache
 from maptoposter import config
 from maptoposter import layers as layers_lib
+from maptoposter import prepare
 from maptoposter import road_classes
 from maptoposter import themes as theme_lib
 from maptoposter.fetch import ocean
@@ -293,7 +294,7 @@ BOUNDARY_CRS = "EPSG:32633"
 
 def test_polygon_paths_use_passed_crs_near_utm_zone_boundary() -> None:
     gdf = gpd.GeoDataFrame(geometry=[box(11.985, 45.0, 11.995, 45.01)], crs="EPSG:4326")
-    paths = cmp._polygon_paths(gdf, BOUNDARY_CRS)
+    paths = prepare._polygon_paths(gdf, BOUNDARY_CRS)
     expected = gdf.to_crs(BOUNDARY_CRS).geometry.iloc[0].normalize()
     assert paths is not None and len(paths) == 1
     assert np.array_equal(paths[0].vertices, np.asarray(expected.exterior.coords)[:, :2])
@@ -301,7 +302,7 @@ def test_polygon_paths_use_passed_crs_near_utm_zone_boundary() -> None:
 
 def test_line_segments_use_passed_crs_near_utm_zone_boundary() -> None:
     gdf = gpd.GeoDataFrame(geometry=[LineString([(11.985, 45.0), (11.995, 45.01)])], crs="EPSG:4326")
-    segments = cmp._line_segments(gdf, BOUNDARY_CRS)
+    segments = prepare._line_segments(gdf, BOUNDARY_CRS)
     expected = gdf.to_crs(BOUNDARY_CRS).geometry.iloc[0]
     assert segments is not None and len(segments) == 1
     assert np.array_equal(segments[0], np.asarray(expected.coords)[:, :2])
@@ -334,7 +335,7 @@ def test_project_road_segments_matches_project_graph_order_and_values() -> None:
     g.add_edge(2, 1, key=0, highway="motorway")
     g.add_edge(3, 2, key=0, highway="tertiary", geometry=LineString([(12.32, 45.42), (12.31, 45.41)]))
 
-    segments, classes, crs = cmp._project_road_segments(g)
+    segments, classes, crs = prepare._project_road_segments(g)
     ref_segments, ref_classes, ref_crs = _segments_via_project_graph(g)
 
     assert classes == ["primary", "residential", "tertiary", "motorway"]  # not the raw g.edges order
@@ -561,7 +562,7 @@ def test_save_png_rgb_writes_png_for_any_file_name(tmp_path: Path, name: str) ->
 
 @pytest.mark.parametrize(("bg", "mode"), [("#123456", "RGB"), ("#12345680", "RGBA")])
 def test_render_poster_png_drops_alpha_only_for_opaque_background(tmp_path: Path, bg: str, mode: str) -> None:
-    prepared = cast(cmp.PreparedData, {
+    prepared = cast(prepare.PreparedData, {
         "road_coords": np.array([[0.0, 0.0], [1.0, 1.0]]),
         "road_offsets": np.array([0, 2]),
         "road_classes": np.array([road_classes.ROAD_CLASSES.index("primary")], dtype=np.uint8),
@@ -587,7 +588,7 @@ def test_render_poster_no_text(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, 
             figures.append(self)
 
     monkeypatch.setattr(cmp, "Figure", RecordingFigure)
-    prepared = cast(cmp.PreparedData, {
+    prepared = cast(prepare.PreparedData, {
         "road_coords": np.array([[0.0, 0.0], [1.0, 1.0]]),
         "road_offsets": np.array([0, 2]),
         "road_classes": np.array([road_classes.ROAD_CLASSES.index("primary")], dtype=np.uint8),

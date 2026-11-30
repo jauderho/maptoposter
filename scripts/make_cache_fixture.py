@@ -2,7 +2,7 @@
 
 Intended usage
 --------------
-Project script: run it inside the project env (it imports `create_map_poster`
+Project script: run it inside the project env (it imports the `maptoposter` package
 and the test helper `test/street_fixture.py`):
 
     uv run python scripts/make_cache_fixture.py test/fixtures/cache_pre_refactor
@@ -43,7 +43,6 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-import create_map_poster as cmp  # noqa: E402
 from maptoposter import cache as pickle_cache  # noqa: E402
 from maptoposter import config  # noqa: E402
 from maptoposter.fetch import street_network  # noqa: E402
@@ -87,6 +86,7 @@ def _cache_dir(path: Path) -> Generator[None]:
 def _build_prepared(streets: street_network.StreetNetwork) -> tuple[str, Any]:
     """(cache key, bundle) of prepare_render_data on the Venice network, with empty layers."""
     from maptoposter import layers as layers_lib
+    from maptoposter import prepare
     from maptoposter.fetch import osm
 
     layers = layers_lib.load_layers_config()
@@ -100,7 +100,7 @@ def _build_prepared(streets: street_network.StreetNetwork) -> tuple[str, Any]:
     key = pickle_cache._prepared_key(VENICE_POINT, FIXTURE_DIST, FIXTURE_LAYERS_HASH, False)
     with tempfile.TemporaryDirectory(prefix="mtp-fixture-") as scratch, _cache_dir(Path(scratch)):
         with mock.patch.object(osm, "fetch_streets", fake_streets), mock.patch.object(osm, "fetch_features", fake_features):
-            bundle = cmp.prepare_render_data(VENICE_POINT, FIXTURE_DIST, layers)
+            bundle = prepare.prepare_render_data(VENICE_POINT, FIXTURE_DIST, layers)
     return key, bundle
 
 

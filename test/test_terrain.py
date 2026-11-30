@@ -26,6 +26,7 @@ from terrain_fixture import seed_tiles, tile_png, world_pixel
 
 import create_map_poster as cmp
 from maptoposter import layers as layers_lib
+from maptoposter import prepare
 from maptoposter import terrain
 from maptoposter import themes as theme_lib
 
@@ -445,12 +446,12 @@ def _rendered_figure(
     figures: list[Figure] = []
     monkeypatch.setattr(cmp, "_save_png_rgb", lambda fig, *_args: figures.append(fig))
     monkeypatch.setattr(cmp, "get_crop_limits", lambda *_args: ((0.0, 10.0), (0.0, 10.0)))
-    coords, offsets, codes = cmp._flat_roads([np.array([[1.0, 1.0], [9.0, 9.0]])], ["primary"])
-    prepared: cmp.PreparedData = {
+    coords, offsets, codes = prepare._flat_roads([np.array([[1.0, 1.0], [9.0, 9.0]])], ["primary"])
+    prepared: prepare.PreparedData = {
         "road_coords": coords,
         "road_offsets": offsets,
         "road_classes": codes,
-        "road_twins": cmp._road_twin_flags(coords, offsets, codes),
+        "road_twins": prepare._road_twin_flags(coords, offsets, codes),
         "polygons": {},
         "lines": {},
         "crs": CRS,

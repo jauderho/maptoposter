@@ -15,6 +15,7 @@ from pyproj import Transformer
 import create_map_poster as cmp
 from maptoposter import gpx as gpx_lib
 from maptoposter import layers as layers_lib
+from maptoposter import prepare
 from maptoposter import themes as theme_lib
 
 GPX11 = "http://www.topografix.com/GPX/1/1"
@@ -208,15 +209,15 @@ def test_route_outside_the_map_warns_and_is_drawn(caplog: pytest.LogCaptureFixtu
     assert len(ax.collections) == 1
 
 
-def _prepared() -> cmp.PreparedData:
+def _prepared() -> prepare.PreparedData:
     """One residential road through the map center, in CRS."""
     x, y = Transformer.from_crs("EPSG:4326", CRS, always_xy=True).transform(CENTER[1], CENTER[0])
-    coords, offsets, codes = cmp._flat_roads([np.array([[x - 100, y], [x + 100, y]])], ["residential"])
+    coords, offsets, codes = prepare._flat_roads([np.array([[x - 100, y], [x + 100, y]])], ["residential"])
     return {
         "road_coords": coords,
         "road_offsets": offsets,
         "road_classes": codes,
-        "road_twins": cmp._road_twin_flags(coords, offsets, codes),
+        "road_twins": prepare._road_twin_flags(coords, offsets, codes),
         "polygons": {},
         "lines": {},
         "crs": CRS,

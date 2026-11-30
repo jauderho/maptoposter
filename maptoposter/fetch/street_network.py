@@ -119,7 +119,7 @@ class StreetNetwork:
     coordinate rows edge_coords[edge_offsets[i]:edge_offsets[i + 1]]: its
     geometry for a simplified edge, else its two end nodes.
 
-    Edge order is the order create_map_poster._project_road_segments gives the
+    Edge order is the order prepare._project_road_segments gives the
     osmnx graph's edges (graph edge order, then a stable sort by the first
     appearance of u).
     """

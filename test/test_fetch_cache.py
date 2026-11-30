@@ -22,10 +22,10 @@ from osmnx._errors import InsufficientResponseError
 from shapely.geometry import Point
 from street_fixture import install_fake_download
 
-import create_map_poster as cmp
 from maptoposter import cache as pickle_cache
 from maptoposter import config
 from maptoposter import layers as layers_lib
+from maptoposter import prepare
 from maptoposter import road_classes
 from maptoposter import themes as theme_lib
 from maptoposter.fetch import osm
@@ -148,7 +148,7 @@ def test_prepare_does_not_cache_when_layer_failed(
     _patch_prepare_inputs(monkeypatch, {FAILED_LAYER})
     layers = layers_lib.load_layers_config()
 
-    bundle = cmp.prepare_render_data(POINT, DIST, layers)
+    bundle = prepare.prepare_render_data(POINT, DIST, layers)
 
     assert len(bundle["road_classes"]) > 0
     assert bundle["polygons"][FAILED_LAYER] is None
@@ -164,7 +164,7 @@ def test_prepare_caches_when_layers_empty(
     _patch_prepare_inputs(monkeypatch, set())
     layers = layers_lib.load_layers_config()
 
-    bundle = cmp.prepare_render_data(POINT, DIST, layers)
+    bundle = prepare.prepare_render_data(POINT, DIST, layers)
 
     assert len(bundle["road_classes"]) > 0
     assert all(v is None for v in bundle["polygons"].values())
@@ -304,12 +304,12 @@ def test_prepare_from_streets_matches_legacy_graph(monkeypatch: pytest.MonkeyPat
     install_fake_download(monkeypatch)
     monkeypatch.setattr(osm, "fetch_features", lambda point, dist, tags, name: _empty_gdf())
     layers = layers_lib.load_layers_config()
-    built = cmp.prepare_render_data(POINT, DIST, layers)
+    built = prepare.prepare_render_data(POINT, DIST, layers)
     for f in cache_dir.iterdir():
         f.unlink()
     graph: nx.MultiDiGraph = ox.load_graphml(GRAPH_FIXTURE)
     pickle_cache.cache_set(GRAPH_KEY, graph)
-    legacy = cmp.prepare_render_data(POINT, DIST, layers)
+    legacy = prepare.prepare_render_data(POINT, DIST, layers)
 
     assert built["crs"] == legacy["crs"]
     assert np.array_equal(built["road_offsets"], legacy["road_offsets"])
