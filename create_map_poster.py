@@ -139,9 +139,8 @@ from collections.abc import Callable, Sequence, Set as AbstractSet
 from typing import TYPE_CHECKING, cast
 
 # Heavy third-party modules: PEP 810 lazy imports. Each name is imported on its
-# first use, never at module import. Warm-path rule: the warm path (cached
-# prepared bundle -> render_poster) may use only pyproj's Transformer
-# (get_crop_limits); every other name here is for the fetch/build path only.
+# first use, never at module import. The warm path (cached prepared bundle ->
+# render_poster) uses none of them. Transformer: --format stl with --gpx only.
 # Never use these names at module level: that would import them eagerly.
 lazy from pyproj import Transformer
 # Also lazy: modules that only the fetch/build path uses. tqdm and
@@ -149,7 +148,7 @@ lazy from pyproj import Transformer
 # block uses them, and flake8 (F851) flags a lazy name used at module level.
 # --ocean only.
 lazy from maptoposter.fetch.ocean import WATER_POLYGONS_ZIP_NAME
-# --topo only: elevation tiles, contours and hillshade.
+# --topo and --format stl only: elevation tiles.
 lazy from maptoposter import terrain
 # --format stl only: the 3D-printable terrain model.
 lazy from maptoposter import model3d
