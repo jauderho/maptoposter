@@ -4,6 +4,7 @@ Handles font loading, Google Fonts integration, and caching.
 """
 
 import logging
+import os
 import re
 from pathlib import Path
 
@@ -15,6 +16,26 @@ logger = logging.getLogger(__name__)
 
 FONTS_DIR = "fonts"
 FONTS_CACHE_DIR = Path(FONTS_DIR) / "cache"
+
+WEIGHT_KEYS = {300: "light", 400: "regular", 700: "bold"}
+
+
+def _cached_font_files(font_name_safe: str, weights: list[int]) -> dict[str, str] | None:
+    """
+    Font paths of all requested weights if each is already in FONTS_CACHE_DIR
+    (a non-empty .woff2 or .ttf file), else None.
+    """
+    font_files = {}
+    for weight in weights:
+        weight_key = WEIGHT_KEYS.get(weight, "regular")
+        for ext in ("woff2", "ttf"):
+            font_path = FONTS_CACHE_DIR / f"{font_name_safe}_{weight_key}.{ext}"
+            if font_path.is_file() and font_path.stat().st_size > 0:
+                font_files[weight_key] = str(font_path)
+                break
+        else:
+            return None
+    return font_files
 
 
 def download_google_font(font_family: str, weights: list[int] | None = None) -> dict[str, str] | None:
@@ -35,6 +56,13 @@ def download_google_font(font_family: str, weights: list[int] | None = None) -> 
 
     # Normalize font family name for file paths
     font_name_safe = font_family.replace(" ", "_").lower()
+
+    cached = _cached_font_files(font_name_safe, weights)
+    if cached is not None:
+        # All weights on disk: no request to the Google Fonts API.
+        for weight_key in cached:
+            logger.info("  Using cached %s %s", font_family, weight_key)
+        return _fill_missing_weights(cached)
 
     font_files = {}
 
@@ -74,12 +102,9 @@ def download_google_font(font_family: str, weights: list[int] | None = None) -> 
             if url_match:
                 weight_url_map[weight] = url_match.group(1)
 
-        # Map weights to our keys
-        weight_map = {300: "light", 400: "regular", 700: "bold"}
-
         # Download each weight
         for weight in weights:
-            weight_key = weight_map.get(weight, "regular")
+            weight_key = WEIGHT_KEYS.get(weight, "regular")
 
             # Find URL for this weight
             weight_url = weight_url_map.get(weight)
@@ -103,12 +128,19 @@ def download_google_font(font_family: str, weights: list[int] | None = None) -> 
                 font_filename = f"{font_name_safe}_{weight_key}.{file_ext}"
                 font_path = FONTS_CACHE_DIR / font_filename
 
-                if not font_path.exists():
+                if not (font_path.is_file() and font_path.stat().st_size > 0):
                     logger.info("  Downloading %s %s (%s)...", font_family, weight_key, weight)
                     try:
                         font_response = requests.get(weight_url, timeout=10)
                         font_response.raise_for_status()
-                        font_path.write_bytes(font_response.content)
+                        # Write a temp file, then rename: an interrupted download
+                        # never leaves a partial font that the cache check accepts.
+                        tmp_path = font_path.with_name(f".{font_filename}.{os.getpid()}.tmp")
+                        try:
+                            tmp_path.write_bytes(font_response.content)
+                            os.replace(tmp_path, font_path)
+                        finally:
+                            tmp_path.unlink(missing_ok=True)
                     except Exception as e:
                         logger.warning("  ⚠ Failed to download %s: %s", weight_key, e)
                         continue
@@ -117,25 +149,29 @@ def download_google_font(font_family: str, weights: list[int] | None = None) -> 
 
                 font_files[weight_key] = str(font_path)
 
-        # Ensure we have at least regular weight
-        if "regular" not in font_files and font_files:
-            # Use first available as regular
-            font_files["regular"] = list(font_files.values())[0]
-            logger.info("  Using %s weight as regular", next(iter(font_files)))
-
-        # If we don't have all three weights, duplicate available ones
-        if "bold" not in font_files and "regular" in font_files:
-            font_files["bold"] = font_files["regular"]
-            logger.info("  Using regular weight as bold")
-        if "light" not in font_files and "regular" in font_files:
-            font_files["light"] = font_files["regular"]
-            logger.info("  Using regular weight as light")
-
-        return font_files if font_files else None
+        return _fill_missing_weights(font_files) if font_files else None
 
     except Exception as e:
         logger.warning("⚠ Error downloading Google Font '%s': %s", font_family, e)
         return None
+
+
+def _fill_missing_weights(font_files: dict[str, str]) -> dict[str, str]:
+    """Use the regular font (or, without one, the first font) for each missing weight."""
+    # Ensure we have at least regular weight
+    if "regular" not in font_files and font_files:
+        # Use first available as regular
+        font_files["regular"] = list(font_files.values())[0]
+        logger.info("  Using %s weight as regular", next(iter(font_files)))
+
+    # If we don't have all three weights, duplicate available ones
+    if "bold" not in font_files and "regular" in font_files:
+        font_files["bold"] = font_files["regular"]
+        logger.info("  Using regular weight as bold")
+    if "light" not in font_files and "regular" in font_files:
+        font_files["light"] = font_files["regular"]
+        logger.info("  Using regular weight as light")
+    return font_files
 
 
 def load_fonts(font_family: str | None = None) -> dict[str, str] | None:
