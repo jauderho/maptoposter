@@ -2227,7 +2227,7 @@ class _HillshadeImage(AxesImage):
     def draw(self, renderer: RendererBase) -> None:
         if not self.get_visible():
             return
-        if not isinstance(renderer, RendererAgg) or self._draw_agg(renderer):
+        if isinstance(renderer, RendererAgg) and self._draw_agg(renderer):
             return
         super().draw(renderer)
 

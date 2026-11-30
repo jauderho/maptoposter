@@ -46,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Maximum quality** - `--max-quality` changes the defaults to `--dpi 600`, `--road-render separate --road-twins keep`, a finer elevation grid for `--topo` and `--format stl` (1024 cells, at most 256 tiles, zoom 15) and `--mesh-resolution-mm 0.1`. Options given on the command line still win. `--dryrun` marks the values it set. See README, Maximum quality
 
 ### Fixed
+- **No hillshade in `--topo` SVG and PDF** - the fast PNG hillshade drawing skipped the plain drawing for other formats
 - **Wheel without program modules** - the wheel had only `create_map_poster.py`; it now also has `font_management`, `overpass_fallback`, `postpass` and `street_network` (relates to upstream [PR #237](https://github.com/originalankur/maptoposter/pull/237))
 - **Z-order bug** - Roads now render above parks and water features (fixes [#39](https://github.com/originalankur/maptoposter/issues/39), relates to [PR #42](https://github.com/originalankur/maptoposter/pull/42))
   - Water layer: `zorder=1` → `zorder=0.5`
