@@ -155,6 +155,8 @@ lazy from maptoposter import model3d
 lazy from maptoposter.geocode import get_coordinates
 # --gpx only.
 lazy from maptoposter.gpx import GpxError, load_gpx
+# --all-themes only: the process-pool worker.
+lazy from maptoposter.parallel import _render_worker
 
 from maptoposter import config
 from maptoposter.cache import (
@@ -172,7 +174,7 @@ from maptoposter.log import _init_worker_logging, configure_logging
 from maptoposter.prepare import PreparedData, prepare_render_data
 from maptoposter.render.poster import get_crop_limits, render_poster
 from maptoposter.render.roads import ROAD_RENDER_MODES, ROAD_TWIN_MODES, RoadRender, RoadTwins, _combined_road_paths
-from maptoposter.themes import Theme, get_available_themes, list_themes, load_theme
+from maptoposter.themes import get_available_themes, list_themes, load_theme
 
 import matplotlib
 
@@ -258,89 +260,6 @@ def write_terrain_model(
     )
     logger.debug("Model stage took %.2fs", time.perf_counter() - model_start)
     return result
-
-
-# Per-worker-process memo of the prepared bundle, keyed by prepared_key. A
-# ProcessPoolExecutor reuses each worker process across multiple submitted
-# tasks, so without this a worker handling several themes would re-unpickle
-# the ~5.7MB prepared bundle (~0.2s) from disk on every single theme.
-_PREPARED_CACHE_MEMO: dict[str, PreparedData] = {}
-
-
-def _render_worker(
-    theme: Theme,
-    prepared_key: str,
-    point: tuple[float, float],
-    dist: float,
-    output_file: str,
-    output_format: str,
-    layers_config: LayersConfig,
-    width: float,
-    height: float,
-    city: str,
-    country: str,
-    country_label: str | None,
-    display_city: str | None,
-    display_country: str | None,
-    fonts: dict[str, str] | None,
-    road_render: RoadRender,
-    road_twins: RoadTwins,
-    no_text: bool,
-    svg_layers: bool = False,
-    routes: list[NDArray[np.float64]] | None = None,
-    terrain_grid: TerrainGrid | None = None,
-    contour_interval: float | None = None,
-    dpi: int = 300,
-) -> str:
-    """
-    Module-level worker for ProcessPoolExecutor (--all-themes).
-
-    Must be a top-level function (not a closure) so it can be pickled by reference
-    under macOS's "spawn" start method. It loads the prepared bundle from the cache
-    file itself rather than having it pickled into every submit() call, and memoizes
-    it in-process so a reused worker only unpickles it once across all the themes
-    it ends up rendering.
-
-    `theme` is the already-loaded theme dict (not a name): the parent process loads
-    every theme JSON once up front, so workers skip that file I/O and the
-    "✓ Loaded theme: ..." print entirely. `layers_config` is likewise the already-
-    parsed layers.json, passed through instead of re-read per worker.
-    `terrain_grid` (--topo) is small (about 1 MB) and pickled into each task.
-    """
-    prepared = _PREPARED_CACHE_MEMO.get(prepared_key)
-    if prepared is None:
-        loaded = cache_get(prepared_key)
-        if loaded is None:
-            raise RuntimeError(f"Prepared render cache '{prepared_key}' not found in worker process")
-        prepared = cast(PreparedData, loaded)
-        _PREPARED_CACHE_MEMO[prepared_key] = prepared
-
-    render_poster(
-        prepared,
-        theme,
-        point,
-        dist,
-        output_file,
-        output_format,
-        layers_config,
-        width=width,
-        height=height,
-        city=city,
-        country=country,
-        country_label=country_label,
-        display_city=display_city,
-        display_country=display_country,
-        fonts=fonts,
-        road_render=road_render,
-        road_twins=road_twins,
-        no_text=no_text,
-        svg_layers=svg_layers,
-        routes=routes,
-        terrain_grid=terrain_grid,
-        contour_interval=contour_interval,
-        dpi=dpi,
-    )
-    return output_file
 
 
 def _log_prepared_summary(prepared: PreparedData) -> None:
