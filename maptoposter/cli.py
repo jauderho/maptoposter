@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 City Map Poster Generator
 
@@ -36,6 +35,7 @@ Usage:
   python create_map_poster.py --city <city> --country <country> [options]
   python create_map_poster.py --list-themes
   python create_map_poster.py                 (no arguments: print usage examples)
+  python -m maptoposter and the installed maptoposter command take the same switches.
 
 Switches (short forms in parentheses):
   --city (-c) NAME            City name. Required unless --list-themes is given.
@@ -144,8 +144,7 @@ from typing import TYPE_CHECKING, cast
 # Never use these names at module level: that would import them eagerly.
 lazy from pyproj import Transformer
 # Also lazy: modules that only the fetch/build path uses. tqdm and
-# ProcessPoolExecutor are imported where they are used, not here: the __main__
-# block uses them, and flake8 (F851) flags a lazy name used at module level.
+# ProcessPoolExecutor are imported in main(), where --all-themes uses them.
 # --ocean only.
 lazy from maptoposter.fetch.ocean import WATER_POLYGONS_ZIP_NAME
 # --topo and --format stl only: elevation tiles.
@@ -195,9 +194,7 @@ if TYPE_CHECKING:
     from maptoposter.terrain import TerrainGrid
 
 
-# A fixed name, not __name__: maptoposter.log configures this logger by name,
-# also when this file runs as __main__ (or __mp_main__ in a spawned worker).
-logger = logging.getLogger("create_map_poster")
+logger = logging.getLogger(__name__)
 
 
 FONTS_DIR = "fonts"
@@ -669,7 +666,7 @@ def _positive_float(value: str) -> float:
 
 
 def main() -> None:
-    """Command-line entry point (the maptoposter command and python create_map_poster.py)."""
+    """Command-line entry point (the maptoposter command, python -m maptoposter and python create_map_poster.py)."""
     parser = argparse.ArgumentParser(
         description="Generate beautiful map posters for any city",
         color=True,
@@ -1227,7 +1224,3 @@ Examples:
         logger.error("\n✗ Error: %s", e)
         traceback.print_exc()
         sys.exit(1)
-
-
-if __name__ == "__main__":
-    main()

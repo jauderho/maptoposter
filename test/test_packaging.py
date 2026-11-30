@@ -10,7 +10,7 @@ from typing import cast
 
 import pytest
 
-import create_map_poster as cmp
+from maptoposter import cli
 from maptoposter import fonts as fm
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -43,8 +43,8 @@ def test_wheel_bundles_resources_where_resource_path_looks() -> None:
 def test_entry_point_is_main() -> None:
     with (REPO_ROOT / "pyproject.toml").open("rb") as f:
         scripts = tomllib.load(f)["project"]["scripts"]
-    assert scripts == {"maptoposter": "create_map_poster:main"}
-    assert callable(cmp.main)
+    assert scripts == {"maptoposter": "maptoposter.cli:main"}
+    assert callable(cli.main)
 
 
 @pytest.fixture

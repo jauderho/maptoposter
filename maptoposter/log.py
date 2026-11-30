@@ -2,7 +2,7 @@
 Program logging: bare log messages to stdout.
 
 Importing this module configures nothing. An entry point calls
-configure_logging (the __main__ block, a test fixture); a process pool gets
+configure_logging (maptoposter.cli.main, a test fixture); a process pool gets
 _init_worker_logging as its initializer, by reference, because spawned
 workers do not inherit the logging configuration.
 """
@@ -15,10 +15,8 @@ _LOG_HANDLER_NAME = "maptoposter-stdout"
 
 # The program loggers, by name: getting terrain's or a fetch module's logger
 # through the module would import it (terrain is --topo only).
-# "create_map_poster" is the logger of create_map_poster.py, also when it
-# runs as __main__ or as a spawned worker's __mp_main__.
 _PROGRAM_LOGGERS: tuple[str, ...] = (
-    "create_map_poster",
+    "maptoposter.cli",
     "maptoposter.fonts",
     "maptoposter.fetch.overpass",
     "maptoposter.fetch.postpass",
@@ -58,7 +56,7 @@ def configure_logging(verbose: bool = False) -> None:
     """
     Send this program's log records (the loggers in _PROGRAM_LOGGERS) to stdout.
 
-    Call only from an entry point (the __main__ block, a worker-process
+    Call only from an entry point (maptoposter.cli.main, a worker-process
     initializer, a test fixture); importing a program module never configures logging.
     Attaches one "%(message)s" handler to the program loggers only, never to
     the root logger, so third-party libraries (matplotlib, urllib3, osmnx) stay
