@@ -705,3 +705,210 @@ def test_stl_flags_reject_bad_values(env: _Env, capsys: pytest.CaptureFixture[st
 def test_stl_grid_size_is_capped(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
     assert env.run("-c", "Venice", "-C", "Italy", "-f", "stl", "--dryrun", "--model-width-mm", "1000", "--mesh-resolution-mm", "0.05") == 2
     assert "raise --mesh-resolution-mm" in capsys.readouterr().err
+
+
+# --- --dpi ---
+
+DPI_ARGS = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "-W", "4", "-H", "4")
+
+
+def _png_size(path: Path) -> tuple[int, int]:
+    from PIL import Image
+
+    with Image.open(path) as image:
+        return image.size
+
+
+def _render_png(env: _Env, *args: str) -> tuple[bytes, tuple[int, int]]:
+    """Run the CLI once; return the bytes and pixel size of the one poster, then remove it."""
+    assert env.run(*args) == 0
+    (poster,) = (env.work / "posters").glob("*.png")
+    data, size = poster.read_bytes(), _png_size(poster)
+    poster.unlink()
+    return data, size
+
+
+@pytest.mark.parametrize("value", ["71", "1201", "0", "-300", "300.5", "abc"])
+def test_dpi_rejects_bad_values(env: _Env, capsys: pytest.CaptureFixture[str], value: str) -> None:
+    assert env.run("-c", "Venice", "-C", "Italy", "--dryrun", "--dpi", value) == 2
+    assert "--dpi" in capsys.readouterr().err
+
+
+def test_dpi_pixel_cap_is_a_usage_error(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    env.forbid_network()
+    # 20 x 20 in at 1200 dpi: 576 million pixels.
+    assert env.run("-c", "Venice", "-C", "Italy", "-W", "20", "-H", "20", "--dpi", "1200") == 2
+    assert "lower --dpi or the poster size" in capsys.readouterr().err
+    assert not env.cache.exists()
+    # The cap is for PNG only: svg and pdf ignore --dpi.
+    assert env.run("-c", "Venice", "-C", "Italy", "-W", "20", "-H", "20", "--dpi", "1200", "-f", "svg", "--dryrun") == 0
+    capsys.readouterr()
+
+
+def test_dryrun_reports_dpi(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    env.cache_coordinates()
+    env.forbid_network()
+    assert env.run(*DPI_ARGS, "--dryrun") == 0
+    assert "PNG resolution: 300 dpi\n" in capsys.readouterr().out
+    assert env.run(*DPI_ARGS, "--dryrun", "--dpi", "150") == 0
+    assert "PNG resolution: 150 dpi\n" in capsys.readouterr().out
+
+
+def test_dpi_sets_the_png_size_and_default_is_300(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    """4 x 4 in plus the 0.05 in padding on each side (as in test_golden): 4.1 in x dpi pixels per side."""
+    env.cache_coordinates()
+    env.fake_osm()
+    default, default_size = _render_png(env, *DPI_ARGS)
+    explicit, explicit_size = _render_png(env, *DPI_ARGS, "--dpi", "300")
+    low, low_size = _render_png(env, *DPI_ARGS, "--dpi", "150")
+    capsys.readouterr()
+    assert default_size == explicit_size == (1230, 1230)
+    assert default == explicit
+    assert low_size == (615, 615)
+    assert low != default
+
+
+# --- --max-quality ---
+
+
+def _quality(**given: Any) -> tuple[Any, set[str]]:
+    """Resolve a namespace with the options in `given` set (the others not given) as main() does."""
+    import argparse
+
+    import create_map_poster as cmp
+
+    fields: dict[str, Any] = {
+        "max_quality": False, "format": "png", "topo": False,
+        "dpi": None, "road_render": None, "road_twins": None, "mesh_resolution_mm": None,
+    }
+    args = argparse.Namespace(**{**fields, **given})
+    return args, cmp._resolve_quality(args)
+
+
+def test_resolve_quality_defaults_without_max_quality() -> None:
+    args, changed = _quality()
+    assert (args.dpi, args.road_render, args.road_twins, args.mesh_resolution_mm) == (300, "combined", "drop", 0.25)
+    assert changed == set()
+    assert not hasattr(args, "terrain_cells"), "no terrain values (no terrain import) without --topo or stl"
+    args, changed = _quality(topo=True)
+    assert (args.terrain_cells, args.terrain_max_tiles, args.terrain_max_zoom) == (512, 64, 14)
+    assert changed == set()
+
+
+def test_resolve_quality_max_quality_defaults() -> None:
+    args, changed = _quality(max_quality=True, topo=True)
+    assert (args.dpi, args.road_render, args.road_twins, args.mesh_resolution_mm) == (600, "separate", "keep", 0.1)
+    assert (args.terrain_cells, args.terrain_max_tiles, args.terrain_max_zoom) == (1024, 256, 15)
+    assert changed == {"dpi", "road_render", "road_twins", "terrain"}, "mesh resolution applies to stl only"
+    args, changed = _quality(max_quality=True, format="stl")
+    assert args.mesh_resolution_mm == 0.1
+    assert changed == {"mesh_resolution_mm", "terrain"}, "stl ignores dpi and the road options"
+    _args, changed = _quality(max_quality=True, format="svg")
+    assert changed == {"road_render", "road_twins"}
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [("dpi", 300), ("dpi", 150), ("road_render", "combined"), ("road_twins", "drop"), ("mesh_resolution_mm", 0.25)],
+)
+def test_resolve_quality_explicit_option_wins(name: str, value: Any) -> None:
+    output_format = "stl" if name == "mesh_resolution_mm" else "png"
+    for max_quality in (False, True):
+        args, changed = _quality(max_quality=max_quality, format=output_format, **{name: value})
+        assert getattr(args, name) == value
+        assert name not in changed
+
+
+def test_dryrun_reports_max_quality_settings(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    env.cache_coordinates()
+    env.forbid_network()
+    _refuse_tile_fetch(env)
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "--dryrun")
+
+    assert env.run(*args, "--max-quality", "--topo") == 0
+    out = capsys.readouterr().out
+    assert (
+        "Max quality: --dpi 600, --road-render separate, --road-twins keep, "
+        "elevation grid 1024 cells, up to 256 tiles, zoom 15\n"
+    ) in out
+    assert "PNG resolution: 600 dpi (--max-quality)\n" in out
+    assert "Road render: separate (--max-quality)\n" in out
+    assert "Road twins: keep (--max-quality)\n" in out
+    assert "Elevation grid: 1024 cells, at most 256 tiles, zoom at most 15 (--max-quality)\n" in out
+    assert re.search(r"Elevation tiles \(zoom 15\): 0 cached, \d+ would be downloaded\n", out), out
+
+    assert env.run(*args, "--max-quality", "--dpi", "450", "--road-twins", "drop") == 0
+    out = capsys.readouterr().out
+    assert "Max quality: --road-render separate\n" in out
+    assert "PNG resolution: 450 dpi\n" in out
+    assert "Road twins: drop\n" in out
+
+    assert env.run(*args, "--topo") == 0
+    out = capsys.readouterr().out
+    assert "Max quality" not in out and "(--max-quality)" not in out
+    assert "Elevation grid: 512 cells, at most 64 tiles, zoom at most 14\n" in out
+
+
+def test_dryrun_stl_max_quality_mesh_resolution(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    env.cache_coordinates()
+    env.forbid_network()
+    _refuse_tile_fetch(env)
+
+    assert env.run(*STL_ARGS, "--dryrun", "--max-quality") == 0
+    out = capsys.readouterr().out
+    assert "Max quality: --mesh-resolution-mm 0.1, elevation grid 1024 cells, up to 256 tiles, zoom 15\n" in out
+    assert "3D model: 150.0 mm wide, mesh resolution 0.1 mm (--max-quality), base 3.0 mm" in out
+    assert "3D model: 150.0 x 300.0 mm footprint, 1501x3001 grid, " in out
+    assert "PNG resolution" not in out
+
+    assert env.run(*STL_ARGS, "--dryrun", "--max-quality", "--mesh-resolution-mm", "0.25") == 0
+    out = capsys.readouterr().out
+    assert "3D model: 150.0 mm wide, mesh resolution 0.25 mm, base 3.0 mm" in out
+    assert "601x1201 grid" in out
+
+
+def test_stl_max_quality_grid_cap_names_the_max_quality_value(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    assert env.run(*STL_ARGS, "--dryrun", "--max-quality", "--model-width-mm", "1000") == 2
+    err = capsys.readouterr().err
+    assert "raise --mesh-resolution-mm or lower --model-width-mm (--max-quality sets --mesh-resolution-mm 0.1)" in err
+
+
+def test_max_quality_cli_render_uses_600_dpi_separate_keep(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    """--max-quality gives the same poster as its three options given explicitly."""
+    env.cache_coordinates()
+    env.fake_osm()
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "-W", "1", "-H", "1")
+    best, best_size = _render_png(env, *args, "--max-quality")
+    explicit, explicit_size = _render_png(env, *args, "--dpi", "600", "--road-render", "separate", "--road-twins", "keep")
+    default, default_size = _render_png(env, *args)
+    out = capsys.readouterr().out
+    assert "Max quality: --dpi 600, --road-render separate, --road-twins keep\n" in out
+    assert best == explicit
+    assert best_size == explicit_size
+    assert best_size[1] == 660 and default_size[1] == 330, "1 in + 2 x 0.05 in padding, at 600 and 300 dpi"
+    assert best != default
+
+
+def test_max_quality_terrain_parameters_reach_load_terrain(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    import terrain
+
+    env.cache_coordinates()
+    env.fake_osm()
+    fetched = _fake_tile_fetch(env)
+    calls: list[tuple[int, int, int]] = []
+    load_terrain = terrain.load_terrain
+
+    def record(*args: Any, **kwargs: Any) -> terrain.TerrainGrid:
+        grid = load_terrain(*args, **kwargs)
+        calls.append((max(len(grid.x), len(grid.y)), kwargs["max_tiles"], kwargs["max_zoom"]))
+        return grid
+
+    env.monkeypatch.setattr(terrain, "load_terrain", record)
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "-W", "1", "-H", "1", "--topo")
+    assert env.run(*args) == 0
+    assert env.run(*args, "--max-quality") == 0
+    out = capsys.readouterr().out
+    assert calls == [(512, 64, 14), (1024, 256, 15)]
+    assert "✓ Elevation grid ready (zoom 15, 1024x1024 cells)" in out
+    assert any(tile[0] == 15 for tile in fetched)
+    assert len(list((env.cache / "terrain").glob("grid_v1_*.npz"))) == 2, "the two grids do not share a cache file"

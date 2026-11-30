@@ -76,6 +76,16 @@ def test_choose_zoom_never_above_max_zoom() -> None:
     assert terrain.choose_zoom(tiny, max_zoom=9) == 9
 
 
+def test_choose_zoom_honours_max_quality_limits() -> None:
+    """--max-quality: zoom 15 and a 256-tile cap instead of 14 and 64."""
+    tiny = (LON, LAT, LON + 1e-5, LAT + 1e-5)
+    assert terrain.choose_zoom(tiny, max_zoom=15) == 15
+    bbox = (LON - 1.0, LAT - 0.5, LON + 1.0, LAT + 0.5)
+    zoom = terrain.choose_zoom(bbox, max_tiles=256, max_zoom=15)
+    assert zoom > terrain.choose_zoom(bbox)
+    assert len(terrain.tiles_for_bbox(bbox, zoom)) <= 256 < len(terrain.tiles_for_bbox(bbox, zoom + 1))
+
+
 def test_choose_zoom_stops_at_target_resolution() -> None:
     tiny = (LON, LAT, LON + 1e-5, LAT + 1e-5)
     zoom = terrain.choose_zoom(tiny, resolution_m=100.0)
@@ -187,6 +197,39 @@ def test_grid_cache_skips_tile_decode(tmp_path: Path, monkeypatch: pytest.Monkey
     # Other crop limits are another grid.
     with pytest.raises(AssertionError, match="tile decoded"):
         terrain.load_terrain(CRS, XLIM, (YLIM[0], YLIM[1] - 1.0), tmp_path, cells=CELLS, download=False)
+
+
+def test_plan_terrain_honours_cells_tile_cap_and_max_zoom() -> None:
+    """1024 cells (about 3.9 m) need finer tiles than z14; max_zoom=15 allows them, and the cap still holds."""
+    cache = Path("/nonexistent")
+    assert terrain.plan_terrain(CRS, XLIM, YLIM, cache).zoom == terrain.MAX_ZOOM == 14
+    assert terrain.plan_terrain(CRS, XLIM, YLIM, cache, 1024).zoom == 14
+    plan = terrain.plan_terrain(CRS, XLIM, YLIM, cache, 1024, max_tiles=256, max_zoom=15)
+    assert plan.zoom == 15 and len(plan.tiles) <= 256
+    capped = terrain.plan_terrain(CRS, XLIM, YLIM, cache, 1024, max_tiles=len(plan.tiles) - 1, max_zoom=15)
+    assert capped.zoom < 15
+
+
+def test_load_terrain_parameters_reach_the_grid_and_its_cache_key(tmp_path: Path) -> None:
+    """Other cells or zoom limits give another grid with its own cache file (no collision)."""
+    low = terrain.plan_terrain(CRS, XLIM, YLIM, tmp_path, CELLS, max_zoom=ZOOM - 1)
+    assert low.zoom == ZOOM - 1
+    for plan in [*(terrain.plan_terrain(CRS, XLIM, YLIM, tmp_path, cells) for cells in (CELLS, 2 * CELLS)), low]:
+        seed_tiles(tmp_path, plan.tiles, _linear)
+
+    default = terrain.load_terrain(CRS, XLIM, YLIM, tmp_path, cells=CELLS, download=False)
+    coarse = terrain.load_terrain(CRS, XLIM, YLIM, tmp_path, cells=CELLS, download=False, max_tiles=64, max_zoom=ZOOM - 1)
+    finer = terrain.load_terrain(CRS, XLIM, YLIM, tmp_path, cells=2 * CELLS, download=False)
+
+    assert (default.zoom, coarse.zoom) == (ZOOM, ZOOM - 1)
+    assert finer.elevation.shape == (2 * CELLS, 3 * CELLS // 2)
+    assert len(list(tmp_path.glob("grid_v1_*.npz"))) == 3
+    nx, ny, _cell = terrain.grid_shape(XLIM, YLIM, CELLS)
+    paths = {
+        terrain._grid_cache_path(tmp_path, CRS, XLIM, YLIM, zoom, x, y)
+        for zoom, x, y in ((ZOOM, nx, ny), (ZOOM - 1, nx, ny), (ZOOM, 2 * nx, 2 * ny))
+    }
+    assert len(paths) == 3
 
 
 def test_missing_tiles_without_download_is_an_error(tmp_path: Path) -> None:

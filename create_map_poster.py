@@ -144,7 +144,7 @@ import zlib
 from concurrent.futures import as_completed
 from datetime import datetime
 from pathlib import Path
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence, Set as AbstractSet
 from typing import TYPE_CHECKING, Any, Literal, NotRequired, ReadOnly, TypedDict, cast, override
 
 # Heavy third-party modules: PEP 810 lazy imports. Each name is imported on its
@@ -2214,6 +2214,7 @@ def render_poster(
     routes: list[NDArray[np.float64]] | None = None,
     terrain_grid: TerrainGrid | None = None,
     contour_interval: float | None = None,
+    dpi: int = 300,
 ) -> None:
     """
     Render a complete map poster (roads, polygon/line layers, typography) from
@@ -2253,6 +2254,7 @@ def render_poster(
             (default) draws no hillshade or contours.
         contour_interval: Contour interval in meters; None picks one from the
             elevation range (terrain.auto_contour_interval).
+        dpi: PNG resolution (default: 300). Ignored for svg and pdf.
     """
     # --svg-layers: gid (SVG group id) and layer label of each artist.
     svg_layers = svg_layers and output_format.lower() == "svg"
@@ -2547,18 +2549,18 @@ def render_poster(
         # get_tightbbox() gives an identical crop for a single draw pass.
         # Calling fig.savefig() directly (instead of plt.savefig()) also
         # avoids pyplot's post-save draw_idle() redraw.
-        fig.set_dpi(300)
+        fig.set_dpi(dpi)
         bbox = fig.get_tightbbox().padded(0.05)
         if mcolors.to_rgba(theme["bg"])[3] == 1.0:
             # Opaque background: every pixel is opaque, so an RGB PNG is lossless.
-            _save_png_rgb(fig, output_file, theme["bg"], bbox, 300)
+            _save_png_rgb(fig, output_file, theme["bg"], bbox, dpi)
         else:
             fig.savefig(
                 output_file,
                 format=fmt,
                 facecolor=theme["bg"],
                 bbox_inches=bbox,
-                dpi=300,
+                dpi=dpi,
                 pil_kwargs={"compress_level": PNG_COMPRESS_LEVEL},
             )
     else:
@@ -2653,6 +2655,7 @@ def _render_worker(
     routes: list[NDArray[np.float64]] | None = None,
     terrain_grid: TerrainGrid | None = None,
     contour_interval: float | None = None,
+    dpi: int = 300,
 ) -> str:
     """
     Module-level worker for ProcessPoolExecutor (--all-themes).
@@ -2700,6 +2703,7 @@ def _render_worker(
         routes=routes,
         terrain_grid=terrain_grid,
         contour_interval=contour_interval,
+        dpi=dpi,
     )
     return output_file
 
@@ -2727,31 +2731,46 @@ def _dry_run_report(
     point: tuple[float, float] | None,
     compensated_dist: float,
     gpx_routes: Sequence[tuple[str, list[NDArray[np.float64]]]] = (),
+    from_max_quality: AbstractSet[str] = frozenset(),
 ) -> None:
     """
     Log what a real run would do, without network access or any writes.
+
+    `from_max_quality` (from _resolve_quality) names the settings that
+    --max-quality set; they are marked "(--max-quality)".
 
     Only file-existence checks on the cache are made (plus reading the small
     cached coordinates entry). `point` is None when the coordinates are neither
     given on the command line nor cached, i.e. a real run would geocode them.
     """
     layers_hash = _layers_config_hash(layers_config)
+
+    def mark(name: str) -> str:
+        return " (--max-quality)" if name in from_max_quality else ""
+
     logger.info("\nDry run: no network access, cache writes or poster writes.")
     logger.info("Cache directory: %s", CACHE_DIR)
     logger.info("Themes (%d): %s", len(themes_to_generate), ", ".join(themes_to_generate))
     logger.info("Poster: %sx%s in, %s, radius %s m (fetch radius %.1f m)", args.width, args.height, args.format, args.distance, compensated_dist)
     logger.info("Layers config hash: %s", layers_hash)
-    logger.info("Road render: %s", args.road_render)
-    logger.info("Road twins: %s", args.road_twins)
+    if args.format == "png":
+        logger.info("PNG resolution: %d dpi%s", args.dpi, mark("dpi"))
+    logger.info("Road render: %s%s", args.road_render, mark("road_render"))
+    logger.info("Road twins: %s%s", args.road_twins, mark("road_twins"))
     logger.info("No text: %s", "yes (attribution only)" if args.no_text else "no")
     for gpx_path, file_routes in gpx_routes:
         logger.info("GPX: %s (%d lines, %d points)", gpx_path, len(file_routes), sum(len(r) for r in file_routes))
     if args.topo:
         logger.info("Topo: on, contour interval %s", f"{args.contour_interval} m" if args.contour_interval else "automatic")
+    if args.topo or args.format == "stl":
+        logger.info(
+            "Elevation grid: %d cells, at most %d tiles, zoom at most %d%s",
+            args.terrain_cells, args.terrain_max_tiles, args.terrain_max_zoom, mark("terrain"),
+        )
     if args.format == "stl":
         logger.info(
-            "3D model: %.1f mm wide, mesh resolution %s mm, base %s mm, z exaggeration %s",
-            args.model_width_mm, args.mesh_resolution_mm, args.base_mm, args.z_exaggeration,
+            "3D model: %.1f mm wide, mesh resolution %s mm%s, base %s mm, z exaggeration %s",
+            args.model_width_mm, args.mesh_resolution_mm, mark("mesh_resolution_mm"), args.base_mm, args.z_exaggeration,
         )
         # The grid depends only on the crop aspect, which is the poster aspect.
         grid = model3d.model_grid((0.0, args.width), (0.0, args.height), args.model_width_mm, args.mesh_resolution_mm)
@@ -2805,7 +2824,9 @@ def _dry_run_report(
             # read: a local azimuthal equidistant CRS gives about the same tiles.
             local_crs = f"+proj=aeqd +lat_0={point[0]} +lon_0={point[1]} +units=m +datum=WGS84"
             xlim, ylim = get_crop_limits(local_crs, point, Figure(figsize=(args.width, args.height)), compensated_dist)
-            plan = terrain.plan_terrain(local_crs, xlim, ylim, CACHE_DIR / "terrain")
+            plan = terrain.plan_terrain(
+                local_crs, xlim, ylim, CACHE_DIR / "terrain", args.terrain_cells, args.terrain_max_tiles, args.terrain_max_zoom
+            )
             logger.info(
                 "Elevation tiles (zoom %d): %d cached, %d would be downloaded",
                 plan.zoom,
@@ -2920,6 +2941,22 @@ STL_Z_EXAGGERATION_RANGE = (0.1, 100.0)
 # Grid vertices at most: about 2 triangles (100 bytes of STL) each.
 STL_MAX_GRID_POINTS = 25_000_000
 
+# --dpi: PNG resolution and its limits.
+DEFAULT_DPI = 300
+DPI_RANGE = (72, 1200)
+# PNG pixels at most (width_in x height_in x dpi^2): about 1.2 GB as an RGBA raster.
+MAX_PNG_PIXELS = 300_000_000
+
+# --max-quality: the defaults it changes (an option given on the command line still wins).
+MAX_QUALITY_DPI = 600
+MAX_QUALITY_ROAD_RENDER: RoadRender = "separate"
+MAX_QUALITY_ROAD_TWINS: RoadTwins = "keep"
+MAX_QUALITY_MESH_RESOLUTION_MM = 0.1
+# Elevation grid for --topo and --format stl: cells along the longer side, tile cap, highest zoom.
+MAX_QUALITY_TERRAIN_CELLS = 1024
+MAX_QUALITY_TERRAIN_MAX_TILES = 256
+MAX_QUALITY_TERRAIN_MAX_ZOOM = 15
+
 
 def _float_in_range(low: float, high: float) -> Callable[[str], float]:
     """argparse type: a float in [low, high]."""
@@ -2931,6 +2968,78 @@ def _float_in_range(low: float, high: float) -> Callable[[str], float]:
             raise argparse.ArgumentTypeError(f"not a number: {value!r}") from None
         if not low <= number <= high:
             raise argparse.ArgumentTypeError(f"must be from {low:g} to {high:g}: {value!r}")
+        return number
+
+    return parse_value
+
+
+def _resolve_quality(args: argparse.Namespace) -> set[str]:
+    """
+    Set the effective values of the options --max-quality changes.
+
+    An option given on the command line (not None) stays as given. Else it
+    takes its --max-quality value with --max-quality, or its normal default.
+    With --topo or --format stl, also sets args.terrain_cells,
+    args.terrain_max_tiles and args.terrain_max_zoom (not command line
+    options; for terrain.load_terrain). Returns the names of the settings
+    that came from --max-quality and apply to this output format ("terrain"
+    for the three terrain values).
+    """
+    stl = args.format == "stl"
+    applies = {"dpi": args.format == "png", "road_render": not stl, "road_twins": not stl, "mesh_resolution_mm": stl}
+    from_max_quality: set[str] = set()
+    for name, default, best in (
+        ("dpi", DEFAULT_DPI, MAX_QUALITY_DPI),
+        ("road_render", "combined", MAX_QUALITY_ROAD_RENDER),
+        ("road_twins", "drop", MAX_QUALITY_ROAD_TWINS),
+        ("mesh_resolution_mm", STL_DEFAULT_RESOLUTION_MM, MAX_QUALITY_MESH_RESOLUTION_MM),
+    ):
+        if getattr(args, name) is None:
+            setattr(args, name, best if args.max_quality else default)
+            if args.max_quality and applies[name]:
+                from_max_quality.add(name)
+    # terrain is a lazy import: read its defaults only when the grid is used.
+    if args.topo or stl:
+        if args.max_quality:
+            args.terrain_cells = MAX_QUALITY_TERRAIN_CELLS
+            args.terrain_max_tiles = MAX_QUALITY_TERRAIN_MAX_TILES
+            args.terrain_max_zoom = MAX_QUALITY_TERRAIN_MAX_ZOOM
+            from_max_quality.add("terrain")
+        else:
+            args.terrain_cells = terrain.TARGET_GRID_CELLS
+            args.terrain_max_tiles = terrain.MAX_TILES
+            args.terrain_max_zoom = terrain.MAX_ZOOM
+    return from_max_quality
+
+
+def _max_quality_summary(args: argparse.Namespace, from_max_quality: AbstractSet[str]) -> str:
+    """The settings --max-quality changed, for the start-up info line ("" if none)."""
+    parts = []
+    if "dpi" in from_max_quality:
+        parts.append(f"--dpi {args.dpi}")
+    if "road_render" in from_max_quality:
+        parts.append(f"--road-render {args.road_render}")
+    if "road_twins" in from_max_quality:
+        parts.append(f"--road-twins {args.road_twins}")
+    if "mesh_resolution_mm" in from_max_quality:
+        parts.append(f"--mesh-resolution-mm {args.mesh_resolution_mm:g}")
+    if "terrain" in from_max_quality:
+        parts.append(
+            f"elevation grid {args.terrain_cells} cells, up to {args.terrain_max_tiles} tiles, zoom {args.terrain_max_zoom}"
+        )
+    return ", ".join(parts)
+
+
+def _int_in_range(low: int, high: int) -> Callable[[str], int]:
+    """argparse type: an int in [low, high]."""
+
+    def parse_value(value: str) -> int:
+        try:
+            number = int(value)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"not an integer: {value!r}") from None
+        if not low <= number <= high:
+            raise argparse.ArgumentTypeError(f"must be from {low} to {high}: {value!r}")
         return number
 
     return parse_value
@@ -3037,19 +3146,17 @@ Examples:
     parser.add_argument(
         "--road-render",
         choices=ROAD_RENDER_MODES,
-        default="combined",
         help=(
             "Road drawing: combined (default; one compound path per road class, minor classes first) "
-            "or separate (one path per road edge, in edge order; slower)"
+            "or separate (one path per road edge, in edge order; slower; the --max-quality default)"
         ),
     )
     parser.add_argument(
         "--road-twins",
         choices=ROAD_TWIN_MODES,
-        default="drop",
         help=(
             "Reverse twin road edges: drop (default; draw each two-way street once, thin roads wider) "
-            "or keep (draw two-way streets once per direction). "
+            "or keep (draw two-way streets once per direction; the --max-quality default). "
             "--road-render separate --road-twins keep gives the output of earlier versions"
         ),
     )
@@ -3104,6 +3211,26 @@ Examples:
         help="Output format for the poster (default: png); stl writes a 3D-printable terrain model of the map area instead",
     )
     parser.add_argument(
+        "--dpi",
+        type=_int_in_range(*DPI_RANGE),
+        metavar="N",
+        help=(
+            f"PNG resolution in dots per inch (default: {DEFAULT_DPI}, {MAX_QUALITY_DPI} with --max-quality; "
+            f"{DPI_RANGE[0]} to {DPI_RANGE[1]}); ignored for svg and pdf"
+        ),
+    )
+    parser.add_argument(
+        "--max-quality",
+        action="store_true",
+        help=(
+            f"Best quality, more time and larger files: changes the defaults to --dpi {MAX_QUALITY_DPI}, "
+            f"--road-render {MAX_QUALITY_ROAD_RENDER}, --road-twins {MAX_QUALITY_ROAD_TWINS}, "
+            f"--mesh-resolution-mm {MAX_QUALITY_MESH_RESOLUTION_MM:g} and a finer elevation grid "
+            f"({MAX_QUALITY_TERRAIN_CELLS} cells, up to {MAX_QUALITY_TERRAIN_MAX_TILES} tiles, zoom {MAX_QUALITY_TERRAIN_MAX_ZOOM}) "
+            "for --topo and --format stl; options you give still win"
+        ),
+    )
+    parser.add_argument(
         "--model-width-mm",
         type=_float_in_range(*STL_WIDTH_MM_RANGE),
         default=STL_DEFAULT_WIDTH_MM,
@@ -3113,9 +3240,11 @@ Examples:
     parser.add_argument(
         "--mesh-resolution-mm",
         type=_float_in_range(*STL_RESOLUTION_MM_RANGE),
-        default=STL_DEFAULT_RESOLUTION_MM,
         metavar="MM",
-        help=f"With --format stl: grid spacing in mm (default: {STL_DEFAULT_RESOLUTION_MM:g}; 0.05 to 2)",
+        help=(
+            f"With --format stl: grid spacing in mm (default: {STL_DEFAULT_RESOLUTION_MM:g}, "
+            f"{MAX_QUALITY_MESH_RESOLUTION_MM:g} with --max-quality; 0.05 to 2)"
+        ),
     )
     parser.add_argument(
         "--base-mm",
@@ -3170,6 +3299,7 @@ Examples:
     )
 
     args = parser.parse_args()
+    from_max_quality = _resolve_quality(args)
     if args.svg_layers and args.format != "svg":
         parser.error("--svg-layers needs --format svg")
     if args.format == "stl":
@@ -3183,6 +3313,16 @@ Examples:
             parser.error(
                 f"the 3D model grid would have {grid_points:,} points (at most {STL_MAX_GRID_POINTS:,}); "
                 "raise --mesh-resolution-mm or lower --model-width-mm"
+                + (f" (--max-quality sets --mesh-resolution-mm {args.mesh_resolution_mm:g})"
+                   if "mesh_resolution_mm" in from_max_quality else "")
+            )
+    if args.format == "png":
+        # Same clamp as below: --width/--height are capped at 20.
+        png_pixels = min(args.width, 20.0) * min(args.height, 20.0) * args.dpi**2
+        if png_pixels > MAX_PNG_PIXELS:
+            parser.error(
+                f"the PNG would have about {png_pixels:,.0f} pixels (at most {MAX_PNG_PIXELS:,}); "
+                "lower --dpi or the poster size"
             )
     configure_logging(args.verbose)
     overpass_fallback.set_primary_url(args.overpass_url)
@@ -3239,6 +3379,8 @@ Examples:
     print("=" * 50)
     print("City Map Poster Generator")
     print("=" * 50)
+    if args.max_quality:
+        logger.info("Max quality: %s", _max_quality_summary(args, from_max_quality) or "no default changed (all options given)")
 
     # Load custom fonts if specified (skipped by --dryrun: it may download)
     custom_fonts = None
@@ -3260,7 +3402,9 @@ Examples:
                 dry_cached = cache_get(_coords_key(args.city, args.country))
                 if dry_cached:
                     dry_point = cast("tuple[float, float]", dry_cached)
-            _dry_run_report(args, themes_to_generate, load_layers_config(), dry_point, compensated_dist, gpx_routes)
+            _dry_run_report(
+                args, themes_to_generate, load_layers_config(), dry_point, compensated_dist, gpx_routes, from_max_quality
+            )
             print("\n" + "=" * 50)
             print("✓ Dry run complete (nothing fetched or written)")
             print("=" * 50)
@@ -3305,7 +3449,10 @@ Examples:
             crop_xlim, crop_ylim = get_crop_limits(
                 prepared["crs"], coords, Figure(figsize=(args.width, args.height)), compensated_dist
             )
-            terrain_grid = terrain.load_terrain(prepared["crs"], crop_xlim, crop_ylim, CACHE_DIR / "terrain")
+            terrain_grid = terrain.load_terrain(
+                prepared["crs"], crop_xlim, crop_ylim, CACHE_DIR / "terrain", args.terrain_cells,
+                max_tiles=args.terrain_max_tiles, max_zoom=args.terrain_max_zoom,
+            )
             logger.info(
                 "✓ Elevation grid ready (zoom %d, %dx%d cells)", terrain_grid.zoom, len(terrain_grid.x), len(terrain_grid.y)
             )
@@ -3377,6 +3524,7 @@ Examples:
                     routes=routes,
                     terrain_grid=terrain_grid,
                     contour_interval=args.contour_interval,
+                    dpi=args.dpi,
                 )
                 logger.info("✓ Rendered %s", output_file)
         elif args.all_themes:
@@ -3418,6 +3566,7 @@ Examples:
                             routes,
                             terrain_grid,
                             args.contour_interval,
+                            args.dpi,
                         )
                     )
 
@@ -3455,6 +3604,7 @@ Examples:
                 routes=routes,
                 terrain_grid=terrain_grid,
                 contour_interval=args.contour_interval,
+                dpi=args.dpi,
             )
 
         print("\n" + "=" * 50)
