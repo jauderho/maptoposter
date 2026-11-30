@@ -598,3 +598,17 @@ def test_fast_hillshade_uses_plain_drawing_only_for_transparent_pixels(
     monkeypatch.setattr(AxesImage, "draw", counting_draw)
     _hillshade_pixels(bg, False, fast=True)
     assert len(calls) == plain_draws
+
+
+@pytest.mark.parametrize(("fmt", "image_marker"), [("svg", b"<image"), ("pdf", b"/Subtype /Image")])
+def test_hillshade_is_drawn_in_vector_output(fmt: str, image_marker: bytes) -> None:
+    """SVG and PDF get the hillshade from the plain AxesImage drawing."""
+    y, x = np.mgrid[0:60, 0:80]
+    elevation = (400.0 * np.exp(-((x - 40) ** 2 + (y - 30) ** 2) / (2 * 12.0**2))).astype(np.float32)
+    grid = terrain.TerrainGrid(elevation=elevation, x=np.linspace(0.0, 790.0, 80), y=np.linspace(0.0, 590.0, 60), zoom=12)
+    fig = Figure(figsize=(3, 2), dpi=100)
+    ax = fig.add_axes((0, 0, 1, 1))
+    cmp._add_terrain_artists(ax, grid, cmp.load_theme("terracotta"), 1.0, None)
+    buf = io.BytesIO()
+    fig.savefig(buf, format=fmt)
+    assert image_marker in buf.getvalue()
