@@ -11,7 +11,7 @@ declaratively in layers.json (falls back to an embedded default if missing).
 Rendering pipeline (for performance):
   1. fetch_layers()        - concurrent network I/O (street network + every configured
                                layer), raw-pickle cached per layer. The street network
-                               is built from the Overpass response by street_network.py
+                               is built from the Overpass response by maptoposter/fetch/street_network.py
                                (no networkx graph).
   2. prepare_render_data()  - theme-independent preprocessing (projection, edge geometry
                                extraction, road classification and reverse twin flags as
@@ -54,7 +54,7 @@ Switches (short forms in parentheses):
   --height (-H) INCHES        Poster height in inches (default: 16, max 20).
   --format (-f) FMT           Output format: png (default), svg, pdf or stl. stl writes a
                               3D-printable terrain model of the map area instead of a
-                              poster (see model3d.py): elevation as for --topo (implied),
+                              poster (see maptoposter/model3d.py): elevation as for --topo (implied),
                               roads and --gpx routes raised, water lowered. The theme,
                               text, --no-text, --road-render, --road-twins and
                               --contour-interval do not change it; --all-themes and
@@ -93,7 +93,7 @@ Switches (short forms in parentheses):
   --overpass-url URL          Primary Overpass API endpoint (default: osmnx's
                               https://overpass-api.de/api). A URL ending in /interpreter
                               is accepted. Fallback endpoints stay in place; see
-                              overpass_fallback.py.
+                              maptoposter/fetch/overpass.py.
   --postpass                  Opt in to Geofabrik Postpass as the last fallback, after
                               every Overpass endpoint failed. Off by default; also
                               MAPTOPOSTER_POSTPASS=1. Respect its terms (README).

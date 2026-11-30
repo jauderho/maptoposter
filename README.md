@@ -62,7 +62,7 @@ pip install -r requirements.txt
 
 ### Generate Poster
 
-If you're using `uv`:
+From a source checkout, with `uv`:
 
 ```bash
 uv run ./create_map_poster.py --city <city> --country <country> [options]
@@ -72,9 +72,16 @@ Otherwise (pip + venv):
 
 ```bash
 python create_map_poster.py --city <city> --country <country> [options]
+python -m maptoposter --city <city> --country <country> [options]
 ```
 
-`python -m maptoposter` and the installed `maptoposter` command take the same options.
+Installed as a package (see [As a command](#as-a-command-uvx)), or run with `uvx`:
+
+```bash
+maptoposter --city <city> --country <country> [options]
+```
+
+All forms take the same options and give the same output. The examples below use `python create_map_poster.py`.
 
 ### Required Options
 
