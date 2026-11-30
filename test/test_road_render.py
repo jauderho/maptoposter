@@ -21,6 +21,7 @@ from maptoposter import prepare
 from maptoposter import road_classes
 from maptoposter import themes as theme_lib
 from maptoposter.render import roads
+from maptoposter.render import svg as render_svg
 
 M, L = int(MplPath.MOVETO), int(MplPath.LINETO)
 
@@ -589,7 +590,7 @@ def test_add_svg_layers_wraps_an_unclipped_image(tmp_path: Path) -> None:
         '  <image id="fade"/>\n  <g clip-path="url(#c)">\n   <image id="clipped"/>\n  </g>\n </g>\n</svg>\n',
         encoding="utf-8",
     )
-    cmp._add_svg_layers(str(out), {"map": "Map", "fade": "Fade", "clipped": "Clipped"})
+    render_svg._add_svg_layers(str(out), {"map": "Map", "fade": "Fade", "clipped": "Clipped"})
     text = out.read_text(encoding="utf-8")
     assert text.startswith('<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape=')
     root = ET.fromstring(text)
