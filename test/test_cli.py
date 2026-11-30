@@ -705,3 +705,64 @@ def test_stl_flags_reject_bad_values(env: _Env, capsys: pytest.CaptureFixture[st
 def test_stl_grid_size_is_capped(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
     assert env.run("-c", "Venice", "-C", "Italy", "-f", "stl", "--dryrun", "--model-width-mm", "1000", "--mesh-resolution-mm", "0.05") == 2
     assert "raise --mesh-resolution-mm" in capsys.readouterr().err
+
+
+# --- --dpi ---
+
+DPI_ARGS = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "-W", "4", "-H", "4")
+
+
+def _png_size(path: Path) -> tuple[int, int]:
+    from PIL import Image
+
+    with Image.open(path) as image:
+        return image.size
+
+
+def _render_png(env: _Env, *args: str) -> tuple[bytes, tuple[int, int]]:
+    """Run the CLI once; return the bytes and pixel size of the one poster, then remove it."""
+    assert env.run(*args) == 0
+    (poster,) = (env.work / "posters").glob("*.png")
+    data, size = poster.read_bytes(), _png_size(poster)
+    poster.unlink()
+    return data, size
+
+
+@pytest.mark.parametrize("value", ["71", "1201", "0", "-300", "300.5", "abc"])
+def test_dpi_rejects_bad_values(env: _Env, capsys: pytest.CaptureFixture[str], value: str) -> None:
+    assert env.run("-c", "Venice", "-C", "Italy", "--dryrun", "--dpi", value) == 2
+    assert "--dpi" in capsys.readouterr().err
+
+
+def test_dpi_pixel_cap_is_a_usage_error(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    env.forbid_network()
+    # 20 x 20 in at 1200 dpi: 576 million pixels.
+    assert env.run("-c", "Venice", "-C", "Italy", "-W", "20", "-H", "20", "--dpi", "1200") == 2
+    assert "lower --dpi or the poster size" in capsys.readouterr().err
+    assert not env.cache.exists()
+    # The cap is for PNG only: svg and pdf ignore --dpi.
+    assert env.run("-c", "Venice", "-C", "Italy", "-W", "20", "-H", "20", "--dpi", "1200", "-f", "svg", "--dryrun") == 0
+    capsys.readouterr()
+
+
+def test_dryrun_reports_dpi(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    env.cache_coordinates()
+    env.forbid_network()
+    assert env.run(*DPI_ARGS, "--dryrun") == 0
+    assert "PNG resolution: 300 dpi\n" in capsys.readouterr().out
+    assert env.run(*DPI_ARGS, "--dryrun", "--dpi", "150") == 0
+    assert "PNG resolution: 150 dpi\n" in capsys.readouterr().out
+
+
+def test_dpi_sets_the_png_size_and_default_is_300(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    """4 x 4 in plus the 0.05 in padding on each side (as in test_golden): 4.1 in x dpi pixels per side."""
+    env.cache_coordinates()
+    env.fake_osm()
+    default, default_size = _render_png(env, *DPI_ARGS)
+    explicit, explicit_size = _render_png(env, *DPI_ARGS, "--dpi", "300")
+    low, low_size = _render_png(env, *DPI_ARGS, "--dpi", "150")
+    capsys.readouterr()
+    assert default_size == explicit_size == (1230, 1230)
+    assert default == explicit
+    assert low_size == (615, 615)
+    assert low != default

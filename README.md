@@ -94,6 +94,7 @@ python create_map_poster.py --city <city> --country <country> [options]
 | **OPTIONAL:** `--all-themes` | | Generate posters for all available themes | |
 | **OPTIONAL:** `--width` | `-W` | Image width in inches | 12 (max: 20) |
 | **OPTIONAL:** `--height` | `-H` | Image height in inches | 16 (max: 20) |
+| **OPTIONAL:** `--dpi` | | PNG resolution in dots per inch (72–1200). Ignored for `svg` and `pdf`. A PNG of more than 300 million pixels (width × height × dpi²) is an error | 300 |
 | **OPTIONAL:** `--format` | `-f` | Output format: `png`, `svg`, `pdf`, or `stl` (a 3D-printable model, see [3D-printable model](#3d-printable-model---format-stl)) | png |
 | **OPTIONAL:** `--model-width-mm` | | With `--format stl`: model width in mm (10–1000). The depth follows the `--width`/`--height` aspect | 150 |
 | **OPTIONAL:** `--mesh-resolution-mm` | | With `--format stl`: grid spacing in mm (0.05–2) | 0.25 |

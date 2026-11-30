@@ -2214,6 +2214,7 @@ def render_poster(
     routes: list[NDArray[np.float64]] | None = None,
     terrain_grid: TerrainGrid | None = None,
     contour_interval: float | None = None,
+    dpi: int = 300,
 ) -> None:
     """
     Render a complete map poster (roads, polygon/line layers, typography) from
@@ -2253,6 +2254,7 @@ def render_poster(
             (default) draws no hillshade or contours.
         contour_interval: Contour interval in meters; None picks one from the
             elevation range (terrain.auto_contour_interval).
+        dpi: PNG resolution (default: 300). Ignored for svg and pdf.
     """
     # --svg-layers: gid (SVG group id) and layer label of each artist.
     svg_layers = svg_layers and output_format.lower() == "svg"
@@ -2547,18 +2549,18 @@ def render_poster(
         # get_tightbbox() gives an identical crop for a single draw pass.
         # Calling fig.savefig() directly (instead of plt.savefig()) also
         # avoids pyplot's post-save draw_idle() redraw.
-        fig.set_dpi(300)
+        fig.set_dpi(dpi)
         bbox = fig.get_tightbbox().padded(0.05)
         if mcolors.to_rgba(theme["bg"])[3] == 1.0:
             # Opaque background: every pixel is opaque, so an RGB PNG is lossless.
-            _save_png_rgb(fig, output_file, theme["bg"], bbox, 300)
+            _save_png_rgb(fig, output_file, theme["bg"], bbox, dpi)
         else:
             fig.savefig(
                 output_file,
                 format=fmt,
                 facecolor=theme["bg"],
                 bbox_inches=bbox,
-                dpi=300,
+                dpi=dpi,
                 pil_kwargs={"compress_level": PNG_COMPRESS_LEVEL},
             )
     else:
@@ -2653,6 +2655,7 @@ def _render_worker(
     routes: list[NDArray[np.float64]] | None = None,
     terrain_grid: TerrainGrid | None = None,
     contour_interval: float | None = None,
+    dpi: int = 300,
 ) -> str:
     """
     Module-level worker for ProcessPoolExecutor (--all-themes).
@@ -2700,6 +2703,7 @@ def _render_worker(
         routes=routes,
         terrain_grid=terrain_grid,
         contour_interval=contour_interval,
+        dpi=dpi,
     )
     return output_file
 
@@ -2741,6 +2745,8 @@ def _dry_run_report(
     logger.info("Themes (%d): %s", len(themes_to_generate), ", ".join(themes_to_generate))
     logger.info("Poster: %sx%s in, %s, radius %s m (fetch radius %.1f m)", args.width, args.height, args.format, args.distance, compensated_dist)
     logger.info("Layers config hash: %s", layers_hash)
+    if args.format == "png":
+        logger.info("PNG resolution: %d dpi", args.dpi)
     logger.info("Road render: %s", args.road_render)
     logger.info("Road twins: %s", args.road_twins)
     logger.info("No text: %s", "yes (attribution only)" if args.no_text else "no")
@@ -2920,6 +2926,12 @@ STL_Z_EXAGGERATION_RANGE = (0.1, 100.0)
 # Grid vertices at most: about 2 triangles (100 bytes of STL) each.
 STL_MAX_GRID_POINTS = 25_000_000
 
+# --dpi: PNG resolution and its limits.
+DEFAULT_DPI = 300
+DPI_RANGE = (72, 1200)
+# PNG pixels at most (width_in x height_in x dpi^2): about 1.2 GB as an RGBA raster.
+MAX_PNG_PIXELS = 300_000_000
+
 
 def _float_in_range(low: float, high: float) -> Callable[[str], float]:
     """argparse type: a float in [low, high]."""
@@ -2931,6 +2943,21 @@ def _float_in_range(low: float, high: float) -> Callable[[str], float]:
             raise argparse.ArgumentTypeError(f"not a number: {value!r}") from None
         if not low <= number <= high:
             raise argparse.ArgumentTypeError(f"must be from {low:g} to {high:g}: {value!r}")
+        return number
+
+    return parse_value
+
+
+def _int_in_range(low: int, high: int) -> Callable[[str], int]:
+    """argparse type: an int in [low, high]."""
+
+    def parse_value(value: str) -> int:
+        try:
+            number = int(value)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"not an integer: {value!r}") from None
+        if not low <= number <= high:
+            raise argparse.ArgumentTypeError(f"must be from {low} to {high}: {value!r}")
         return number
 
     return parse_value
@@ -3104,6 +3131,13 @@ Examples:
         help="Output format for the poster (default: png); stl writes a 3D-printable terrain model of the map area instead",
     )
     parser.add_argument(
+        "--dpi",
+        type=_int_in_range(*DPI_RANGE),
+        default=DEFAULT_DPI,
+        metavar="N",
+        help=f"PNG resolution in dots per inch (default: {DEFAULT_DPI}; {DPI_RANGE[0]} to {DPI_RANGE[1]}); ignored for svg and pdf",
+    )
+    parser.add_argument(
         "--model-width-mm",
         type=_float_in_range(*STL_WIDTH_MM_RANGE),
         default=STL_DEFAULT_WIDTH_MM,
@@ -3183,6 +3217,14 @@ Examples:
             parser.error(
                 f"the 3D model grid would have {grid_points:,} points (at most {STL_MAX_GRID_POINTS:,}); "
                 "raise --mesh-resolution-mm or lower --model-width-mm"
+            )
+    if args.format == "png":
+        # Same clamp as below: --width/--height are capped at 20.
+        png_pixels = min(args.width, 20.0) * min(args.height, 20.0) * args.dpi**2
+        if png_pixels > MAX_PNG_PIXELS:
+            parser.error(
+                f"the PNG would have about {png_pixels:,.0f} pixels (at most {MAX_PNG_PIXELS:,}); "
+                "lower --dpi or the poster size"
             )
     configure_logging(args.verbose)
     overpass_fallback.set_primary_url(args.overpass_url)
@@ -3377,6 +3419,7 @@ Examples:
                     routes=routes,
                     terrain_grid=terrain_grid,
                     contour_interval=args.contour_interval,
+                    dpi=args.dpi,
                 )
                 logger.info("✓ Rendered %s", output_file)
         elif args.all_themes:
@@ -3418,6 +3461,7 @@ Examples:
                             routes,
                             terrain_grid,
                             args.contour_interval,
+                            args.dpi,
                         )
                     )
 
@@ -3455,6 +3499,7 @@ Examples:
                 routes=routes,
                 terrain_grid=terrain_grid,
                 contour_interval=args.contour_interval,
+                dpi=args.dpi,
             )
 
         print("\n" + "=" * 50)
