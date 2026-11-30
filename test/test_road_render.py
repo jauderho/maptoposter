@@ -188,6 +188,35 @@ def test_road_artists_per_mode() -> None:
         assert collection.get_joinstyle() is None and collection.get_capstyle() is None
 
 
+@pytest.mark.parametrize("road_twins", ["keep", "drop"])
+def test_separate_colors_and_widths_per_edge(road_twins: cmp.RoadTwins) -> None:
+    """One color, width and solid dash pattern per drawn edge, from its class, in edge order."""
+    classes = ["primary", "default", "motorway", "residential", "secondary", "tertiary", "primary", "residential"]
+    segments = [_seg((i, 0), (i, 1)) for i in range(len(classes))]
+    segments.append(_seg((3, 1), (3, 0)))  # reverse twin of the residential edge 3
+    classes.append("residential")
+    prepared = _prepared(segments, classes)
+    assert prepared["road_twins"].tolist() == [False] * 8 + [True]
+    theme = cmp.load_theme("noir")
+    fig = Figure()
+    ax = fig.add_axes((0.0, 0.0, 1.0, 1.0))
+    cmp._add_road_artists(ax, prepared, theme, 1.5, "separate", road_twins)
+
+    (collection,) = ax.collections
+    drawn = classes if road_twins == "keep" else classes[:-1]
+    scale = cmp._TWIN_DROP_WIDTH_SCALE if road_twins == "drop" else dict.fromkeys(cmp.ROAD_CLASSES, 1.0)
+    colors = cmp._theme_road_colors(theme)
+    assert isinstance(collection, LineCollection) and collection.get_zorder() == 1
+    assert len(collection.get_paths()) == len(drawn)
+    assert np.array_equal(collection.get_colors(), np.array([mcolors.to_rgba(colors[c]) for c in drawn]))
+    expected_widths = [cmp._BASE_ROAD_WIDTHS[c] * scale[c] * 1.5 for c in drawn]
+    assert np.array_equal(collection.get_linewidth(), expected_widths)
+    # Matplotlib types get_linestyle as a style name; a collection returns (offset, dashes) pairs.
+    assert np.asarray(collection.get_linestyle(), dtype=object).tolist() == [[0.0, None]] * len(drawn)
+    assert np.asarray(collection.get_facecolor()).size == 0
+    assert collection.get_joinstyle() is None and collection.get_capstyle() is None
+
+
 def test_combined_matches_separate_pixels_without_overlaps() -> None:
     """Same width, color, caps, joins and antialiasing: only overlaps may differ."""
     segments = [
