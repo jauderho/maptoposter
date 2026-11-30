@@ -788,17 +788,17 @@ def test_label_hides_user_info() -> None:
 
 
 def test_fetch_layers_installs_the_fallback_for_its_pool(monkeypatch: pytest.MonkeyPatch) -> None:
-    import create_map_poster as cmp
+    from maptoposter.fetch import osm
 
     seen: list[object] = []
 
     def fake_fetch(*_args: object) -> None:
         seen.append(getattr(_overpass._overpass_request, "__self__", None))
 
-    monkeypatch.setattr(cmp, "fetch_streets", fake_fetch)
-    monkeypatch.setattr(cmp, "fetch_features", fake_fetch)
+    monkeypatch.setattr(osm, "fetch_streets", fake_fetch)
+    monkeypatch.setattr(osm, "fetch_features", fake_fetch)
     original = _overpass._overpass_request
-    cmp.fetch_layers((52.52, 13.40), 1000.0, layers_lib.DEFAULT_LAYERS_CONFIG)
+    osm.fetch_layers((52.52, 13.40), 1000.0, layers_lib.DEFAULT_LAYERS_CONFIG)
     assert seen and all(isinstance(fb, of.OverpassFallback) for fb in seen)
     assert len({id(fb) for fb in seen}) == 1, "one runtime (limits, breaker) per run"
     assert _overpass._overpass_request is original

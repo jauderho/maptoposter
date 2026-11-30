@@ -17,6 +17,7 @@ import create_map_poster as cmp
 from maptoposter import cache as pickle_cache
 from maptoposter import config
 from maptoposter import layers as layers_lib
+from maptoposter import road_classes
 from maptoposter import themes as theme_lib
 
 M, L = int(MplPath.MOVETO), int(MplPath.LINETO)
@@ -98,7 +99,7 @@ def test_combined_paths_follow_minor_to_major_order() -> None:
     paths = _paths(segments, list(reversed(order)))
     assert [name for name, _ in paths] == order
     assert order[0] == "default" and order[-1] == "motorway"
-    assert set(order) == set(cmp._BASE_ROAD_WIDTHS)
+    assert set(order) == set(road_classes._BASE_ROAD_WIDTHS)
 
 
 def test_combined_paths_vertex_total_matches_segments() -> None:
@@ -152,7 +153,7 @@ def test_flat_roads_round_trip() -> None:
     coords, offsets, codes = cmp._flat_roads(segments, classes)
     assert coords.dtype == np.float64 and coords.shape == (6, 2) and coords.flags.c_contiguous
     assert offsets.dtype == np.int64 and offsets.tolist() == [0, 3, 3, 4, 6]
-    assert codes.dtype == np.uint8 and [cmp.ROAD_CLASSES[c] for c in codes] == classes
+    assert codes.dtype == np.uint8 and [road_classes.ROAD_CLASSES[c] for c in codes] == classes
     prepared = _prepared(segments, classes)
     got = cmp._road_segments(prepared)
     assert len(got) == 4 and all(np.array_equal(g, s) and g.shape == s.shape for g, s in zip(got, segments))
@@ -186,7 +187,7 @@ def test_road_artists_per_mode() -> None:
     for collection, road_class in zip(collections, ["default", "primary"]):
         assert collection.get_zorder() == 1
         assert np.asarray(collection.get_facecolor()).size == 0
-        assert np.array_equal(collection.get_linewidth(), [cmp._BASE_ROAD_WIDTHS[road_class] * 1.5])
+        assert np.array_equal(collection.get_linewidth(), [road_classes._BASE_ROAD_WIDTHS[road_class] * 1.5])
         edge = collection.get_edgecolor()
         assert np.array_equal(edge, mcolors.to_rgba_array(cmp._theme_road_colors(theme)[road_class]))
         assert collection.get_joinstyle() is None and collection.get_capstyle() is None
@@ -208,12 +209,12 @@ def test_separate_colors_and_widths_per_edge(road_twins: cmp.RoadTwins) -> None:
 
     (collection,) = ax.collections
     drawn = classes if road_twins == "keep" else classes[:-1]
-    scale = cmp._TWIN_DROP_WIDTH_SCALE if road_twins == "drop" else dict.fromkeys(cmp.ROAD_CLASSES, 1.0)
+    scale = cmp._TWIN_DROP_WIDTH_SCALE if road_twins == "drop" else dict.fromkeys(road_classes.ROAD_CLASSES, 1.0)
     colors = cmp._theme_road_colors(theme)
     assert isinstance(collection, LineCollection) and collection.get_zorder() == 1
     assert len(collection.get_paths()) == len(drawn)
     assert np.array_equal(collection.get_colors(), np.array([mcolors.to_rgba(colors[c]) for c in drawn]))
-    expected_widths = [cmp._BASE_ROAD_WIDTHS[c] * scale[c] * 1.5 for c in drawn]
+    expected_widths = [road_classes._BASE_ROAD_WIDTHS[c] * scale[c] * 1.5 for c in drawn]
     assert np.array_equal(collection.get_linewidth(), expected_widths)
     # Matplotlib types get_linestyle as a style name; a collection returns (offset, dashes) pairs.
     assert np.asarray(collection.get_linestyle(), dtype=object).tolist() == [[0.0, None]] * len(drawn)
@@ -454,7 +455,7 @@ def _random_network(seed: int) -> tuple[list[NDArray[np.float64]], list[str]]:
     classes: list[str] = []
     for _ in range(150):
         seg = center + rng.random((int(rng.integers(2, 6)), 2)) * 1000 - 500
-        road_class = cmp.ROAD_CLASSES[int(rng.integers(0, len(cmp.ROAD_CLASSES)))]
+        road_class = road_classes.ROAD_CLASSES[int(rng.integers(0, len(road_classes.ROAD_CLASSES)))]
         segments.append(seg)
         classes.append(road_class)
         if rng.random() < 0.5:
@@ -509,9 +510,9 @@ def test_drop_scales_widths_and_keep_does_not(road_render: cmp.RoadRender) -> No
         cmp._add_road_artists(ax, prepared, theme_lib.load_theme("noir"), 2.0, road_render, twins)
         widths[twins] = [w for c in ax.collections for w in np.asarray(c.get_linewidth()).tolist()]
     # Both modes list the classes in _COMBINED_ROAD_ORDER here (separate: edge order).
-    assert widths["keep"] == [cmp._BASE_ROAD_WIDTHS[c] * 2.0 for c in order]
-    assert widths["drop"] == pytest.approx([cmp._BASE_ROAD_WIDTHS[c] * cmp._TWIN_DROP_WIDTH_SCALE[c] * 2.0 for c in order])
-    assert cmp._TWIN_DROP_WIDTH_SCALE.keys() == cmp._BASE_ROAD_WIDTHS.keys()
+    assert widths["keep"] == [road_classes._BASE_ROAD_WIDTHS[c] * 2.0 for c in order]
+    assert widths["drop"] == pytest.approx([road_classes._BASE_ROAD_WIDTHS[c] * cmp._TWIN_DROP_WIDTH_SCALE[c] * 2.0 for c in order])
+    assert cmp._TWIN_DROP_WIDTH_SCALE.keys() == road_classes._BASE_ROAD_WIDTHS.keys()
     assert [cmp._TWIN_DROP_WIDTH_SCALE[c] for c in order] == [1.18, 1.18, 1.04, 1.04, 1.0, 1.0]
 
 

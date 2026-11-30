@@ -176,7 +176,8 @@ def main(argv: list[str] | None = None) -> int:
                 # Same key as fetch_features; a miss means "no features", no network retry waits.
                 return pickle_cache.cache_get(f"{name}_{pt[0]}_{pt[1]}_{d}_{'_'.join(tags)}")
 
-            setattr(cmp, "fetch_features", cached_only)
+            osm = importlib.import_module("maptoposter.fetch.osm")
+            setattr(osm, "fetch_features", cached_only)
             point = (args.lat, args.lon)
             layers = cmp.load_layers_config()
             theme = cmp.load_theme(args.theme)

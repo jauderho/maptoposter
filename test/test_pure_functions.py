@@ -26,6 +26,7 @@ import create_map_poster as cmp
 from maptoposter import cache as pickle_cache
 from maptoposter import config
 from maptoposter import layers as layers_lib
+from maptoposter import road_classes
 from maptoposter import themes as theme_lib
 
 ROAD_CLASSES = ("motorway", "primary", "secondary", "tertiary", "residential", "default")
@@ -83,19 +84,19 @@ def test_is_latin_script_ratio_090_is_true() -> None:
     ],
 )
 def test_classify_highway_string(tag: str, expected: str) -> None:
-    assert cmp._classify_highway(tag) == expected
+    assert road_classes._classify_highway(tag) == expected
 
 
 def test_classify_highway_list_uses_first_element() -> None:
-    assert cmp._classify_highway(["motorway", "residential"]) == "motorway"
+    assert road_classes._classify_highway(["motorway", "residential"]) == "motorway"
 
 
 def test_classify_highway_empty_list_is_residential() -> None:
-    assert cmp._classify_highway([]) == "residential"
+    assert road_classes._classify_highway([]) == "residential"
 
 
 def test_classify_highway_none_is_residential() -> None:
-    assert cmp._classify_highway(None) == "residential"
+    assert road_classes._classify_highway(None) == "residential"
 
 
 # --- _theme_road_colors ---
@@ -317,7 +318,7 @@ def _segments_via_project_graph(g: nx.MultiDiGraph) -> tuple[list[np.ndarray], l
     for u, v, _k, data in g_proj.edges(keys=True, data=True):
         geom = data.get("geometry")
         segments.append(np.asarray(geom.coords) if geom is not None else np.array([node_coords[u], node_coords[v]]))
-        classes.append(cmp._classify_highway(data.get("highway", "unclassified")))
+        classes.append(road_classes._classify_highway(data.get("highway", "unclassified")))
     return segments, classes, g_proj.graph["crs"]
 
 
@@ -562,7 +563,7 @@ def test_render_poster_png_drops_alpha_only_for_opaque_background(tmp_path: Path
     prepared = cast(cmp.PreparedData, {
         "road_coords": np.array([[0.0, 0.0], [1.0, 1.0]]),
         "road_offsets": np.array([0, 2]),
-        "road_classes": np.array([cmp.ROAD_CLASSES.index("primary")], dtype=np.uint8),
+        "road_classes": np.array([road_classes.ROAD_CLASSES.index("primary")], dtype=np.uint8),
         "road_twins": np.array([False]),
         "polygons": {},
         "lines": {},
@@ -588,7 +589,7 @@ def test_render_poster_no_text(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, 
     prepared = cast(cmp.PreparedData, {
         "road_coords": np.array([[0.0, 0.0], [1.0, 1.0]]),
         "road_offsets": np.array([0, 2]),
-        "road_classes": np.array([cmp.ROAD_CLASSES.index("primary")], dtype=np.uint8),
+        "road_classes": np.array([road_classes.ROAD_CLASSES.index("primary")], dtype=np.uint8),
         "road_twins": np.array([False]),
         "polygons": {},
         "lines": {},

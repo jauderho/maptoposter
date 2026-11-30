@@ -245,7 +245,7 @@ def download_overpass_network(buffered: Polygon) -> list[OverpassResponse]:
     user agent, timeout), rate limiting and osmnx's response cache all behave as
     for ox.graph_from_point. Every response is checked with
     check_overpass_responses. Inside overpass_fallback.installed() (as in
-    create_map_poster.fetch_layers), osmnx's request goes through the fallback
+    fetch.osm.fetch_layers), osmnx's request goes through the fallback
     endpoints; the query and the response cache key stay osmnx's.
 
     Raises:

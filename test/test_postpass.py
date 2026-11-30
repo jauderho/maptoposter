@@ -26,10 +26,11 @@ from requests.structures import CaseInsensitiveDict
 from shapely.geometry import box
 from street_fixture import VENICE_DIST, VENICE_POINT, install_fake_download, load_venice_overpass
 
-import create_map_poster as cmp
 from maptoposter import cache as pickle_cache
 from maptoposter import config
 from maptoposter import layers as layers_lib
+from maptoposter import road_classes
+from maptoposter.fetch import osm
 from maptoposter.fetch import overpass as overpass_fallback
 from maptoposter.fetch import postpass
 from maptoposter.fetch import street_network as sn
@@ -216,8 +217,8 @@ def test_postpass_rows_give_the_same_street_network_as_overpass() -> None:
     assert got_ways == want_ways
 
     polygon, buffered = sn.query_polygons(VENICE_POINT, VENICE_DIST)
-    want = sn.build_street_network([original], buffered, polygon, cmp._highway_rank)
-    got = sn.build_street_network([converted], buffered, polygon, cmp._highway_rank)
+    want = sn.build_street_network([original], buffered, polygon, road_classes._highway_rank)
+    got = sn.build_street_network([converted], buffered, polygon, road_classes._highway_rank)
     for name, value in _arrays(want).items():
         other = _arrays(got)[name]
         assert (np.array_equal(value, other) if isinstance(value, np.ndarray) else value == other), name
@@ -382,8 +383,8 @@ def test_builder_output_matches_overpass_with_coincident_nodes() -> None:
     converted = postpass.overpass_elements(rows)
     assert _elements(converted) == overpass["elements"]
     polygon, buffered = sn.query_polygons((lat0, lon0), 100.0)
-    want = sn.build_street_network([overpass], buffered, polygon, cmp._highway_rank)
-    got = sn.build_street_network([converted], buffered, polygon, cmp._highway_rank)
+    want = sn.build_street_network([overpass], buffered, polygon, road_classes._highway_rank)
+    got = sn.build_street_network([converted], buffered, polygon, road_classes._highway_rank)
     assert want.n_edges > 0
     for name, value in _arrays(want).items():
         other = _arrays(got)[name]
@@ -572,10 +573,10 @@ def test_fetch_features_falls_back_to_postpass_and_caches_like_overpass(
     post = FakePost(lambda _sql: _response(200, _collection(rows)))
     tags: layers_lib.OsmTags = {"leisure": "park"}
 
-    assert cmp.fetch_features(VENICE_POINT, 500.0, tags, "parks") is None, "Postpass off: a failure, as before"
+    assert osm.fetch_features(VENICE_POINT, 500.0, tags, "parks") is None, "Postpass off: a failure, as before"
     postpass.configure(True)
     with postpass.session(VENICE_POINT, 500.0, [tags], client=_client(post)):
-        gdf = cmp.fetch_features(VENICE_POINT, 500.0, tags, "parks")
+        gdf = osm.fetch_features(VENICE_POINT, 500.0, tags, "parks")
     assert gdf is not None and list(gdf.index) == [("way", 1)]
     assert pickle_cache.cache_get(pickle_cache._features_key(VENICE_POINT, 500.0, tags, "parks")) is not None
 
@@ -591,7 +592,7 @@ def test_no_matching_features_never_goes_to_postpass(monkeypatch: pytest.MonkeyP
     post = FakePost(lambda _sql: _response(200, _collection([])))
     postpass.configure(True)
     with postpass.session(VENICE_POINT, 500.0, [{"leisure": "park"}], client=_client(post)):
-        gdf = cmp.fetch_features(VENICE_POINT, 500.0, {"leisure": "park"}, "parks")
+        gdf = osm.fetch_features(VENICE_POINT, 500.0, {"leisure": "park"}, "parks")
     assert gdf is not None and gdf.empty
     assert post.calls == []
 
@@ -605,9 +606,9 @@ def test_street_network_falls_back_to_postpass(monkeypatch: pytest.MonkeyPatch) 
     post = FakePost(lambda _sql: _response(200, _collection(rows)))
     postpass.configure(True)
     with postpass.session(VENICE_POINT, VENICE_DIST, [], client=_client(post)):
-        got = cmp._build_streets(VENICE_POINT, VENICE_DIST)
+        got = osm._build_streets(VENICE_POINT, VENICE_DIST)
     install_fake_download(monkeypatch)
-    want = cmp._build_streets(VENICE_POINT, VENICE_DIST)
+    want = osm._build_streets(VENICE_POINT, VENICE_DIST)
     assert got is not None and want is not None
     assert np.array_equal(got.node_ids, want.node_ids) and np.array_equal(got.edge_coords, want.edge_coords)
     assert len(post.calls) == 1 and "planet_osm_ways" in post.calls[0][1]["data"]

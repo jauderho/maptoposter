@@ -28,6 +28,7 @@ from osmnx._errors import InsufficientResponseError
 from street_fixture import VENICE_DIST, VENICE_POINT, load_venice_overpass
 
 import create_map_poster as cmp
+from maptoposter import road_classes
 from maptoposter.fetch import street_network as sn
 
 type Json = dict[str, Any]
@@ -75,7 +76,7 @@ def run_osmnx(responses: list[Json], point: tuple[float, float] = POINT, dist: f
 def run_builder(responses: list[Json], point: tuple[float, float] = POINT, dist: float = DIST) -> sn.StreetNetwork:
     polygon, buffered = sn.query_polygons(point, dist)
     before = copy.deepcopy(responses)
-    net = sn.build_street_network(responses, buffered, polygon, cmp._highway_rank)
+    net = sn.build_street_network(responses, buffered, polygon, road_classes._highway_rank)
     assert responses == before, "the builder must not modify the responses"
     return net
 
@@ -84,7 +85,7 @@ def expected_highway(osmnx_value: object) -> object:
     """The builder's value for an osmnx edge highway (list = merged mixed values)."""
     if isinstance(osmnx_value, list):
         values: list[str] = osmnx_value
-        return min(values, key=lambda h: (cmp._highway_rank(h), h))
+        return min(values, key=lambda h: (road_classes._highway_rank(h), h))
     return osmnx_value
 
 
@@ -302,7 +303,7 @@ def test_highway_missing_and_mixed_values() -> None:
     ]
     net = check_parity([response(*els)])
     assert "primary" in net.edge_highways()  # residential+primary merged, primary wins
-    assert set(cmp._project_street_network(net)[1]) <= set(cmp._BASE_ROAD_WIDTHS)
+    assert set(cmp._project_street_network(net)[1]) <= set(road_classes._BASE_ROAD_WIDTHS)
 
 
 def test_non_string_highway_tag_is_rejected() -> None:

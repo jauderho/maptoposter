@@ -71,8 +71,10 @@ def _load_venice_overpass() -> dict[str, Any]:
 
 
 def _build_streets() -> street_network.StreetNetwork:
+    from maptoposter import road_classes
+
     polygon, buffered = street_network.query_polygons(VENICE_POINT, FIXTURE_DIST)
-    return street_network.build_street_network([_load_venice_overpass()], buffered, polygon, cmp._highway_rank)
+    return street_network.build_street_network([_load_venice_overpass()], buffered, polygon, road_classes._highway_rank)
 
 
 @contextmanager
@@ -85,6 +87,7 @@ def _cache_dir(path: Path) -> Generator[None]:
 def _build_prepared(streets: street_network.StreetNetwork) -> tuple[str, Any]:
     """(cache key, bundle) of prepare_render_data on the Venice network, with empty layers."""
     from maptoposter import layers as layers_lib
+    from maptoposter.fetch import osm
 
     layers = layers_lib.load_layers_config()
 
@@ -96,7 +99,7 @@ def _build_prepared(streets: street_network.StreetNetwork) -> tuple[str, Any]:
 
     key = pickle_cache._prepared_key(VENICE_POINT, FIXTURE_DIST, FIXTURE_LAYERS_HASH, False)
     with tempfile.TemporaryDirectory(prefix="mtp-fixture-") as scratch, _cache_dir(Path(scratch)):
-        with mock.patch.object(cmp, "fetch_streets", fake_streets), mock.patch.object(cmp, "fetch_features", fake_features):
+        with mock.patch.object(osm, "fetch_streets", fake_streets), mock.patch.object(osm, "fetch_features", fake_features):
             bundle = cmp.prepare_render_data(VENICE_POINT, FIXTURE_DIST, layers)
     return key, bundle
 
