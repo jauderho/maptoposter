@@ -86,7 +86,10 @@ python create_map_poster.py --city <city> --country <country> [options]
 | **OPTIONAL:** `--road-render` | | Road drawing: `combined` (one path per road class) or `separate` (one path per road edge). See [Road Rendering](#road-rendering) | combined |
 | **OPTIONAL:** `--road-twins` | | Two-way streets: `drop` (draw each street once, thin roads slightly wider) or `keep` (draw once per direction). See [Road Rendering](#road-rendering) | drop |
 | **OPTIONAL:** `--verbose` | `-v` | Log DEBUG detail: coordinate source, cache hits/misses, CRS, feature counts, per-stage timings | off |
-| **OPTIONAL:** `--dryrun` | | Validate arguments and report which cache entries exist and what would be fetched or written, then exit. No network access, cache writes, or poster writes | off |
+| **OPTIONAL:** `--overpass-url` | | Primary Overpass API endpoint (a URL ending in `/interpreter` is accepted). The fallback endpoints stay in place. See [Overpass Endpoints](#overpass-endpoints) | `https://overpass-api.de/api` |
+| **OPTIONAL:** `--postpass` | | Opt in to Geofabrik Postpass as the last fallback (also `MAPTOPOSTER_POSTPASS=1`). See [Postpass (opt-in)](#postpass-opt-in) | off |
+| **OPTIONAL:** `--postpass-url` | | Postpass interpreter URL, for example a self-hosted instance. Does not enable Postpass by itself | `https://postpass.geofabrik.de/api/interpreter` |
+| **OPTIONAL:** `--dryrun` | | Validate arguments and report which cache entries exist, what would be fetched or written, the Overpass endpoint order and whether Postpass is on, then exit. No network access, cache writes, or poster writes | off |
 
 ### Multilingual Support - i18n
 
@@ -237,6 +240,47 @@ python create_map_poster.py -c "San Francisco" -C "USA" -t blueprint -d 8000 --o
 
 On first use this downloads a ~800MB global dataset into `cache/` (kept for future runs). The ocean is colored with the theme's `ocean` key, falling back to `water`.
 
+### Overpass Endpoints
+
+Map data comes from the Overpass API. `overpass-api.de` is the primary endpoint. When a request to it fails (connection error, timeout, HTTP 429 or 5xx after one retry, or an error in the response body), the same query goes to the next endpoint:
+
+| Order | Endpoint | Client-side limit | Notes |
+|-------|----------|-------------------|-------|
+| 1 | `overpass-api.de/api` | osmnx `/status` slot check | Primary. Change it with `--overpass-url` |
+| 2 | `ovp.dresel.systems/api…` | 4 parallel per region, `/status` check | Regional data (Europe, North/Central/South America, Asia, Africa, Oceania). Used only when the map area is clearly inside one region. Updated nightly |
+| 3 | `overpass.private.coffee/api` | 3 parallel | |
+| 4 | `api.overpass.ch/v1` | 1 parallel, 30 requests/min | Needs a free API key (see below). Skipped without one |
+
+An empty result is real data and does not fall back. After a hard failure, an endpoint is skipped for the rest of the run. A 429 response waits for its `Retry-After` header. Data from a fallback endpoint is cached like primary data; mirrors can lag the primary by about a day.
+
+To use Overpass.ch, set `OVERPASS_CH_TOKEN` in the environment, or put it in a `.env` file in the working directory (`.env` is in `.gitignore`):
+
+```bash
+OVERPASS_CH_TOKEN=your-api-key
+```
+
+The key is sent only in the `X-API-Key` header. It is never logged or written to the cache. `--dryrun` shows the endpoint order and where the key came from, never the key. `--verbose` logs each request's endpoint, attempt, status and time.
+
+### Postpass (opt-in)
+
+[Postpass](https://github.com/woodpeck/postpass) is a free SQL service for OSM data run by Geofabrik. It is **off by default**. With `--postpass` (or `MAPTOPOSTER_POSTPASS=1`) it becomes the last fallback: it is used only for a download that failed on every Overpass endpoint.
+
+```bash
+python create_map_poster.py -c "Venice" -C "Italy" --postpass
+```
+
+Postpass is a shared, volunteer-run service. Its terms are binding, and this program keeps to them:
+
+- **One request at a time.** No parallel requests: all Postpass requests are serialized process-wide.
+- **Identify your client.** Requests send a maptoposter User-Agent.
+- **Cache the results.** Postpass data goes into the normal `cache/` entries, so a later run does not ask again.
+- **Use the indexes.** Every query filters on the geometry index (`geom && envelope`) first.
+- **No mass-market or default use.** Postpass is opt-in, and it is never the primary source.
+
+Please respect these terms: enable Postpass only when you need it, and do not use it for bulk runs. For heavy use, run your own instance and point `--postpass-url` at it.
+
+On HTTP 429 or 503, Postpass requests wait for `Retry-After` (60 s if absent). After 3 failures in a row, Postpass is not used for the rest of the run. Street networks from Postpass match Overpass node for node (tested on Venice); `postpass.py` lists the rare exceptions. Feature layers (water, parks, rail, ...) come from one combined query per area; a closed way's area/line choice follows Postpass's import rules, which can differ from osmnx's for unusual tags.
+
 ## Road Rendering
 
 Two options control how roads are drawn. The defaults are the fast ones.
@@ -251,6 +295,7 @@ Two options control how roads are drawn. The defaults are the fast ones.
 `--road-render separate --road-twins keep` gives the same output as earlier versions.
 The default poster is not pixel-identical to it: edges blend once where roads meet or cross, and major roads are always on top of minor roads.
 
+## Themes
 
 17 themes available in `themes/` directory:
 
@@ -341,6 +386,8 @@ Themes may additionally style the configurable layers (see [Map Layers](#map-lay
 map_poster/
 ├── create_map_poster.py    # Main script
 ├── font_management.py      # Font loading and Google Fonts integration
+├── overpass_fallback.py    # Overpass fallback endpoints, rate limits, circuit breaker
+├── postpass.py             # Opt-in Geofabrik Postpass fallback (SQL)
 ├── layers.json             # Declarative non-road layer config (tags, colors, z-order)
 ├── themes/                 # Theme JSON files
 ├── scripts/                # Standalone post-processing scripts (glow, band merge)

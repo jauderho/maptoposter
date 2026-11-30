@@ -2,6 +2,9 @@ cache/*
 
 posters/
 
+# Local secrets (OVERPASS_CH_TOKEN)
+.env
+
 # Virtual environments
 env/
 .env/

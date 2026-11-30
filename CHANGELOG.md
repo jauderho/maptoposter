@@ -22,6 +22,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Tokyo (`-d 18000`) render step: about 2.2 s → 0.9 s CPU; warm re-render in total 3.6 s → 1.8 s CPU (with `prepared_v4`)
   - `--road-render separate --road-twins keep` gives the output of earlier versions
 
+- **Overpass fallback endpoints** - `overpass-api.de` stays the primary; failed requests go to `ovp.dresel.systems` (regional), `overpass.private.coffee` and `api.overpass.ch` (with `OVERPASS_CH_TOKEN`)
+  - Per-endpoint concurrency and rate limits, `Retry-After` backoff, and a circuit breaker per run
+  - `--overpass-url` sets the primary endpoint; `--dryrun` reports the endpoint order
+  - Overpass responses and osmnx cache files are decoded and written with `msgspec` (new dependency)
+    - Same cache file, `use_cache` and remark rules as osmnx; osmnx reads the files
+    - Cache files are compact UTF-8 JSON, not byte-identical to osmnx's `json.dumps` output (Tokyo streets: 48.62 MB → 43.26 MB)
+    - A cache file that msgspec cannot decode is read with `json`, as osmnx does; a corrupt file still fails as in osmnx
+    - A response that is not UTF-8 or holds `NaN`/`Infinity` is now not a complete result and goes to the next endpoint
+- **Geofabrik Postpass as an opt-in last fallback** (`--postpass`, `MAPTOPOSTER_POSTPASS=1`, `--postpass-url`)
+  - Off by default; used only after every Overpass endpoint failed
+  - One request at a time, its own User-Agent, index-first queries, results in the normal caches
+  - Street networks are built from the same node ids as Overpass data; feature layers come from one combined query per area
+
 ### Fixed
 - **Z-order bug** - Roads now render above parks and water features (fixes [#39](https://github.com/originalankur/maptoposter/issues/39), relates to [PR #42](https://github.com/originalankur/maptoposter/pull/42))
   - Water layer: `zorder=1` → `zorder=0.5`
@@ -46,6 +59,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Falls back to `osmnx.graph_from_point` with a warning if osmnx is not 2.2.x or networkx is not 3.7.x, if osmnx lacks a private function or setting that the builder uses, or if the builder fails with an internal error
   - A partial Overpass response (with a `remark`) is now an error and is not cached; so is an element with a wrongly typed id, coordinate or node list
   - An unreadable street network cache file is ignored with a warning and fetched again
+- Removed unused `pytz`, `six` and `scipy` pins; no dependency requires them on Python 3.15
+- CI uses `actions/checkout@v7` and `astral-sh/setup-uv@v10`, and installs the locked environment with `uv sync --locked --all-groups` instead of pip
+  - Lint and type-check tools (flake8, pylint, mypy, ty, types-requests) are in a locked `lint` dependency group
+  - pip-audit checks the exported, hashed lock file
+- Dependabot (`.github/dependabot.yml`) updates the uv dependencies and GitHub Actions weekly; Python releases must be at least 2 days old
+  - `[tool.uv] exclude-newer = "2 days"` applies the same 2-day gate to `uv lock` and keeps `uv.lock` valid with or without a user uv config
+- Dependencies use version ranges instead of exact pins, so minor and patch releases install automatically
+  - Packages at 1.0 or later: `>=X.Y.Z,<X+1` (for example `matplotlib>=3.11.2,<4`)
+  - 0.x packages: patch releases only, `>=0.Y.Z,<0.(Y+1)` (for example `pyogrio>=0.13.0,<0.14`)
+  - Calendar-versioned `certifi` and `tzdata`: no upper bound
+  - `uv.lock` still pins exact versions for reproducible local installs
 
 ---
 

@@ -110,6 +110,58 @@ def test_dryrun_with_cached_coordinates_writes_nothing(env: _Env, capsys: pytest
     assert env.snapshot() == before
 
 
+def test_dryrun_reports_the_overpass_endpoint_order(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    env.cache_coordinates()
+    env.forbid_network()
+    env.monkeypatch.delenv("OVERPASS_CH_TOKEN", raising=False)
+
+    assert env.run("-c", "Venice", "-C", "Italy", "-d", "2000", "--dryrun") == 0
+    assert (
+        "Overpass endpoints: overpass-api.de/api, ovp.dresel.systems/api (Europe), overpass.private.coffee/api; "
+        "skipped: api.overpass.ch/v1 (OVERPASS_CH_TOKEN not set)\n"
+    ) in capsys.readouterr().out
+
+    token = "tok-cli-SECRET-987"
+    (env.work / ".env").write_text(f"OVERPASS_CH_TOKEN='{token}'\n", encoding="utf-8")
+    before = env.snapshot()
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "--dryrun", "--verbose")
+    assert env.run(*args, "--overpass-url", "https://example.test/api/interpreter") == 0
+    out = capsys.readouterr().out
+    assert (
+        "Overpass endpoints: example.test/api, ovp.dresel.systems/api (Europe), overpass.private.coffee/api, "
+        "api.overpass.ch/v1 (token from .env)\n"
+    ) in out
+    assert token not in out
+    assert env.snapshot() == before
+
+    assert env.run(*args) == 0, "the override does not outlive its run"
+    assert "Overpass endpoints: overpass-api.de/api," in capsys.readouterr().out
+
+
+def test_dryrun_reports_postpass_opt_in(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    env.cache_coordinates()
+    env.forbid_network()
+    env.monkeypatch.delenv("MAPTOPOSTER_POSTPASS", raising=False)
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "--dryrun")
+
+    assert env.run(*args) == 0
+    assert "Postpass: off (opt-in: --postpass or MAPTOPOSTER_POSTPASS=1)\n" in capsys.readouterr().out
+    assert env.run(*args, "--postpass") == 0
+    on = "Postpass: on, last fallback after the Overpass endpoints: postpass.geofabrik.de/api/interpreter (one request at a time)\n"
+    assert on in capsys.readouterr().out
+    assert env.run(*args, "--postpass-url", "https://pp.example.test/api/interpreter") == 0
+    assert "Postpass: off" in capsys.readouterr().out, "--postpass-url alone does not enable it"
+    env.monkeypatch.setenv("MAPTOPOSTER_POSTPASS", "1")
+    assert env.run(*args, "--postpass-url", "https://pp.example.test/api/interpreter") == 0
+    assert "Postpass: on, last fallback after the Overpass endpoints: pp.example.test/api/interpreter" in capsys.readouterr().out
+    assert env.run("-c", "Venice", "-C", "Italy", "--dryrun", "--postpass-url", "nope") == 2
+
+
+def test_invalid_overpass_url_is_a_usage_error(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    assert env.run("-c", "Venice", "-C", "Italy", "--dryrun", "--overpass-url", "ftp://example.test") == 2
+    assert "--overpass-url" in capsys.readouterr().err
+
+
 def test_dryrun_without_cached_coordinates_does_not_geocode(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
     env.forbid_network()
     before = env.snapshot()
