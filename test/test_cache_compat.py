@@ -19,7 +19,8 @@ from typing import Any
 import numpy as np
 import pytest
 
-import create_map_poster as cmp
+from maptoposter import cache as pickle_cache
+from maptoposter import config
 from maptoposter.fetch import street_network
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -48,7 +49,7 @@ def fixture_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     """A tmp copy of the fixture dir as the cache dir."""
     cache = tmp_path / "cache"
     shutil.copytree(FIXTURE_DIR, cache)
-    monkeypatch.setattr(cmp, "CACHE_DIR", cache)
+    monkeypatch.setattr(config, "CACHE_DIR", cache)
     return cache
 
 
@@ -82,24 +83,24 @@ def _assert_equal(got: object, want: object, where: str) -> None:
 
 
 def test_fixture_has_every_entry(fixture_cache: Path, expected: dict[str, object]) -> None:
-    assert sorted(p.name for p in fixture_cache.glob("*.pkl")) == sorted(Path(cmp._cache_path(k)).name for k in expected)
+    assert sorted(p.name for p in fixture_cache.glob("*.pkl")) == sorted(Path(pickle_cache._cache_path(k)).name for k in expected)
 
 
 def test_every_entry_loads_and_matches(fixture_cache: Path, expected: dict[str, object]) -> None:
     for key, want in expected.items():
-        got = cmp.cache_get(key)
+        got = pickle_cache.cache_get(key)
         assert got is not None, key
-        _assert_equal(got, want, cmp._cache_kind(key))
+        _assert_equal(got, want, pickle_cache._cache_kind(key))
 
 
 def test_coordinates_entry(fixture_cache: Path) -> None:
-    got = cmp.cache_get(cmp._coords_key("Venice", "Italy"))
+    got = pickle_cache.cache_get(pickle_cache._coords_key("Venice", "Italy"))
     assert got == (45.4371908, 12.3345898)
 
 
 def test_street_network_entry(fixture_cache: Path, expected: dict[str, object]) -> None:
     key = next(k for k, v in expected.items() if isinstance(v, street_network.StreetNetwork))
-    got: Any = cmp.cache_get(key)
+    got: Any = pickle_cache.cache_get(key)
     assert isinstance(got, street_network.StreetNetwork)
     assert got.n_nodes > 0
     assert got.n_edges > 0
@@ -107,8 +108,8 @@ def test_street_network_entry(fixture_cache: Path, expected: dict[str, object]) 
 
 
 def test_prepared_entry(fixture_cache: Path, expected: dict[str, object]) -> None:
-    key = next(k for k in expected if k.startswith(cmp.PREPARED_CACHE_VERSION))
-    got: Any = cmp.cache_get(key)
+    key = next(k for k in expected if k.startswith(pickle_cache.PREPARED_CACHE_VERSION))
+    got: Any = pickle_cache.cache_get(key)
     assert set(got) == {"road_coords", "road_offsets", "road_classes", "road_twins", "polygons", "lines", "crs"}
     assert len(got["road_classes"]) > 0
     assert int(got["road_offsets"][-1]) == len(got["road_coords"])

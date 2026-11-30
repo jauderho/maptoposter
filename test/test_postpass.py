@@ -27,6 +27,8 @@ from shapely.geometry import box
 from street_fixture import VENICE_DIST, VENICE_POINT, install_fake_download, load_venice_overpass
 
 import create_map_poster as cmp
+from maptoposter import cache as pickle_cache
+from maptoposter import config
 from maptoposter.fetch import overpass as overpass_fallback
 from maptoposter.fetch import postpass
 from maptoposter.fetch import street_network as sn
@@ -558,7 +560,7 @@ def test_off_by_default() -> None:
 def test_fetch_features_falls_back_to_postpass_and_caches_like_overpass(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
-    monkeypatch.setattr(cmp, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(config, "CACHE_DIR", tmp_path)
     monkeypatch.setattr(time, "sleep", lambda _s: None)
 
     def overpass_down(*_a: object, **_k: object) -> gpd.GeoDataFrame:
@@ -574,11 +576,11 @@ def test_fetch_features_falls_back_to_postpass_and_caches_like_overpass(
     with postpass.session(VENICE_POINT, 500.0, [tags], client=_client(post)):
         gdf = cmp.fetch_features(VENICE_POINT, 500.0, tags, "parks")
     assert gdf is not None and list(gdf.index) == [("way", 1)]
-    assert cmp.cache_get(cmp._features_key(VENICE_POINT, 500.0, tags, "parks")) is not None
+    assert pickle_cache.cache_get(pickle_cache._features_key(VENICE_POINT, 500.0, tags, "parks")) is not None
 
 
 def test_no_matching_features_never_goes_to_postpass(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
-    monkeypatch.setattr(cmp, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(config, "CACHE_DIR", tmp_path)
     monkeypatch.setattr(time, "sleep", lambda _s: None)
 
     def empty(*_a: object, **_k: object) -> gpd.GeoDataFrame:

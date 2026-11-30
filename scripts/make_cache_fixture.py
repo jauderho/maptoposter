@@ -44,6 +44,8 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 import create_map_poster as cmp  # noqa: E402
+from maptoposter import cache as pickle_cache  # noqa: E402
+from maptoposter import config  # noqa: E402
 from maptoposter.fetch import street_network  # noqa: E402
 
 STREET_FIXTURE = REPO_ROOT / "test" / "street_fixture.py"
@@ -76,7 +78,7 @@ def _build_streets() -> street_network.StreetNetwork:
 @contextmanager
 def _cache_dir(path: Path) -> Generator[None]:
     """Point the program's cache at `path` for the block."""
-    with mock.patch.object(cmp, "CACHE_DIR", path):
+    with mock.patch.object(config, "CACHE_DIR", path):
         yield
 
 
@@ -90,7 +92,7 @@ def _build_prepared(streets: street_network.StreetNetwork) -> tuple[str, Any]:
     def fake_features(point: tuple[float, float], dist: float, tags: dict[str, Any], name: str) -> gpd.GeoDataFrame:
         return gpd.GeoDataFrame(geometry=[], crs="EPSG:4326")
 
-    key = cmp._prepared_key(VENICE_POINT, FIXTURE_DIST, FIXTURE_LAYERS_HASH, False)
+    key = pickle_cache._prepared_key(VENICE_POINT, FIXTURE_DIST, FIXTURE_LAYERS_HASH, False)
     with tempfile.TemporaryDirectory(prefix="mtp-fixture-") as scratch, _cache_dir(Path(scratch)):
         with mock.patch.object(cmp, "fetch_streets", fake_streets), mock.patch.object(cmp, "fetch_features", fake_features):
             bundle = cmp.prepare_render_data(VENICE_POINT, FIXTURE_DIST, layers)
@@ -102,23 +104,23 @@ def build_entries() -> dict[str, object]:
     streets = _build_streets()
     prepared_key, bundle = _build_prepared(streets)
     return {
-        cmp._coords_key(CITY, COUNTRY): COORDS_VALUE,
-        cmp._streets_key(VENICE_POINT, FIXTURE_DIST): streets,
+        pickle_cache._coords_key(CITY, COUNTRY): COORDS_VALUE,
+        pickle_cache._streets_key(VENICE_POINT, FIXTURE_DIST): streets,
         prepared_key: bundle,
     }
 
 
 def write_fixture(out_dir: Path, *, dryrun: bool, verbose: bool) -> list[Path]:
-    """Write every entry into out_dir through cmp.cache_set; return the paths."""
+    """Write every entry into out_dir through pickle_cache.cache_set; return the paths."""
     entries = build_entries()
     written: list[Path] = []
     with _cache_dir(out_dir):
         for key, value in entries.items():
-            path = Path(cmp._cache_path(key))
+            path = Path(pickle_cache._cache_path(key))
             if dryrun:
                 print(f"would write {path} ({type(value).__module__}.{type(value).__qualname__})")
             else:
-                cmp.cache_set(key, value)
+                pickle_cache.cache_set(key, value)
                 if verbose:
                     print(f"wrote {path} ({path.stat().st_size} bytes)")
             written.append(path)

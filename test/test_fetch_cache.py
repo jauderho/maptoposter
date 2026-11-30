@@ -23,6 +23,8 @@ from shapely.geometry import Point
 from street_fixture import install_fake_download
 
 import create_map_poster as cmp
+from maptoposter import cache as pickle_cache
+from maptoposter import config
 from maptoposter.fetch import street_network
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -60,7 +62,7 @@ def _no_sleep(_seconds: float) -> None:
 
 @pytest.fixture
 def cache_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    monkeypatch.setattr(cmp, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(config, "CACHE_DIR", tmp_path)
     monkeypatch.setattr(time, "sleep", _no_sleep)
     return tmp_path
 
@@ -77,7 +79,7 @@ def test_empty_result_is_cached(monkeypatch: pytest.MonkeyPatch, cache_dir: Path
     assert isinstance(first, gpd.GeoDataFrame)
     assert first.empty
     assert first.crs == "EPSG:4326"
-    assert os.path.exists(cmp._cache_path(RAW_KEY))
+    assert os.path.exists(pickle_cache._cache_path(RAW_KEY))
 
     second = cmp.fetch_features(POINT, DIST, TAGS, NAME)
     assert isinstance(second, gpd.GeoDataFrame)
@@ -90,7 +92,7 @@ def test_malformed_response_is_not_cached(monkeypatch: pytest.MonkeyPatch, cache
     _install_fetcher(monkeypatch, fetcher)
 
     assert cmp.fetch_features(POINT, DIST, TAGS, NAME) is None
-    assert not os.path.exists(cmp._cache_path(RAW_KEY))
+    assert not os.path.exists(pickle_cache._cache_path(RAW_KEY))
     assert cmp.fetch_features(POINT, DIST, TAGS, NAME) is None
     assert fetcher.calls == 2
 
@@ -100,7 +102,7 @@ def test_real_failure_is_not_cached(monkeypatch: pytest.MonkeyPatch, cache_dir: 
     _install_fetcher(monkeypatch, fetcher)
 
     assert cmp.fetch_features(POINT, DIST, TAGS, NAME) is None
-    assert not os.path.exists(cmp._cache_path(RAW_KEY))
+    assert not os.path.exists(pickle_cache._cache_path(RAW_KEY))
     assert cmp.fetch_features(POINT, DIST, TAGS, NAME) is None
     assert fetcher.calls == 2
 
@@ -111,7 +113,7 @@ def test_success_is_cached(monkeypatch: pytest.MonkeyPatch, cache_dir: Path) -> 
     _install_fetcher(monkeypatch, fetcher)
 
     assert cmp.fetch_features(POINT, DIST, TAGS, NAME) is data
-    assert os.path.exists(cmp._cache_path(RAW_KEY))
+    assert os.path.exists(pickle_cache._cache_path(RAW_KEY))
     cached = cmp.fetch_features(POINT, DIST, TAGS, NAME)
     assert cached is not None
     assert data is not None
@@ -120,7 +122,7 @@ def test_success_is_cached(monkeypatch: pytest.MonkeyPatch, cache_dir: Path) -> 
 
 
 def _prepared_files(cache_dir: Path) -> list[Path]:
-    return sorted(cache_dir.glob(f"{cmp.PREPARED_CACHE_VERSION}_*.pkl"))
+    return sorted(cache_dir.glob(f"{pickle_cache.PREPARED_CACHE_VERSION}_*.pkl"))
 
 
 def _patch_prepare_inputs(monkeypatch: pytest.MonkeyPatch, failed: set[str]) -> None:
@@ -183,6 +185,7 @@ def test_all_themes_renders_when_layer_failed(
     shutil.copyfile(REPO_ROOT / "layers.json", work / "layers.json")
     cache = tmp_path / "cache"
     monkeypatch.setenv("CACHE_DIR", str(cache))
+    monkeypatch.setattr(config, "CACHE_DIR", cache)
     monkeypatch.chdir(work)
     monkeypatch.setattr(time, "sleep", _no_sleep)
 
@@ -208,7 +211,7 @@ def test_all_themes_renders_when_layer_failed(
     assert "sequentially" in out
     themes = cmp.get_available_themes()
     assert len(list((work / "posters").glob("*.png"))) == len(themes)
-    assert list(cache.glob(f"{cmp.PREPARED_CACHE_VERSION}_*.pkl")) == []
+    assert list(cache.glob(f"{pickle_cache.PREPARED_CACHE_VERSION}_*.pkl")) == []
 
 
 # --- street network cache (fetch_streets) ---
@@ -227,8 +230,8 @@ def test_streets_are_built_then_read_from_cache(monkeypatch: pytest.MonkeyPatch,
 
     first = cmp.fetch_streets(POINT, DIST)
     assert isinstance(first, street_network.StreetNetwork)
-    assert os.path.exists(cmp._cache_path(STREETS_KEY))
-    assert not os.path.exists(cmp._cache_path(GRAPH_KEY))
+    assert os.path.exists(pickle_cache._cache_path(STREETS_KEY))
+    assert not os.path.exists(pickle_cache._cache_path(GRAPH_KEY))
 
     second = cmp.fetch_streets(POINT, DIST)
     assert isinstance(second, street_network.StreetNetwork)
@@ -239,7 +242,7 @@ def test_streets_are_built_then_read_from_cache(monkeypatch: pytest.MonkeyPatch,
 
 def test_legacy_graph_pickle_is_used_without_fetch(monkeypatch: pytest.MonkeyPatch, cache_dir: Path) -> None:
     graph: nx.MultiDiGraph = ox.load_graphml(GRAPH_FIXTURE)
-    cmp.cache_set(GRAPH_KEY, graph)
+    pickle_cache.cache_set(GRAPH_KEY, graph)
     download = install_fake_download(monkeypatch)
     monkeypatch.setattr(ox, "graph_from_point", _refuse_graph_from_point)
 
@@ -248,7 +251,7 @@ def test_legacy_graph_pickle_is_used_without_fetch(monkeypatch: pytest.MonkeyPat
     assert isinstance(streets, nx.MultiDiGraph)
     assert len(streets.edges) == len(graph.edges)
     assert download.calls == 0
-    assert not os.path.exists(cmp._cache_path(STREETS_KEY))
+    assert not os.path.exists(pickle_cache._cache_path(STREETS_KEY))
 
 
 def test_fallback_to_graph_from_point_without_private_api(
@@ -268,8 +271,8 @@ def test_fallback_to_graph_from_point_without_private_api(
 
     assert streets is graph
     assert calls == [POINT]
-    assert os.path.exists(cmp._cache_path(GRAPH_KEY))
-    assert not os.path.exists(cmp._cache_path(STREETS_KEY))
+    assert os.path.exists(pickle_cache._cache_path(GRAPH_KEY))
+    assert not os.path.exists(pickle_cache._cache_path(STREETS_KEY))
     assert "builder unavailable" in capsys.readouterr().out
 
 
@@ -301,7 +304,7 @@ def test_prepare_from_streets_matches_legacy_graph(monkeypatch: pytest.MonkeyPat
     for f in cache_dir.iterdir():
         f.unlink()
     graph: nx.MultiDiGraph = ox.load_graphml(GRAPH_FIXTURE)
-    cmp.cache_set(GRAPH_KEY, graph)
+    pickle_cache.cache_set(GRAPH_KEY, graph)
     legacy = cmp.prepare_render_data(POINT, DIST, layers)
 
     assert built["crs"] == legacy["crs"]
@@ -362,7 +365,7 @@ def test_unverified_osmnx_version_falls_back_to_graph_from_point(
 def test_corrupt_street_cache_is_a_miss(
     monkeypatch: pytest.MonkeyPatch, cache_dir: Path, capsys: pytest.CaptureFixture[str], key: str
 ) -> None:
-    Path(cmp._cache_path(key)).write_bytes(b"not a pickle")
+    Path(pickle_cache._cache_path(key)).write_bytes(b"not a pickle")
     download = install_fake_download(monkeypatch)
     monkeypatch.setattr(ox, "graph_from_point", _refuse_graph_from_point)
 
@@ -370,7 +373,7 @@ def test_corrupt_street_cache_is_a_miss(
 
     assert isinstance(streets, street_network.StreetNetwork)
     assert download.calls == 1
-    assert isinstance(cmp.cache_get(STREETS_KEY), street_network.StreetNetwork)
+    assert isinstance(pickle_cache.cache_get(STREETS_KEY), street_network.StreetNetwork)
     out = capsys.readouterr().out
     assert "Ignoring an unreadable street network cache" in out
     assert str(POINT[0]) not in out
@@ -395,8 +398,8 @@ def test_unexpected_builder_error_falls_back_to_graph_from_point(
 
     assert cmp.fetch_streets(POINT, DIST) is graph
     assert download.calls == 1 and calls == [POINT]
-    assert os.path.exists(cmp._cache_path(GRAPH_KEY))
-    assert not os.path.exists(cmp._cache_path(STREETS_KEY))
+    assert os.path.exists(pickle_cache._cache_path(GRAPH_KEY))
+    assert not os.path.exists(pickle_cache._cache_path(STREETS_KEY))
     out = capsys.readouterr().out
     assert "IndexError: internal builder bug" in out and "osmnx.graph_from_point" in out
 
@@ -441,25 +444,25 @@ class _Unpicklable:
 
 
 def test_cache_set_failure_keeps_old_entry_and_leaves_no_partial_file(cache_dir: Path) -> None:
-    cmp.cache_set(RAW_KEY, "old value")
-    entry = Path(cmp._cache_path(RAW_KEY))
+    pickle_cache.cache_set(RAW_KEY, "old value")
+    entry = Path(pickle_cache._cache_path(RAW_KEY))
     old_bytes = entry.read_bytes()
 
     # 1 MB first, so the pickler has already written frames when it fails.
-    with pytest.raises(cmp.CacheError, match="Cache write failed"):
-        cmp.cache_set(RAW_KEY, [b"x" * 1_000_000, _Unpicklable()])
+    with pytest.raises(pickle_cache.CacheError, match="Cache write failed"):
+        pickle_cache.cache_set(RAW_KEY, [b"x" * 1_000_000, _Unpicklable()])
 
     assert entry.read_bytes() == old_bytes
-    assert cmp.cache_get(RAW_KEY) == "old value"
+    assert pickle_cache.cache_get(RAW_KEY) == "old value"
     assert sorted(p.name for p in cache_dir.iterdir()) == [entry.name]
 
 
 def test_cache_set_failure_on_new_key_leaves_no_file(cache_dir: Path) -> None:
-    with pytest.raises(cmp.CacheError):
-        cmp.cache_set(RAW_KEY, [b"x" * 1_000_000, _Unpicklable()])
+    with pytest.raises(pickle_cache.CacheError):
+        pickle_cache.cache_set(RAW_KEY, [b"x" * 1_000_000, _Unpicklable()])
 
     assert list(cache_dir.iterdir()) == []
-    assert cmp.cache_get(RAW_KEY) is None
+    assert pickle_cache.cache_get(RAW_KEY) is None
 
 
 def test_cache_set_interrupt_leaves_no_partial_file(monkeypatch: pytest.MonkeyPatch, cache_dir: Path) -> None:
@@ -471,14 +474,14 @@ def test_cache_set_interrupt_leaves_no_partial_file(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(pickle, "dump", interrupted_dump)
     with pytest.raises(KeyboardInterrupt):
-        cmp.cache_set(RAW_KEY, "value")
+        pickle_cache.cache_set(RAW_KEY, "value")
 
     assert list(cache_dir.iterdir()) == []
 
 
 def test_cache_set_replaces_entry_and_leaves_no_temporary_file(cache_dir: Path) -> None:
-    cmp.cache_set(RAW_KEY, "first")
-    cmp.cache_set(RAW_KEY, "second")
+    pickle_cache.cache_set(RAW_KEY, "first")
+    pickle_cache.cache_set(RAW_KEY, "second")
 
-    assert cmp.cache_get(RAW_KEY) == "second"
-    assert [p.name for p in cache_dir.iterdir()] == [Path(cmp._cache_path(RAW_KEY)).name]
+    assert pickle_cache.cache_get(RAW_KEY) == "second"
+    assert [p.name for p in cache_dir.iterdir()] == [Path(pickle_cache._cache_path(RAW_KEY)).name]

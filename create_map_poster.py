@@ -133,7 +133,6 @@ import json
 import logging
 import math
 import os
-import pickle
 import shutil
 import struct
 import sys
@@ -172,6 +171,21 @@ lazy import xml.etree.ElementTree as ET
 lazy from maptoposter import terrain
 # --format stl only: the 3D-printable terrain model.
 lazy from maptoposter import model3d
+
+from maptoposter import config
+from maptoposter.cache import (
+    CacheError,
+    _cache_kind,
+    _cache_path,
+    _coords_key,
+    _features_key,
+    _graph_key,
+    _prepared_key,
+    _streets_key,
+    cache_get,
+    cache_set,
+)
+from maptoposter.log import _init_worker_logging, configure_logging
 
 import matplotlib
 
@@ -216,66 +230,10 @@ if TYPE_CHECKING:
     from maptoposter.terrain import TerrainGrid
 
 
-logger = logging.getLogger(__name__)
+# A fixed name, not __name__: maptoposter.log configures this logger by name,
+# also when this file runs as __main__ (or __mp_main__ in a spawned worker).
+logger = logging.getLogger("create_map_poster")
 
-_LOG_HANDLER_NAME = "maptoposter-stdout"
-
-
-class _StdoutHandler(logging.Handler):
-    """
-    Log handler that writes the bare message to the *current* sys.stdout.
-
-    sys.stdout is looked up on every emit (not captured at construction), so it
-    keeps working when a caller (pytest capsys, contextlib.redirect_stdout)
-    swaps sys.stdout after logging was configured.
-    """
-
-    @override
-    def emit(self, record: logging.LogRecord) -> None:
-        try:
-            sys.stdout.write(self.format(record) + "\n")
-            sys.stdout.flush()
-        except Exception:
-            self.handleError(record)
-
-
-def configure_logging(verbose: bool = False) -> None:
-    """
-    Send this program's log records (this module's, font_management's, overpass_fallback's, postpass's and terrain's) to stdout.
-
-    Call only from an entry point (the __main__ block, a worker-process
-    initializer, a test fixture); importing this module never configures logging.
-    Attaches one "%(message)s" handler to the two program loggers only, never to
-    the root logger, so third-party libraries (matplotlib, urllib3, osmnx) stay
-    quiet even with verbose=True. Idempotent: replaces a previous handler.
-
-    Args:
-        verbose: DEBUG level when True, INFO otherwise.
-    """
-    # The terrain logger by name: terrain.logger would import the --topo-only module.
-    for log in (logger, font_management.logger, overpass_fallback.logger, postpass.logger, logging.getLogger("maptoposter.terrain")):
-        # Match by name, not isinstance: re-running this file as __main__ (runpy)
-        # defines a new _StdoutHandler class each time.
-        for old in [h for h in log.handlers if h.get_name() == _LOG_HANDLER_NAME]:
-            log.removeHandler(old)
-        handler = _StdoutHandler()
-        handler.set_name(_LOG_HANDLER_NAME)
-        handler.setFormatter(logging.Formatter("%(message)s"))
-        log.addHandler(handler)
-        log.setLevel(logging.DEBUG if verbose else logging.INFO)
-
-
-def _init_worker_logging(verbose: bool) -> None:
-    """ProcessPoolExecutor initializer: spawned workers do not inherit logging config."""
-    configure_logging(verbose)
-
-
-class CacheError(Exception):
-    """Raised when a cache operation fails."""
-
-
-CACHE_DIR_PATH = os.environ.get("CACHE_DIR", "cache")
-CACHE_DIR = Path(CACHE_DIR_PATH)
 
 THEMES_DIR = font_management.resource_path("themes")
 FONTS_DIR = "fonts"
@@ -283,10 +241,6 @@ POSTERS_DIR = "posters"
 LAYERS_CONFIG_FILE = font_management.resource_path("layers.json")
 
 FILE_ENCODING = "utf-8"
-
-PREPARED_CACHE_VERSION = "prepared_v4"
-# Bump whenever a street_network.StreetNetwork field changes.
-STREETS_CACHE_VERSION = "streets_v1"
 
 # --ocean support: OSM's natural=water/bay/strait Overpass tags don't cover the
 # open sea, so coastal posters otherwise render an empty background where the
@@ -491,140 +445,6 @@ class PreparedData(TypedDict):
     # numpy coordinate arrays, same shape as one road edge above.
     lines: dict[str, list[np.ndarray] | None]
     crs: Any
-
-
-def _cache_path(key: str) -> str:
-    """
-    Generate a safe cache file path from a cache key.
-
-    Args:
-        key: Cache key identifier
-
-    Returns:
-        Path to cache file with .pkl extension
-    """
-    safe = key.replace(os.sep, "_")
-    return str(Path(CACHE_DIR) / f"{safe}.pkl")
-
-
-def _coords_key(city: str, country: str) -> str:
-    """Cache key of a geocoded (city, country) center point."""
-    return f"coords_{city.lower()}_{country.lower()}"
-
-
-def _graph_key(point: tuple[float, float], dist: float) -> str:
-    """Cache key of the raw osmnx street graph (legacy and fallback) for (point, compensated dist)."""
-    return f"graph_{point[0]}_{point[1]}_{dist}"
-
-
-def _streets_key(point: tuple[float, float], dist: float) -> str:
-    """Cache key of the raw street network (street_network.StreetNetwork) for (point, compensated dist)."""
-    return f"{STREETS_CACHE_VERSION}_{point[0]}_{point[1]}_{dist}"
-
-
-def _features_key(point: tuple[float, float], dist: float, tags: OsmTags, name: str) -> str:
-    """Cache key of one raw feature layer (derived from the tag dict keys)."""
-    return f"{name}_{point[0]}_{point[1]}_{dist}_{'_'.join(tags.keys())}"
-
-
-def _prepared_key(point: tuple[float, float], dist: float, layers_hash: str, ocean: bool) -> str:
-    """Cache key of the prepared render bundle."""
-    return f"{PREPARED_CACHE_VERSION}_{point[0]}_{point[1]}_{dist}_{layers_hash}" + ("_ocean" if ocean else "")
-
-
-def _cache_kind(key: str) -> str:
-    """
-    Kind of a cache key, for log lines.
-
-    Returns a fixed label, not part of the key: keys contain the map
-    coordinates, which must not go to the log in clear text (CodeQL
-    py/clear-text-logging-sensitive-data).
-    """
-    for kind in ("coords", "graph", STREETS_CACHE_VERSION, PREPARED_CACHE_VERSION):
-        if key.startswith(f"{kind}_"):
-            return kind
-    return "feature layer"
-
-
-# Module names in cache entries written before the modules moved into the
-# maptoposter package (for example street_network.StreetNetwork), and their new names.
-_PICKLE_MODULE_RENAMES: dict[str, str] = {
-    "font_management": "maptoposter.fonts",
-    "model3d": "maptoposter.model3d",
-    "overpass_fallback": "maptoposter.fetch.overpass",
-    "postpass": "maptoposter.fetch.postpass",
-    "street_network": "maptoposter.fetch.street_network",
-    "terrain": "maptoposter.terrain",
-}
-
-
-class _CacheUnpickler(pickle.Unpickler):
-    """Unpickler that loads old cache entries: it maps the old module names to the package modules."""
-
-    @override
-    def find_class(self, module_name: str, global_name: str, /) -> object:
-        # Called once per distinct global in a pickle (the pickler memoizes them), not per object.
-        return super().find_class(_PICKLE_MODULE_RENAMES.get(module_name, module_name), global_name)
-
-
-def cache_get(key: str) -> object:
-    """
-    Retrieve a cached object by key.
-
-    Args:
-        key: Cache key identifier
-
-    Returns:
-        Cached object if found, None otherwise
-
-    Raises:
-        CacheError: If cache read operation fails
-    """
-    try:
-        path = _cache_path(key)
-        if not Path(path).exists():
-            logger.debug("cache miss: %s", _cache_kind(key))
-            return None
-        with Path(path).open("rb") as f:
-            value = _CacheUnpickler(f).load()
-        logger.debug("cache hit: %s", _cache_kind(key))
-        return value
-    except Exception as e:
-        raise CacheError(f"Cache read failed: {e}") from e
-
-
-def cache_set(key: str, value: object) -> None:
-    """
-    Store an object in the cache.
-
-    Atomic: the pickle goes to a temporary file in the cache directory, which
-    then replaces the entry (os.replace). A crash or a failed dump never
-    leaves a partial entry that cache_get would then fail on, and a reader
-    never sees a half-written file. No fsync: the cache can always be
-    rebuilt, so durability on power loss is not worth the cost.
-
-    Args:
-        key: Cache key identifier
-        value: Object to cache (must be picklable)
-
-    Raises:
-        CacheError: If cache write operation fails
-    """
-    try:
-        if not Path(CACHE_DIR).exists():
-            Path(CACHE_DIR).mkdir(parents=True, exist_ok=True)
-        path = Path(_cache_path(key))
-        # Unique per process and thread; not a .pkl name, so never read as an entry.
-        tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-        try:
-            with tmp.open("wb") as f:
-                pickle.dump(value, f, protocol=pickle.HIGHEST_PROTOCOL)
-            tmp.replace(path)
-        except BaseException:
-            tmp.unlink(missing_ok=True)
-            raise
-    except Exception as e:
-        raise CacheError(f"Cache write failed: {e}") from e
 
 
 # Font loading now handled by font_management.py module
@@ -1494,17 +1314,17 @@ def _ensure_water_polygons_zip() -> Path:
     place on success, so an interrupted download never leaves a corrupt file
     that a later run would mistake for a complete one.
     """
-    zip_path = CACHE_DIR / WATER_POLYGONS_ZIP_NAME
+    zip_path = config.CACHE_DIR / WATER_POLYGONS_ZIP_NAME
     if zip_path.exists():
         return zip_path
 
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    config.CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
-    free_bytes = shutil.disk_usage(CACHE_DIR).free
+    free_bytes = shutil.disk_usage(config.CACHE_DIR).free
     if free_bytes < MIN_FREE_BYTES_FOR_OCEAN_DOWNLOAD:
         raise RuntimeError(
             "Not enough free disk space to download the OSM water-polygons dataset: "
-            f"{free_bytes / 1_073_741_824:.2f}GiB free in '{CACHE_DIR}', need at least "
+            f"{free_bytes / 1_073_741_824:.2f}GiB free in '{config.CACHE_DIR}', need at least "
             f"{MIN_FREE_BYTES_FOR_OCEAN_DOWNLOAD / 1_073_741_824:.0f}GiB."
         )
 
@@ -2926,7 +2746,7 @@ def _dry_run_report(
         return " (--max-quality)" if name in from_max_quality else ""
 
     logger.info("\nDry run: no network access, cache writes or poster writes.")
-    logger.info("Cache directory: %s", CACHE_DIR)
+    logger.info("Cache directory: %s", config.CACHE_DIR)
     logger.info("Themes (%d): %s", len(themes_to_generate), ", ".join(themes_to_generate))
     logger.info("Poster: %sx%s in, %s, radius %s m (fetch radius %.1f m)", args.width, args.height, args.format, args.distance, compensated_dist)
     logger.info("Layers config hash: %s", layers_hash)
@@ -2994,7 +2814,7 @@ def _dry_run_report(
         )
         logger.info("Postpass: %s", postpass.describe())
         if args.ocean:
-            zip_state = "cached" if (CACHE_DIR / WATER_POLYGONS_ZIP_NAME).exists() else "missing (would download ~800MB)"
+            zip_state = "cached" if (config.CACHE_DIR / WATER_POLYGONS_ZIP_NAME).exists() else "missing (would download ~800MB)"
             logger.info("Ocean water-polygons dataset: %s", zip_state)
         if args.topo or args.format == "stl":
             # The map CRS is in the prepared bundle, which a dry run does not
@@ -3002,7 +2822,7 @@ def _dry_run_report(
             local_crs = f"+proj=aeqd +lat_0={point[0]} +lon_0={point[1]} +units=m +datum=WGS84"
             xlim, ylim = get_crop_limits(local_crs, point, Figure(figsize=(args.width, args.height)), compensated_dist)
             plan = terrain.plan_terrain(
-                local_crs, xlim, ylim, CACHE_DIR / "terrain", args.terrain_cells, args.terrain_max_tiles, args.terrain_max_zoom
+                local_crs, xlim, ylim, config.CACHE_DIR / "terrain", args.terrain_cells, args.terrain_max_tiles, args.terrain_max_zoom
             )
             logger.info(
                 "Elevation tiles (zoom %d): %d cached, %d would be downloaded",
@@ -3627,7 +3447,7 @@ Examples:
                 prepared["crs"], coords, Figure(figsize=(args.width, args.height)), compensated_dist
             )
             terrain_grid = terrain.load_terrain(
-                prepared["crs"], crop_xlim, crop_ylim, CACHE_DIR / "terrain", args.terrain_cells,
+                prepared["crs"], crop_xlim, crop_ylim, config.CACHE_DIR / "terrain", args.terrain_cells,
                 max_tiles=args.terrain_max_tiles, max_zoom=args.terrain_max_zoom,
             )
             logger.info(
