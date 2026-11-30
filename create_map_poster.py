@@ -546,6 +546,27 @@ def _cache_kind(key: str) -> str:
     return "feature layer"
 
 
+# Module names in cache entries written before the modules moved into the
+# maptoposter package (for example street_network.StreetNetwork), and their new names.
+_PICKLE_MODULE_RENAMES: dict[str, str] = {
+    "font_management": "maptoposter.fonts",
+    "model3d": "maptoposter.model3d",
+    "overpass_fallback": "maptoposter.fetch.overpass",
+    "postpass": "maptoposter.fetch.postpass",
+    "street_network": "maptoposter.fetch.street_network",
+    "terrain": "maptoposter.terrain",
+}
+
+
+class _CacheUnpickler(pickle.Unpickler):
+    """Unpickler that loads old cache entries: it maps the old module names to the package modules."""
+
+    @override
+    def find_class(self, module_name: str, global_name: str, /) -> object:
+        # Called once per distinct global in a pickle (the pickler memoizes them), not per object.
+        return super().find_class(_PICKLE_MODULE_RENAMES.get(module_name, module_name), global_name)
+
+
 def cache_get(key: str) -> object:
     """
     Retrieve a cached object by key.
@@ -565,7 +586,7 @@ def cache_get(key: str) -> object:
             logger.debug("cache miss: %s", _cache_kind(key))
             return None
         with Path(path).open("rb") as f:
-            value = pickle.load(f)
+            value = _CacheUnpickler(f).load()
         logger.debug("cache hit: %s", _cache_kind(key))
         return value
     except Exception as e:
