@@ -57,14 +57,28 @@ Switches (short forms in parentheses):
   --verbose (-v)              Log DEBUG detail: coordinate source, compensated distance,
                               layers hash, cache hits/misses, CRS, feature counts,
                               per-stage timings, output paths.
+  --overpass-url URL          Primary Overpass API endpoint (default: osmnx's
+                              https://overpass-api.de/api). A URL ending in /interpreter
+                              is accepted. Fallback endpoints stay in place; see
+                              overpass_fallback.py.
   --dryrun                    Validate arguments, resolve themes and output names, report
-                              which cache entries exist and what would be fetched or
-                              written, then exit 0. No network access, no cache writes,
+                              which cache entries exist, what would be fetched or
+                              written and the Overpass endpoint order (tokens never
+                              shown), then exit 0. No network access, no cache writes,
                               no poster writes.
   --help (-h)                 Show the argparse help and exit.
 
 Environment:
   CACHE_DIR                   Cache directory (default: ./cache).
+  OVERPASS_CH_TOKEN           API key for the api.overpass.ch fallback endpoint (also
+                              read from a .env file in the working directory; the
+                              environment wins). Without it, that endpoint is skipped.
+
+Overpass endpoints:
+  Downloads go to the primary endpoint first. On a connection error, timeout,
+  HTTP 429/5xx or an error body they fall back to ovp.dresel.systems (regional,
+  only when the area is clearly inside one region), overpass.private.coffee and
+  api.overpass.ch (with a token), with per-endpoint rate limits.
 
 Output:
   Progress goes to stdout through the logging module (plain "%(message)s" format,
@@ -129,6 +143,7 @@ from PIL import Image, PngImagePlugin  # noqa: E402
 from tqdm import tqdm  # noqa: E402
 
 import font_management  # noqa: E402
+import overpass_fallback  # noqa: E402
 import street_network  # noqa: E402
 from font_management import load_fonts  # noqa: E402
 
@@ -166,7 +181,7 @@ class _StdoutHandler(logging.Handler):
 
 def configure_logging(verbose: bool = False) -> None:
     """
-    Send this program's log records (this module's and font_management's) to stdout.
+    Send this program's log records (this module's, font_management's and overpass_fallback's) to stdout.
 
     Call only from an entry point (the __main__ block, a worker-process
     initializer, a test fixture); importing this module never configures logging.
@@ -177,7 +192,7 @@ def configure_logging(verbose: bool = False) -> None:
     Args:
         verbose: DEBUG level when True, INFO otherwise.
     """
-    for log in (logger, font_management.logger):
+    for log in (logger, font_management.logger, overpass_fallback.logger):
         # Match by name, not isinstance: re-running this file as __main__ (runpy)
         # defines a new _StdoutHandler class each time.
         for old in [h for h in log.handlers if h.get_name() == _LOG_HANDLER_NAME]:
@@ -928,6 +943,10 @@ def fetch_layers(point: tuple[float, float], dist: float, layers_config: LayersC
     job) to stay polite to the Overpass API now that the layer count is
     configurable and can grow past a handful.
 
+    While the pool runs, osmnx's Overpass requests go through
+    overpass_fallback (installed here, in the main thread, before the pool
+    starts): fallback endpoints, per-endpoint limits and a circuit breaker.
+
     Args:
         point: (latitude, longitude) tuple for center point
         dist: Distance in meters from center point (already "compensated" for crop)
@@ -964,7 +983,7 @@ def fetch_layers(point: tuple[float, float], dist: float, layers_config: LayersC
         unit="step",
         bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt}",
     ) as pbar:
-        with ThreadPoolExecutor(max_workers=3) as executor:
+        with overpass_fallback.installed(), ThreadPoolExecutor(max_workers=3) as executor:
             future_to_name = {executor.submit(fn, *fn_args): name for name, (fn, fn_args) in jobs.items()}
             for future in as_completed(future_to_name):
                 name = future_to_name[future]
@@ -1837,6 +1856,7 @@ def _dry_run_report(
     if point is None:
         logger.info("Coordinates: not cached for %s, %s; they would be geocoded (network)", args.city, args.country)
         logger.info("Graph, layers and prepared bundle: cache state unknown until coordinates are known")
+        logger.info("Overpass endpoints: %s", overpass_fallback.describe_endpoints(None))
     else:
         logger.info("Coordinates: %s, %s", point[0], point[1])
         prepared_key = _prepared_key(point, compensated_dist, layers_hash, args.ocean)
@@ -1859,6 +1879,10 @@ def _dry_run_report(
             else:
                 logger.info("Would rebuild the prepared bundle from cached raw data (no network).")
             logger.info("Would write cache: prepared bundle%s", ", " + ", ".join(missing) if missing else "")
+        logger.info(
+            "Overpass endpoints: %s",
+            overpass_fallback.describe_endpoints(overpass_fallback.bbox_around(point, compensated_dist)),
+        )
         if args.ocean:
             zip_state = "cached" if (CACHE_DIR / WATER_POLYGONS_ZIP_NAME).exists() else "missing (would download ~800MB)"
             logger.info("Ocean water-polygons dataset: %s", zip_state)
@@ -1917,6 +1941,7 @@ Options:
   --distance, -d    Map radius in meters (default: 18000)
   --list-themes     List all available themes
   --verbose, -v     Log DEBUG detail (cache hits, timings, CRS, counts)
+  --overpass-url    Primary Overpass API endpoint (fallbacks stay in place)
   --dryrun          Show what would be fetched/written, then exit (no network, no writes)
 
 Distance guide:
@@ -2073,6 +2098,13 @@ Examples:
         help="Log DEBUG detail: cache hits/misses, CRS, counts, per-stage timings",
     )
     parser.add_argument(
+        "--overpass-url",
+        dest="overpass_url",
+        type=overpass_fallback.parse_overpass_url,
+        metavar="URL",
+        help="Primary Overpass API endpoint (default: osmnx's https://overpass-api.de/api); fallbacks stay in place",
+    )
+    parser.add_argument(
         "--dryrun",
         action="store_true",
         help="Validate arguments and report what would be fetched/written, then exit (no network, no writes)",
@@ -2080,6 +2112,7 @@ Examples:
 
     args = parser.parse_args()
     configure_logging(args.verbose)
+    overpass_fallback.set_primary_url(args.overpass_url)
 
     # If no arguments provided, show examples
     if len(sys.argv) == 1:

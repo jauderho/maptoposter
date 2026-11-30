@@ -18,6 +18,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Still requires `--city` and `--country` for display name
   - Useful for precise location control
 
+- **Overpass fallback endpoints** - `overpass-api.de` stays the primary; failed requests go to `ovp.dresel.systems` (regional), `overpass.private.coffee` and `api.overpass.ch` (with `OVERPASS_CH_TOKEN`)
+  - Per-endpoint concurrency and rate limits, `Retry-After` backoff, and a circuit breaker per run
+  - `--overpass-url` sets the primary endpoint; `--dryrun` reports the endpoint order
+  - Overpass responses and osmnx cache files are decoded and written with `msgspec` (new dependency)
+    - Same cache file, `use_cache` and remark rules as osmnx; osmnx reads the files
+    - Cache files are compact UTF-8 JSON, not byte-identical to osmnx's `json.dumps` output (Tokyo streets: 48.62 MB → 43.26 MB)
+    - A cache file that msgspec cannot decode is read with `json`, as osmnx does; a corrupt file still fails as in osmnx
+    - A response that is not UTF-8 or holds `NaN`/`Infinity` is now not a complete result and goes to the next endpoint
+
 ### Fixed
 - **Z-order bug** - Roads now render above parks and water features (fixes [#39](https://github.com/originalankur/maptoposter/issues/39), relates to [PR #42](https://github.com/originalankur/maptoposter/pull/42))
   - Water layer: `zorder=1` → `zorder=0.5`

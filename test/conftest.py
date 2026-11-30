@@ -59,9 +59,11 @@ def pytest_configure(config: pytest.Config) -> None:
 
 @pytest.fixture(autouse=True)
 def _open_version_gate(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Let the street builder run on the installed osmnx/networkx, whatever their series.
+    """Let the street builder and overpass_fallback run on the installed osmnx/networkx, whatever their series.
 
-    Tests of the builder path then still run on a new minor release. Only
+    overpass_fallback reads street_network.VERIFIED_SERIES["osmnx"] too, so
+    opening that series opens both gates. Tests of the builder and fallback
+    paths then still run on a new minor release. Only
     tests marked real_version_gate see the shipped series:
     test_installed_versions_are_in_the_verified_series is the one test that
     must fail on a new minor (widen the series once the parity tests pass).
@@ -89,11 +91,12 @@ def _stdout_logging() -> Iterator[None]:
 
     import create_map_poster
     import font_management
+    import overpass_fallback
 
     create_map_poster.configure_logging()
     yield
     # "__main__" is the logger of the script re-run through runpy in CLI tests.
-    for log in (create_map_poster.logger, font_management.logger, logging.getLogger("__main__")):
+    for log in (create_map_poster.logger, font_management.logger, overpass_fallback.logger, logging.getLogger("__main__")):
         for handler in list(log.handlers):
             log.removeHandler(handler)
         log.setLevel(logging.NOTSET)
