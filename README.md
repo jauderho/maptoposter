@@ -536,6 +536,7 @@ G = ox.graph_from_point(point, dist=dist, network_type='walk')   # pedestrian
 - **Cache writes are atomic** (temporary file, then rename), so an interrupted run never leaves a broken cache entry. No fsync: the cache can always be rebuilt.
 - **Disk IO:** on an SSD, no stage is IO-bound. Bundle and PNG IO take milliseconds; the time is CPU (draw, PNG compression, imports).
 - **`--all-themes`** prepares the data once and renders all themes in parallel worker processes.
+- **Overpass JSON:** responses and osmnx cache files are parsed and written with msgspec, not `json`: about 2x faster to parse and 4x faster to write (first poster only).
 - **Large `dist` values** (>20 km) mean slow downloads and high memory use.
 - Use `network_type='drive'` instead of `'all'` for faster renders.
 - Reduce `dpi` from 300 to 150 for quick previews.
@@ -546,13 +547,13 @@ Warm re-render: the data is already cached and the run makes no download. `-t no
 
 | City (args) | Upstream CPU s | Current CPU s | Speed-up | Upstream peak RSS | Current peak RSS | Cache read: upstream / current | PNG: upstream / current |
 |---|---|---|---|---|---|---|---|
-| Boston (`-d 8000`) | 5.62 | 0.65 | 8.6x | 930 MB | 672 MB | 21.5 / 12.7 MB | 6.0 / 8.1 MB |
-| Hong Kong (`-d 18000`) | 8.10 | 0.69 | 11.8x | 1087 MB | 678 MB | 27.1 / 13.2 MB | 4.7 / 6.5 MB |
-| New York (`-d 12000`) | 8.19 | 0.68 | 12.0x | 1079 MB | 681 MB | 24.4 / 9.0 MB | 5.8 / 7.8 MB |
-| Tokyo (`-d 18000 -W 12 -H 16`) | 18.37 | 0.90 | 20.4x | 1805 MB | 722 MB | 54.6 / 20.5 MB | 8.4 / 11.4 MB |
+| Boston (`-d 8000`) | 5.62 | 0.78 | 7.2x | 930 MB | 673 MB | 21.5 / 12.7 MB | 6.0 / 8.1 MB |
+| Hong Kong (`-d 18000`) | 8.10 | 0.81 | 10.0x | 1087 MB | 678 MB | 27.1 / 13.2 MB | 4.7 / 6.5 MB |
+| New York (`-d 12000`) | 8.19 | 0.82 | 10.0x | 1079 MB | 682 MB | 24.4 / 9.0 MB | 5.8 / 7.8 MB |
+| Tokyo (`-d 18000 -W 12 -H 16`) | 18.37 | 1.07 | 17.2x | 1805 MB | 722 MB | 54.6 / 20.5 MB | 8.4 / 11.4 MB |
 
 - **Upstream:** [originalankur/maptoposter](https://github.com/originalankur/maptoposter) `6d03069` (2026-03-01), Python 3.11, from its own `uv.lock`. Upstream re-projects the street graph and rebuilds the edge tables on every run; that is 70-85% of its time.
-- **Current:** this branch, Python 3.15, defaults (`--road-render combined --road-twins drop`).
+- **Current:** `main` at the merge of #13-#21 (2026-11-29), Python 3.15, defaults (`--road-render combined --road-twins drop`). Median of 7 runs per city, 1-minute load average 2.0-3.0.
 - **Same data:** both use the same Overpass queries and the same fetch radius. Current also draws farmland, forest, grass and rail, so it does more work per poster and its PNGs are larger.
 - **Machine:** Apple M2 with background load. Use the ratios more than the absolute numbers.
 - **Updating this table:** after a performance change, re-run the 4 cities above (warm cache, precompiled bytecode, network blocked) and replace the Current columns. Change the Upstream columns only when upstream changes.
