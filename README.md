@@ -98,6 +98,7 @@ python create_map_poster.py --city <city> --country <country> [options]
 | **OPTIONAL:** `--ocean` | | Fill open sea/ocean areas (downloads a ~800MB dataset to `cache/` on first use) | off |
 | **OPTIONAL:** `--road-render` | | Road drawing: `combined` (one path per road class) or `separate` (one path per road edge). See [Road Rendering](#road-rendering) | combined |
 | **OPTIONAL:** `--road-twins` | | Two-way streets: `drop` (draw each street once, thin roads slightly wider) or `keep` (draw once per direction). See [Road Rendering](#road-rendering) | drop |
+| **OPTIONAL:** `--no-text` | | Leave out the city, country and coordinates text and the divider line. The "© OpenStreetMap contributors" attribution stays | off |
 | **OPTIONAL:** `--verbose` | `-v` | Log DEBUG detail: coordinate source, cache hits/misses, CRS, feature counts, per-stage timings | off |
 | **OPTIONAL:** `--overpass-url` | | Primary Overpass API endpoint (a URL ending in `/interpreter` is accepted). The fallback endpoints stay in place. See [Overpass Endpoints](#overpass-endpoints) | `https://overpass-api.de/api` |
 | **OPTIONAL:** `--postpass` | | Opt in to Geofabrik Postpass as the last fallback (also `MAPTOPOSTER_POSTPASS=1`). See [Postpass (opt-in)](#postpass-opt-in) | off |
