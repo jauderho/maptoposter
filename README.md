@@ -94,7 +94,11 @@ python create_map_poster.py --city <city> --country <country> [options]
 | **OPTIONAL:** `--all-themes` | | Generate posters for all available themes | |
 | **OPTIONAL:** `--width` | `-W` | Image width in inches | 12 (max: 20) |
 | **OPTIONAL:** `--height` | `-H` | Image height in inches | 16 (max: 20) |
-| **OPTIONAL:** `--format` | `-f` | Output format: `png`, `svg`, or `pdf` | png |
+| **OPTIONAL:** `--format` | `-f` | Output format: `png`, `svg`, `pdf`, or `stl` (a 3D-printable model, see [3D-printable model](#3d-printable-model---format-stl)) | png |
+| **OPTIONAL:** `--model-width-mm` | | With `--format stl`: model width in mm (10–1000). The depth follows the `--width`/`--height` aspect | 150 |
+| **OPTIONAL:** `--mesh-resolution-mm` | | With `--format stl`: grid spacing in mm (0.05–2) | 0.25 |
+| **OPTIONAL:** `--base-mm` | | With `--format stl`: solid base under the lowest point, in mm (2–50) | 3 |
+| **OPTIONAL:** `--z-exaggeration` | | With `--format stl`: vertical exaggeration of the relief (0.1–100) | 1.5 |
 | **OPTIONAL:** `--svg-layers` | | With `--format svg` only: put each road class and map layer in its own named Inkscape layer. See [Output](#output) | off |
 | **OPTIONAL:** `--ocean` | | Fill open sea/ocean areas (downloads a ~800MB dataset to `cache/` on first use) | off |
 | **OPTIONAL:** `--topo` | | Draw contour lines and a subtle hillshade from AWS Terrain Tiles elevation data (tiles cached in `cache/terrain/`). See [Topographic layer](#topographic-layer---topo) | off |
@@ -281,6 +285,23 @@ python create_map_poster.py -c "San Francisco" -C "USA" -t terracotta -d 8000 --
 - **Contours:** one contour every `--contour-interval` meters. The default interval is automatic: a value of 1, 2, 2.5 or 5 × 10ⁿ m that gives about 10–25 contours across the elevation range in view (1 m minimum). Every 5th contour is slightly thicker. No contours are drawn at or below 0 m (sea).
 - **Colors:** the theme keys `contour` and `hillshade`. If a theme does not have them, both use the theme's `text` color (contours at 35% opacity).
 - **Cache:** tiles go to `cache/terrain/terrarium/{z}/{x}/{y}.png` (or `$CACHE_DIR/terrain/...`) and are never downloaded again. The elevation grid for each map is also cached there, so a warm run with `--topo` works offline. `--dryrun --topo` shows how many tiles are cached and how many would be downloaded.
+
+### 3D-printable model (`--format stl`)
+
+`--format stl` writes a 3D-printable terrain model of the map area instead of a poster: one watertight binary STL with the terrain relief on a solid base, the roads raised above the terrain and the water lowered into it. It prints in one colour.
+
+```bash
+python create_map_poster.py -c "San Francisco" -C "USA" -d 8000 -f stl
+python create_map_poster.py -c "San Francisco" -C "USA" -d 8000 -f stl --model-width-mm 200 --z-exaggeration 3
+```
+
+- **Area:** the poster's map area only (no text, fades or margins). The model is `--model-width-mm` wide (default 150 mm); the depth follows the `--width`/`--height` aspect (12 × 16 in gives 150 × 200 mm).
+- **Heights:** `--base-mm` (default 3 mm) under the lowest point in view, plus the elevation above it at map scale × `--z-exaggeration` (default 1.5). Sea and elevations below 0 m count as 0 m. Elevation comes from AWS Terrain Tiles, as for `--topo` (it is implied, and the tiles and grid are cached in the same place).
+- **Features:** roads are raised 0.6 mm, at a printable width per class (motorway 1.2 mm, primary 1.0, secondary 0.8, tertiary 0.6, other roads 0.45 mm; never below 0.4 mm). Water (the `water` layer, plus the sea with `--ocean`) is lowered 0.6 mm, but never below 1.5 mm above the bottom of the model. Roads over water stay raised (bridges). `--gpx` routes are raised 1.0 mm at 1.0 mm width, above the roads.
+- **Mesh:** `--mesh-resolution-mm` (default 0.25 mm) between grid points. The default model has about 1 million triangles (about 48 MB). At a coarse resolution a line is at least one grid cell wide, so roads can be wider than their nominal width. `--dryrun -f stl` shows the model size, grid, triangle count and the elevation tiles to download.
+- **Flags:** the theme, the text, `--no-text`, `--road-render`, `--road-twins` and `--contour-interval` do not change the model (the theme name is only in the file name). `--all-themes` and `--svg-layers` are errors with `--format stl`.
+- **Print tips:** the units are millimetres; import at 100% scale. The model needs no supports: it is a solid with a flat bottom and nothing overhangs. Use a layer height of 0.1–0.12 mm so the 0.6 mm roads show as 5–6 layers (0.2 mm layers give only 3). A 0.4 mm nozzle prints the thinnest roads; use a finer nozzle for more detail, or a larger `--model-width-mm`.
+- **Data credit:** if you share the print or the file, credit "© OpenStreetMap contributors" (roads and water, ODbL) and the [Terrain Tiles](https://github.com/tilezen/joerd/blob/master/docs/attribution.md) elevation sources.
 
 ### Overpass Endpoints
 
