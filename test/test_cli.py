@@ -20,6 +20,7 @@ from typing import Any
 
 import geopandas as gpd
 import networkx as nx
+import numpy as np
 import osmnx as ox
 import pytest
 from osmnx._errors import InsufficientResponseError
@@ -479,7 +480,7 @@ def test_bad_gpx_is_a_one_line_error(
 # import. pyproj is not here: get_crop_limits projects the map center with it,
 # and the bundle holds a pickled pyproj CRS. xml.etree is for --gpx and --svg-layers only.
 COLD_PATH_MODULES = frozenset({
-    "geopandas", "geopy", "matplotlib.pyplot", "networkx", "osmnx", "pandas", "pyogrio",
+    "geopandas", "geopy", "matplotlib.pyplot", "model3d", "networkx", "osmnx", "pandas", "pyogrio",
     "requests", "scipy", "shapely", "street_network", "terrain", "tqdm", "urllib3", "xml.etree.ElementTree",
 })
 
@@ -628,3 +629,79 @@ def test_dryrun_topo_reports_tile_counts_without_network(env: _Env, capsys: pyte
 
     assert env.run("-c", "Venice", "-C", "Italy", "--topo", "--contour-interval", "10", "--dryrun") == 0
     assert "Topo: on, contour interval 10.0 m\n" in capsys.readouterr().out
+
+
+# --- --format stl (synthetic elevation tiles; no network) ---
+
+STL_ARGS = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "-W", "1", "-H", "2", "-f", "stl")
+STL_SMALL = ("--model-width-mm", "20", "--mesh-resolution-mm", "0.5")
+
+
+def test_stl_cli_writes_a_valid_model_offline(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    import model3d
+
+    env.cache_coordinates()
+    env.fake_osm()
+    fetched = _fake_tile_fetch(env)
+
+    assert env.run(*STL_ARGS, *STL_SMALL, "--base-mm", "4") == 0
+
+    out = TIMESTAMP.sub("TS", capsys.readouterr().out)
+    assert fetched, "stl loads the elevation grid without --topo"
+    assert "Rendering" not in out, "render_poster is not called"
+    stl_name = os.path.join("posters", "venice_noir_TS.stl")
+    assert f"✓ Done! 3D model saved as {stl_name}: 20.0 x 40.0 x " in out
+    assert "✓ Model generation complete!" in out
+    (model_file,) = (env.work / "posters").iterdir()
+    assert model_file.suffix == ".stl"
+    header, records = model3d.read_stl(model_file)
+    assert header.rstrip() == b"maptoposter terrain model"
+    assert len(records) == model3d.triangle_count(41, 81)
+    assert f"{len(records)} triangles" in out
+    points = records["vertices"].reshape(-1, 3)
+    np.testing.assert_allclose(points.min(axis=0), (0.0, 0.0, 0.0), atol=1e-5)
+    np.testing.assert_allclose(points.max(axis=0)[:2], (20.0, 40.0), rtol=1e-6)
+    top = points[points[:, 2] > 0]
+    assert top[:, 2].min() == pytest.approx(4.0, abs=1e-5), "the lowest point is on the base"
+    assert top[:, 2].max() > 4.0 + model3d.ROAD_HEIGHT_MM, "the 50 m cone shows as relief"
+
+
+def test_stl_with_all_themes_is_a_usage_error(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    assert env.run("-c", "Venice", "-C", "Italy", "-f", "stl", "--all-themes", "--dryrun") == 2
+    assert "--all-themes does not apply to --format stl" in capsys.readouterr().err
+
+
+def test_dryrun_stl_reports_the_model_and_tiles_without_network(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    env.cache_coordinates()
+    env.forbid_network()
+    _refuse_tile_fetch(env)
+    before = env.snapshot()
+
+    assert env.run(*STL_ARGS, "--dryrun") == 0
+
+    out = capsys.readouterr().out
+    assert "3D model: 150.0 mm wide, mesh resolution 0.25 mm, base 3.0 mm, z exaggeration 1.5\n" in out
+    triangles = 2 * 600 * 1200 + 3 * (2 * 600 + 2 * 1200)
+    assert f"3D model: 150.0 x 300.0 mm footprint, 601x1201 grid, {triangles} triangles (" in out
+    assert re.search(r"Elevation tiles \(zoom \d+\): 0 cached, \d+ would be downloaded\n", out), out
+    assert re.search(r"posters.venice_noir_\d{8}_\d{6}\.stl\n", out)
+    assert env.snapshot() == before
+
+
+@pytest.mark.parametrize(
+    ("flag", "value"),
+    [
+        ("--mesh-resolution-mm", "0.01"), ("--mesh-resolution-mm", "3"), ("--mesh-resolution-mm", "abc"),
+        ("--model-width-mm", "0"), ("--model-width-mm", "5000"), ("--model-width-mm", "nan"),
+        ("--base-mm", "1"), ("--base-mm", "-3"), ("--base-mm", "inf"),
+        ("--z-exaggeration", "0"), ("--z-exaggeration", "-1"), ("--z-exaggeration", "1000"),
+    ],
+)
+def test_stl_flags_reject_bad_values(env: _Env, capsys: pytest.CaptureFixture[str], flag: str, value: str) -> None:
+    assert env.run("-c", "Venice", "-C", "Italy", "-f", "stl", "--dryrun", flag, value) == 2
+    assert flag in capsys.readouterr().err
+
+
+def test_stl_grid_size_is_capped(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    assert env.run("-c", "Venice", "-C", "Italy", "-f", "stl", "--dryrun", "--model-width-mm", "1000", "--mesh-resolution-mm", "0.05") == 2
+    assert "raise --mesh-resolution-mm" in capsys.readouterr().err
