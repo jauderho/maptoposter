@@ -53,6 +53,9 @@ Switches (short forms in parentheses):
   --width (-W) INCHES         Poster width in inches (default: 12, max 20).
   --height (-H) INCHES        Poster height in inches (default: 16, max 20).
   --format (-f) FMT           Output format: png (default), svg or pdf.
+  --svg-layers                With --format svg: one Inkscape layer (named group with a
+                              stable id) per road class, map layer, fade and text item,
+                              for pen plotters, laser cutters and vector editors.
   --font-family NAME          Google Fonts family (default: local Roboto).
   --ocean                     Fill open sea using the OSM water-polygons dataset
                               (large one-time download into the cache directory).
@@ -146,6 +149,8 @@ lazy from shapely.geometry import box
 # block uses them, and flake8 (F851) flags a lazy name used at module level.
 lazy from concurrent.futures import ThreadPoolExecutor
 lazy import street_network
+# --svg-layers only (post-processing of the saved SVG file).
+lazy import xml.etree.ElementTree as ET
 
 import matplotlib
 
@@ -1579,6 +1584,69 @@ def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
     return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
 
 
+_SVG_NS = "http://www.w3.org/2000/svg"
+_INKSCAPE_NS = "http://www.inkscape.org/namespaces/inkscape"
+
+
+def _road_layer_id(road_class: str) -> str:
+    """SVG layer id of a road class (--svg-layers), e.g. "roads-motorway"."""
+    return f"roads-{road_class}"
+
+
+def _add_svg_layers(svg_file: str, labels: Mapping[str, str]) -> None:
+    """
+    Make the labelled groups of a saved SVG file Inkscape layers (--svg-layers).
+
+    Matplotlib writes an artist's gid as the id of its <g>. Each <g> with an id
+    in labels gets inkscape:groupmode="layer" and inkscape:label. An image
+    keeps its gid on the <image> element: its clip group (a <g> with no id and
+    only the image) becomes the layer, or a new <g> is put around the image;
+    the image id gets an "-image" suffix. Everything else stays as matplotlib
+    wrote it (same prefixes, XML declaration and DOCTYPE). Only for our own
+    (trusted) SVG output. Atomic: written to a temporary file, then os.replace.
+
+    Args:
+        svg_file: SVG file written by fig.savefig(format="svg").
+        labels: Layer label by group id.
+    """
+    path = Path(svg_file)
+    text = path.read_text(encoding=FILE_ENCODING)
+    for _event, (prefix, uri) in ET.iterparse(io.StringIO(text), events=("start-ns",)):
+        ET.register_namespace(prefix, uri)
+    ET.register_namespace("inkscape", _INKSCAPE_NS)
+    root = ET.fromstring(text)
+    group_tag = f"{{{_SVG_NS}}}g"
+    layers: list[ET.Element] = []
+    for parent in list(root.iter()):
+        for index, child in enumerate(parent):
+            gid = child.get("id", "")
+            if gid not in labels:
+                continue
+            if child.tag == group_tag:
+                layers.append(child)
+                continue
+            child.set("id", f"{gid}-image")
+            if parent.tag == group_tag and parent.get("id") is None and len(parent) == 1:
+                layer = parent
+            else:
+                layer = ET.Element(group_tag)
+                layer.tail = child.tail
+                parent[index] = layer
+                layer.append(child)
+            layer.set("id", gid)
+            layers.append(layer)
+    for layer in layers:
+        layer.set(f"{{{_INKSCAPE_NS}}}groupmode", "layer")
+        layer.set(f"{{{_INKSCAPE_NS}}}label", labels[layer.get("id", "")])
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(text[: text.index("<svg")] + ET.tostring(root, encoding="unicode") + "\n", encoding=FILE_ENCODING)
+        tmp.replace(path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def _flat_roads(segments: list[np.ndarray], classes: list[str]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Road edges as (coords (V, 2) float64, offsets (E + 1,) int64, class codes (E,) uint8)."""
     lengths = np.fromiter(map(len, segments), dtype=np.int64, count=len(segments))
@@ -1737,11 +1805,14 @@ def _add_road_artists(
     scale_factor: float,
     road_render: RoadRender,
     road_twins: RoadTwins,
+    svg_layers: bool = False,
 ) -> None:
     """
     Add the road layer at zorder 1.
 
-    "separate": one LineCollection, one path per edge in edge order.
+    "separate": one LineCollection, one path per edge in edge order. With
+    svg_layers, one LineCollection per road class instead (edge order inside
+    a class, classes in _COMBINED_ROAD_ORDER), so each class is one SVG group.
     "combined": one PathCollection per road class (one compound path each),
     drawn in _COMBINED_ROAD_ORDER. Same colors, widths and default
     cap/join style and antialiasing as the LineCollection. Pixels differ only
@@ -1754,6 +1825,8 @@ def _add_road_artists(
     or more vertices (path.simplify_threshold) and moves road pixels;
     draw_path_collection does not simplify, as for the LineCollection.
     agg.path.chunksize does not apply to collections.
+
+    svg_layers sets the gid of each per-class artist to _road_layer_id(class).
     """
     road_colors_by_class = _theme_road_colors(theme)
     widths = {c: w * (_TWIN_DROP_WIDTH_SCALE[c] if road_twins == "drop" else 1.0) for c, w in _BASE_ROAD_WIDTHS.items()}
@@ -1772,12 +1845,31 @@ def _add_road_artists(
                     # A PathCollection defaults to patch.antialiased, a LineCollection to lines.antialiased.
                     antialiaseds=matplotlib.rcParams["lines.antialiased"],
                     zorder=1,
+                    gid=_road_layer_id(road_class) if svg_layers else None,
                 ),
                 autolim=False,
             )
         return
 
     edges = None if road_twins == "keep" else np.flatnonzero(draw)
+    if svg_layers:
+        edge_codes = classes if edges is None else classes[edges]
+        segments = _road_segments(prepared, edges)
+        for road_class in _COMBINED_ROAD_ORDER:
+            picked = np.flatnonzero(edge_codes == ROAD_CLASSES.index(road_class)).tolist()
+            if picked:
+                ax.add_collection(
+                    LineCollection(
+                        [segments[i] for i in picked],
+                        colors=road_colors_by_class[road_class],
+                        linewidths=widths[road_class] * scale_factor,
+                        zorder=1,
+                        gid=_road_layer_id(road_class),
+                    ),
+                    autolim=False,
+                )
+        return
+
     edge_classes = (classes if edges is None else classes[edges]).tolist()
     edge_colors = [road_colors_by_class[ROAD_CLASSES[c]] for c in edge_classes]
     edge_widths = np.array([widths[c] for c in ROAD_CLASSES])[edge_classes] * scale_factor
@@ -1811,6 +1903,7 @@ def render_poster(
     road_render: RoadRender = "combined",
     road_twins: RoadTwins = "drop",
     no_text: bool = False,
+    svg_layers: bool = False,
 ) -> None:
     """
     Render a complete map poster (roads, polygon/line layers, typography) from
@@ -1842,7 +1935,21 @@ def render_poster(
         road_twins: "drop" (default) or "keep"; see _road_twin_flags.
         no_text: Leave out the city, country and coordinates text and the divider line.
             The OpenStreetMap attribution always stays.
+        svg_layers: SVG only: one Inkscape layer (labelled <g>, stable id) per
+            drawn layer (each road class, polygon and line layer, fade and text).
+            Ignored for png and pdf.
     """
+    # --svg-layers: gid (SVG group id) and layer label of each artist.
+    svg_layers = svg_layers and output_format.lower() == "svg"
+    svg_labels: dict[str, str] = {}
+
+    def svg_gid(gid: str, label: str) -> str | None:
+        """Gid for an artist (its label recorded), or None without svg_layers."""
+        if not svg_layers:
+            return None
+        svg_labels[gid] = label
+        return gid
+
     # Handle display names for i18n support
     # Priority: display_city/display_country > name_label/country_label > city/country
     display_city = display_city or name_label or city
@@ -1859,6 +1966,10 @@ def render_poster(
     ax = fig.add_subplot()
     ax.set_facecolor(theme["bg"])
     ax.set_position((0.0, 0.0, 1.0, 1.0))
+    fig.set_gid(svg_gid("poster", "Poster"))
+    fig.patch.set_gid(svg_gid("background", "Background"))
+    ax.set_gid(svg_gid("map", "Map"))
+    ax.patch.set_gid(svg_gid("map-background", "Map background"))
 
     # Match osmnx's ox.plot_graph/_config_ax axes configuration: no margins, no
     # visible spines/ticks/axis. Without this, matplotlib's default tick labels
@@ -1889,7 +2000,10 @@ def render_poster(
         # (set_xlim/set_ylim) after all layers are added, so the per-collection
         # data-limit scan is wasted work.
         ax.add_collection(
-            PathCollection(paths, facecolor=color, edgecolor="none", zorder=layer["zorder"]),
+            PathCollection(
+                paths, facecolor=color, edgecolor="none", zorder=layer["zorder"],
+                gid=svg_gid(layer["name"], layer["name"].capitalize()),
+            ),
             autolim=False,
         )
 
@@ -1898,7 +2012,9 @@ def render_poster(
     scale_factor = min(height, width) / 12.0
 
     # Layer 2: Roads with hierarchy coloring
-    _add_road_artists(ax, prepared, theme, scale_factor, road_render, road_twins)
+    _add_road_artists(ax, prepared, theme, scale_factor, road_render, road_twins, svg_layers)
+    for road_class in ROAD_CLASSES:
+        svg_gid(_road_layer_id(road_class), f"Roads: {road_class}")
 
     # Layer 2b: configurable line layers (e.g. rail), each as its own
     # LineCollection at its configured zorder. If the theme defines the layer's
@@ -1916,7 +2032,10 @@ def render_poster(
             continue
         linewidth = layer["linewidth"] * scale_factor
         ax.add_collection(
-            LineCollection(segments, colors=color, linewidths=linewidth, zorder=layer["zorder"]),
+            LineCollection(
+                segments, colors=color, linewidths=linewidth, zorder=layer["zorder"],
+                gid=svg_gid(layer["name"], layer["name"].capitalize()),
+            ),
             autolim=False,
         )
 
@@ -1930,6 +2049,7 @@ def render_poster(
                     colors=core_color,
                     linewidths=core_width,
                     zorder=layer["zorder"] + 0.01,
+                    gid=svg_gid(f"{layer['name']}-core", f"{layer['name'].capitalize()}: core"),
                 ),
                 autolim=False,
             )
@@ -1942,7 +2062,9 @@ def render_poster(
 
     # Layer 3: Gradients (Top and Bottom)
     create_gradient_fade(ax, theme["gradient_color"], location="bottom", zorder=10)
+    ax.images[-1].set_gid(svg_gid("fade-bottom", "Fade: bottom"))
     create_gradient_fade(ax, theme["gradient_color"], location="top", zorder=10)
+    ax.images[-1].set_gid(svg_gid("fade-top", "Fade: top"))
 
     # The text is skipped for --no-text; the attribution below stays (OSM licence).
     if not no_text:
@@ -2017,6 +2139,7 @@ def render_poster(
             ha="center",
             fontproperties=font_main_adjusted,
             zorder=11,
+            gid=svg_gid("text-city", "Text: city"),
         )
 
         ax.text(
@@ -2028,6 +2151,7 @@ def render_poster(
             ha="center",
             fontproperties=font_sub,
             zorder=11,
+            gid=svg_gid("text-country", "Text: country"),
         )
 
         lat, lon = point
@@ -2049,6 +2173,7 @@ def render_poster(
             ha="center",
             fontproperties=font_coords,
             zorder=11,
+            gid=svg_gid("text-coordinates", "Text: coordinates"),
         )
 
         ax.plot(
@@ -2058,6 +2183,7 @@ def render_poster(
             color=theme["text"],
             linewidth=1 * scale_factor,
             zorder=11,
+            gid=svg_gid("text-divider", "Text: divider"),
         )
 
     # --- ATTRIBUTION (bottom right) ---
@@ -2077,6 +2203,7 @@ def render_poster(
         va="bottom",
         fontproperties=font_attr,
         zorder=11,
+        gid=svg_gid("text-attribution", "Text: attribution"),
     )
 
     # 5. Save
@@ -2106,6 +2233,10 @@ def render_poster(
                 pil_kwargs={"compress_level": PNG_COMPRESS_LEVEL},
             )
     else:
+        if svg_layers:
+            # Draw each image (fade) on its own, with its gid: the SVG backend
+            # otherwise merges the two fades into one image with no id.
+            fig.suppressComposite = True
         # Vector formats (svg/pdf) aren't the hot path; keep the original,
         # well-tested bbox_inches="tight" behavior for them to avoid parity risk.
         fig.savefig(
@@ -2115,6 +2246,8 @@ def render_poster(
             bbox_inches="tight",
             pad_inches=0.05,
         )
+        if svg_layers:
+            _add_svg_layers(output_file, svg_labels)
 
     logger.info("✓ Done! Poster saved as %s", output_file)
     logger.debug("Render stage took %.2fs", time.perf_counter() - render_start)
@@ -2146,6 +2279,7 @@ def _render_worker(
     road_render: RoadRender,
     road_twins: RoadTwins,
     no_text: bool,
+    svg_layers: bool = False,
 ) -> str:
     """
     Module-level worker for ProcessPoolExecutor (--all-themes).
@@ -2188,6 +2322,7 @@ def _render_worker(
         road_render=road_render,
         road_twins=road_twins,
         no_text=no_text,
+        svg_layers=svg_layers,
     )
     return output_file
 
@@ -2499,6 +2634,11 @@ Examples:
         choices=["png", "svg", "pdf"],
         help="Output format for the poster (default: png)",
     )
+    parser.add_argument(
+        "--svg-layers",
+        action="store_true",
+        help="With --format svg: one named Inkscape layer per road class and map layer (for plotters, cutters, editors)",
+    )
 
     parser.add_argument(
         "--verbose",
@@ -2533,6 +2673,8 @@ Examples:
     )
 
     args = parser.parse_args()
+    if args.svg_layers and args.format != "svg":
+        parser.error("--svg-layers needs --format svg")
     configure_logging(args.verbose)
     overpass_fallback.set_primary_url(args.overpass_url)
     postpass.configure(args.postpass or postpass.env_enabled(), args.postpass_url)
@@ -2685,6 +2827,7 @@ Examples:
                     road_render=args.road_render,
                     road_twins=args.road_twins,
                     no_text=args.no_text,
+                    svg_layers=args.svg_layers,
                 )
                 logger.info("✓ Rendered %s", output_file)
         elif args.all_themes:
@@ -2722,6 +2865,7 @@ Examples:
                             args.road_render,
                             args.road_twins,
                             args.no_text,
+                            args.svg_layers,
                         )
                     )
 
@@ -2755,6 +2899,7 @@ Examples:
                 road_render=args.road_render,
                 road_twins=args.road_twins,
                 no_text=args.no_text,
+                svg_layers=args.svg_layers,
             )
 
         print("\n" + "=" * 50)
