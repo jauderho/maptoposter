@@ -521,6 +521,25 @@ def test_save_png_rgb_writes_valid_chunks_with_matplotlib_metadata(tmp_path: Pat
     assert rows[::1 + 3 * width] == bytes(height)  # filter type 0 on every row
 
 
+def test_save_png_rgb_converts_in_row_steps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Many row steps (the last one short) give the same file as one step, and matplotlib's pixels."""
+    fig = Figure(figsize=(2.03, 1.37), facecolor="#123456")
+    fig.add_subplot().plot([0, 1], [0, 1], color="#ffcc00")
+    fig.set_dpi(300)
+    bbox = fig.get_tightbbox().padded(0.05)
+    fig.savefig(tmp_path / "rgba.png", format="png", facecolor="#123456", bbox_inches=bbox, dpi=300)
+    monkeypatch.setattr(cmp, "PNG_CONVERT_ROWS", 1_000_000)
+    cmp._save_png_rgb(fig, str(tmp_path / "one.png"), "#123456", bbox, 300)
+    monkeypatch.setattr(cmp, "PNG_CONVERT_ROWS", 7)
+    cmp._save_png_rgb(fig, str(tmp_path / "steps.png"), "#123456", bbox, 300)
+
+    assert (tmp_path / "steps.png").read_bytes() == (tmp_path / "one.png").read_bytes()
+    with Image.open(tmp_path / "rgba.png") as rgba_im, Image.open(tmp_path / "steps.png") as rgb_im:
+        rgba, rgb = np.asarray(rgba_im), np.asarray(rgb_im)
+    assert rgb.shape[0] % 7 != 0 and rgb.shape[0] > 7 * 10
+    assert np.array_equal(rgb, rgba[..., :3])
+
+
 @pytest.mark.parametrize("name", ["poster.png", "POSTER.PNG", "poster.out", "poster"])
 def test_save_png_rgb_writes_png_for_any_file_name(tmp_path: Path, name: str) -> None:
     fig = Figure(figsize=(1, 1), facecolor="#123456")
