@@ -47,7 +47,6 @@ import osmnx as ox
 import pytest
 from numpy.typing import NDArray
 
-import create_map_poster as cmp
 from maptoposter import config
 from maptoposter import layers as layers_lib
 from maptoposter import prepare
@@ -55,6 +54,8 @@ from maptoposter import road_classes
 from maptoposter import themes as theme_lib
 from maptoposter.fetch import osm
 from maptoposter.fetch import street_network
+from maptoposter.render import poster
+from maptoposter.render import roads
 from street_fixture import load_venice_overpass
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -115,7 +116,7 @@ def _built_streets() -> street_network.StreetNetwork:
 
 
 # Golden file suffix -> road options (None: render_poster defaults).
-ROAD_OPTIONS: dict[str, tuple[cmp.RoadRender, cmp.RoadTwins] | None] = {"": ("separate", "keep"), "_default": None}
+ROAD_OPTIONS: dict[str, tuple[roads.RoadRender, roads.RoadTwins] | None] = {"": ("separate", "keep"), "_default": None}
 
 
 @pytest.mark.parametrize("suffix", ROAD_OPTIONS, ids=["separate-keep", "default"])
@@ -148,9 +149,9 @@ def test_venice_golden(
     args = (prepared, theme_lib.load_theme(THEME), POINT, DIST, str(actual), "png", layers)
     options = ROAD_OPTIONS[suffix]
     if options is None:
-        cmp.render_poster(*args, width=WIDTH, height=HEIGHT, city="Venice", country="Italy")
+        poster.render_poster(*args, width=WIDTH, height=HEIGHT, city="Venice", country="Italy")
     else:
-        cmp.render_poster(
+        poster.render_poster(
             *args, width=WIDTH, height=HEIGHT, city="Venice", country="Italy", road_render=options[0], road_twins=options[1]
         )
 

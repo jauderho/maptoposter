@@ -20,6 +20,9 @@ from maptoposter import layers as layers_lib
 from maptoposter import prepare
 from maptoposter import road_classes
 from maptoposter import themes as theme_lib
+from maptoposter.render import poster
+from maptoposter.render import roads
+from maptoposter.render import svg as render_svg
 
 M, L = int(MplPath.MOVETO), int(MplPath.LINETO)
 
@@ -47,7 +50,7 @@ def _paths(
     """_combined_road_paths of these segments (all edges drawn unless edges is given)."""
     coords, offsets, codes = prepare._flat_roads(segments, classes)
     draw = np.ones(len(segments), dtype=bool) if edges is None else np.array(edges, dtype=bool)
-    return cmp._combined_road_paths(coords, offsets, codes, draw)
+    return roads._combined_road_paths(coords, offsets, codes, draw)
 
 
 def _codes(path: MplPath) -> list[int]:
@@ -61,7 +64,7 @@ def _vertices(path: MplPath) -> NDArray[np.float64]:
 
 
 def _render_roads(
-    prepared: prepare.PreparedData, road_render: cmp.RoadRender, road_twins: cmp.RoadTwins = "keep"
+    prepared: prepare.PreparedData, road_render: roads.RoadRender, road_twins: roads.RoadTwins = "keep"
 ) -> NDArray[np.uint8]:
     """RGBA pixels of only the road layer on a small Agg canvas."""
     fig = Figure(figsize=(2, 2), dpi=100, facecolor="black")
@@ -69,7 +72,7 @@ def _render_roads(
     ax.set_axis_off()
     ax.set_xlim(0, 10)
     ax.set_ylim(0, 10)
-    cmp._add_road_artists(ax, prepared, theme_lib.load_theme("noir"), 2.0, road_render, road_twins)
+    roads._add_road_artists(ax, prepared, theme_lib.load_theme("noir"), 2.0, road_render, road_twins)
     buffer = io.BytesIO()
     fig.savefig(buffer, format="raw", dpi=100)
     return np.frombuffer(buffer.getvalue(), dtype=np.uint8).reshape(200, 200, 4)
@@ -95,7 +98,7 @@ def test_combined_paths_codes_and_vertices_per_class() -> None:
 
 
 def test_combined_paths_follow_minor_to_major_order() -> None:
-    order = list(cmp._COMBINED_ROAD_ORDER)
+    order = list(roads._COMBINED_ROAD_ORDER)
     segments = [_seg((i, 0), (i, 1)) for i in range(len(order))]
     paths = _paths(segments, list(reversed(order)))
     assert [name for name, _ in paths] == order
@@ -105,7 +108,7 @@ def test_combined_paths_follow_minor_to_major_order() -> None:
 
 def test_combined_paths_vertex_total_matches_segments() -> None:
     rng = np.random.default_rng(7)
-    classes = list(cmp._COMBINED_ROAD_ORDER)
+    classes = list(roads._COMBINED_ROAD_ORDER)
     segments = [rng.random((int(rng.integers(2, 9)), 2)) for _ in range(200)]
     seg_classes = [classes[int(i)] for i in rng.integers(0, len(classes), 200)]
     paths = _paths(segments, seg_classes)
@@ -156,9 +159,9 @@ def test_flat_roads_round_trip() -> None:
     assert offsets.dtype == np.int64 and offsets.tolist() == [0, 3, 3, 4, 6]
     assert codes.dtype == np.uint8 and [road_classes.ROAD_CLASSES[c] for c in codes] == classes
     prepared = _prepared(segments, classes)
-    got = cmp._road_segments(prepared)
+    got = roads._road_segments(prepared)
     assert len(got) == 4 and all(np.array_equal(g, s) and g.shape == s.shape for g, s in zip(got, segments))
-    assert [g.tolist() for g in cmp._road_segments(prepared, np.array([3, 0]))] == [segments[3].tolist(), segments[0].tolist()]
+    assert [g.tolist() for g in roads._road_segments(prepared, np.array([3, 0]))] == [segments[3].tolist(), segments[0].tolist()]
 
 
 def test_flat_roads_empty_and_unknown_class() -> None:
@@ -177,12 +180,12 @@ def test_road_artists_per_mode() -> None:
     prepared = _prepared([_seg((1, 1), (2, 2)), _seg((3, 3), (4, 4))], ["primary", "default"])
     fig = Figure()
     ax = fig.add_axes((0.0, 0.0, 1.0, 1.0))
-    cmp._add_road_artists(ax, prepared, theme_lib.load_theme("noir"), 1.5, "separate", "keep")
+    roads._add_road_artists(ax, prepared, theme_lib.load_theme("noir"), 1.5, "separate", "keep")
     assert [type(c) for c in ax.collections] == [LineCollection]
 
     ax2 = fig.add_axes((0.0, 0.0, 1.0, 1.0))
     theme = theme_lib.load_theme("noir")
-    cmp._add_road_artists(ax2, prepared, theme, 1.5, "combined", "keep")
+    roads._add_road_artists(ax2, prepared, theme, 1.5, "combined", "keep")
     collections = ax2.collections
     assert [type(c) for c in collections] == [PathCollection, PathCollection]
     for collection, road_class in zip(collections, ["default", "primary"]):
@@ -190,12 +193,12 @@ def test_road_artists_per_mode() -> None:
         assert np.asarray(collection.get_facecolor()).size == 0
         assert np.array_equal(collection.get_linewidth(), [road_classes._BASE_ROAD_WIDTHS[road_class] * 1.5])
         edge = collection.get_edgecolor()
-        assert np.array_equal(edge, mcolors.to_rgba_array(cmp._theme_road_colors(theme)[road_class]))
+        assert np.array_equal(edge, mcolors.to_rgba_array(roads._theme_road_colors(theme)[road_class]))
         assert collection.get_joinstyle() is None and collection.get_capstyle() is None
 
 
 @pytest.mark.parametrize("road_twins", ["keep", "drop"])
-def test_separate_colors_and_widths_per_edge(road_twins: cmp.RoadTwins) -> None:
+def test_separate_colors_and_widths_per_edge(road_twins: roads.RoadTwins) -> None:
     """One color, width and solid dash pattern per drawn edge, from its class, in edge order."""
     classes = ["primary", "default", "motorway", "residential", "secondary", "tertiary", "primary", "residential"]
     segments = [_seg((i, 0), (i, 1)) for i in range(len(classes))]
@@ -206,12 +209,12 @@ def test_separate_colors_and_widths_per_edge(road_twins: cmp.RoadTwins) -> None:
     theme = theme_lib.load_theme("noir")
     fig = Figure()
     ax = fig.add_axes((0.0, 0.0, 1.0, 1.0))
-    cmp._add_road_artists(ax, prepared, theme, 1.5, "separate", road_twins)
+    roads._add_road_artists(ax, prepared, theme, 1.5, "separate", road_twins)
 
     (collection,) = ax.collections
     drawn = classes if road_twins == "keep" else classes[:-1]
-    scale = cmp._TWIN_DROP_WIDTH_SCALE if road_twins == "drop" else dict.fromkeys(road_classes.ROAD_CLASSES, 1.0)
-    colors = cmp._theme_road_colors(theme)
+    scale = roads._TWIN_DROP_WIDTH_SCALE if road_twins == "drop" else dict.fromkeys(road_classes.ROAD_CLASSES, 1.0)
+    colors = roads._theme_road_colors(theme)
     assert isinstance(collection, LineCollection) and collection.get_zorder() == 1
     assert len(collection.get_paths()) == len(drawn)
     assert np.array_equal(collection.get_colors(), np.array([mcolors.to_rgba(colors[c]) for c in drawn]))
@@ -251,7 +254,7 @@ def test_combined_differs_only_where_segments_overlap() -> None:
 
 def test_render_poster_combined_is_deterministic(tmp_path: Path) -> None:
     rng = np.random.default_rng(3)
-    classes = list(cmp._COMBINED_ROAD_ORDER)
+    classes = list(roads._COMBINED_ROAD_ORDER)
     center = np.array(Transformer.from_crs("EPSG:4326", "EPSG:32633", always_xy=True).transform(12.3, 45.0))
     segments = [center + rng.random((4, 2)) * 1000 - 500 for _ in range(300)]
     seg_classes = [classes[i % len(classes)] for i in range(300)]
@@ -259,8 +262,8 @@ def test_render_poster_combined_is_deterministic(tmp_path: Path) -> None:
     outputs = []
     for name, data in (("a.png", prepared), ("b.png", prepared), ("empty.png", _prepared([], []))):
         out = tmp_path / name
-        cmp.render_poster(data, theme_lib.load_theme("noir"), (45.0, 12.3), 500.0, str(out), "png",
-                          layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2, road_render="combined")
+        poster.render_poster(data, theme_lib.load_theme("noir"), (45.0, 12.3), 500.0, str(out), "png",
+                             layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2, road_render="combined")
         outputs.append(out.read_bytes())
     assert outputs[0] == outputs[1]
     assert outputs[0] != outputs[2], "roads were drawn"
@@ -275,13 +278,13 @@ def test_render_poster_defaults_are_combined_and_drop(tmp_path: Path) -> None:
     )
     theme = theme_lib.load_theme("noir")
 
-    def render(options: tuple[cmp.RoadRender, cmp.RoadTwins] | None) -> bytes:
+    def render(options: tuple[roads.RoadRender, roads.RoadTwins] | None) -> bytes:
         out = tmp_path / f"{options}.png"
         args = (prepared, theme, (45.0, 12.3), 500.0, str(out), "png", layers_lib.DEFAULT_LAYERS_CONFIG)
         if options is None:
-            cmp.render_poster(*args, width=2, height=2)
+            poster.render_poster(*args, width=2, height=2)
         else:
-            cmp.render_poster(*args, width=2, height=2, road_render=options[0], road_twins=options[1])
+            poster.render_poster(*args, width=2, height=2, road_render=options[0], road_twins=options[1])
         return out.read_bytes()
 
     default = render(None)
@@ -394,7 +397,7 @@ def test_twins_match_reference_on_random_network() -> None:
     classes: list[str] = []
     for i in range(400):
         seg = grid[i, : int(rng.integers(1, 6))]
-        road_class = cmp._COMBINED_ROAD_ORDER[int(rng.integers(0, 2))]
+        road_class = roads._COMBINED_ROAD_ORDER[int(rng.integers(0, 2))]
         segments.append(seg)
         classes.append(road_class)
         if rng.random() < 0.6:  # two-way: add the reversed twin, sometimes much later
@@ -415,7 +418,7 @@ def test_separate_drop_draws_only_edges_without_twin_flag() -> None:
     assert prepared["road_twins"].tolist() == [False, False, True]
     fig = Figure()
     ax = fig.add_axes((0.0, 0.0, 1.0, 1.0))
-    cmp._add_road_artists(ax, prepared, theme_lib.load_theme("noir"), 1.0, "separate", "drop")
+    roads._add_road_artists(ax, prepared, theme_lib.load_theme("noir"), 1.0, "separate", "drop")
     (collection,) = ax.collections
     assert [np.asarray(p.vertices).tolist() for p in collection.get_paths()] == [A.tolist(), other.tolist()]
     assert np.asarray(collection.get_linewidth()).tolist() == pytest.approx([0.4 * 1.18, 1.2])
@@ -427,14 +430,14 @@ def test_render_poster_road_twins(tmp_path: Path) -> None:
     oneway = _seg((x - 100, y + 100), (x + 100, y - 100))
     theme = theme_lib.load_theme("noir")
 
-    def render(name: str, segments: list[NDArray[np.float64]], road_twins: cmp.RoadTwins | None) -> bytes:
+    def render(name: str, segments: list[NDArray[np.float64]], road_twins: roads.RoadTwins | None) -> bytes:
         out = tmp_path / f"{name}.png"
         args = (_prepared(segments, ["primary"] * len(segments)), theme, (45.0, 12.3), 500.0, str(out), "png",
                 layers_lib.DEFAULT_LAYERS_CONFIG)
         if road_twins is None:
-            cmp.render_poster(*args, width=2, height=2)
+            poster.render_poster(*args, width=2, height=2)
         else:
-            cmp.render_poster(*args, width=2, height=2, road_twins=road_twins)
+            poster.render_poster(*args, width=2, height=2, road_twins=road_twins)
         return out.read_bytes()
 
     two_way = [street, oneway, street[::-1].copy()]
@@ -477,8 +480,8 @@ def test_prepared_v4_bundle_round_trip(tmp_path: Path, monkeypatch: pytest.Monke
     assert pickle_cache._prepared_key((1.0, 2.0), 3.0, "h", False).startswith("prepared_v4_")
 
 
-@pytest.mark.parametrize("road_render", cmp.ROAD_RENDER_MODES)
-def test_v4_twin_flags_render_like_removing_the_twins(tmp_path: Path, road_render: cmp.RoadRender) -> None:
+@pytest.mark.parametrize("road_render", roads.ROAD_RENDER_MODES)
+def test_v4_twin_flags_render_like_removing_the_twins(tmp_path: Path, road_render: roads.RoadRender) -> None:
     """drop on the full bundle = the edge list with the twins removed (the render-time removal it replaces)."""
     segments, classes = _random_network(9)
     full = _prepared(segments, classes)
@@ -488,33 +491,33 @@ def test_v4_twin_flags_render_like_removing_the_twins(tmp_path: Path, road_rende
     assert not without["road_twins"].any()
     theme = theme_lib.load_theme("noir")
     outputs = []
-    cases: tuple[tuple[str, prepare.PreparedData, cmp.RoadTwins], ...] = (
+    cases: tuple[tuple[str, prepare.PreparedData, roads.RoadTwins], ...] = (
         ("drop", full, "drop"), ("removed", without, "drop"), ("keep", full, "keep")
     )
     for name, data, twins in cases:
         out = tmp_path / f"{name}.png"
-        cmp.render_poster(data, theme, (45.0, 12.3), 500.0, str(out), "png", layers_lib.DEFAULT_LAYERS_CONFIG,
-                          width=2, height=2, road_render=road_render, road_twins=twins)
+        poster.render_poster(data, theme, (45.0, 12.3), 500.0, str(out), "png", layers_lib.DEFAULT_LAYERS_CONFIG,
+                             width=2, height=2, road_render=road_render, road_twins=twins)
         outputs.append(out.read_bytes())
     assert outputs[0] == outputs[1]
     assert outputs[0] != outputs[2]
 
 
-@pytest.mark.parametrize("road_render", cmp.ROAD_RENDER_MODES)
-def test_drop_scales_widths_and_keep_does_not(road_render: cmp.RoadRender) -> None:
-    order = list(cmp._COMBINED_ROAD_ORDER)
+@pytest.mark.parametrize("road_render", roads.ROAD_RENDER_MODES)
+def test_drop_scales_widths_and_keep_does_not(road_render: roads.RoadRender) -> None:
+    order = list(roads._COMBINED_ROAD_ORDER)
     prepared = _prepared([_seg((i, 0), (i, 1)) for i in range(len(order))], order)
     widths: dict[str, list[float]] = {}
-    for twins in cmp.ROAD_TWIN_MODES:
+    for twins in roads.ROAD_TWIN_MODES:
         fig = Figure()
         ax = fig.add_axes((0.0, 0.0, 1.0, 1.0))
-        cmp._add_road_artists(ax, prepared, theme_lib.load_theme("noir"), 2.0, road_render, twins)
+        roads._add_road_artists(ax, prepared, theme_lib.load_theme("noir"), 2.0, road_render, twins)
         widths[twins] = [w for c in ax.collections for w in np.asarray(c.get_linewidth()).tolist()]
     # Both modes list the classes in _COMBINED_ROAD_ORDER here (separate: edge order).
     assert widths["keep"] == [road_classes._BASE_ROAD_WIDTHS[c] * 2.0 for c in order]
-    assert widths["drop"] == pytest.approx([road_classes._BASE_ROAD_WIDTHS[c] * cmp._TWIN_DROP_WIDTH_SCALE[c] * 2.0 for c in order])
-    assert cmp._TWIN_DROP_WIDTH_SCALE.keys() == road_classes._BASE_ROAD_WIDTHS.keys()
-    assert [cmp._TWIN_DROP_WIDTH_SCALE[c] for c in order] == [1.18, 1.18, 1.04, 1.04, 1.0, 1.0]
+    assert widths["drop"] == pytest.approx([road_classes._BASE_ROAD_WIDTHS[c] * roads._TWIN_DROP_WIDTH_SCALE[c] * 2.0 for c in order])
+    assert roads._TWIN_DROP_WIDTH_SCALE.keys() == road_classes._BASE_ROAD_WIDTHS.keys()
+    assert [roads._TWIN_DROP_WIDTH_SCALE[c] for c in order] == [1.18, 1.18, 1.04, 1.04, 1.0, 1.0]
 
 
 # --- --svg-layers ---
@@ -523,7 +526,7 @@ SVG_NS = "{http://www.w3.org/2000/svg}"
 INKSCAPE_NS = "{http://www.inkscape.org/namespaces/inkscape}"
 
 
-def _svg_poster(tmp_path: Path, road_render: cmp.RoadRender, svg_layers: bool) -> Path:
+def _svg_poster(tmp_path: Path, road_render: roads.RoadRender, svg_layers: bool) -> Path:
     """SVG poster of a small network (every edge drawn: road_twins keep), with water and a two-stroke rail."""
     x, y = Transformer.from_crs("EPSG:4326", "EPSG:32633", always_xy=True).transform(12.3, 45.0)
     classes = ["primary", "motorway", "primary", "residential", "primary", "motorway"]
@@ -533,14 +536,14 @@ def _svg_poster(tmp_path: Path, road_render: cmp.RoadRender, svg_layers: bool) -
     prepared["lines"] = {"rail": [_seg((x, y), (x + 200, y + 10))]}
     theme: theme_lib.Theme = {**theme_lib.load_theme("noir"), "rail_core": "#ff0000"}
     out = tmp_path / f"{road_render}_{svg_layers}.svg"
-    cmp.render_poster(prepared, theme, (45.0, 12.3), 500.0, str(out), "svg", layers_lib.DEFAULT_LAYERS_CONFIG,
-                      width=2, height=2, city="Venice", country="Italy", road_render=road_render,
-                      road_twins="keep", svg_layers=svg_layers)
+    poster.render_poster(prepared, theme, (45.0, 12.3), 500.0, str(out), "svg", layers_lib.DEFAULT_LAYERS_CONFIG,
+                         width=2, height=2, city="Venice", country="Italy", road_render=road_render,
+                         road_twins="keep", svg_layers=svg_layers)
     return out
 
 
-@pytest.mark.parametrize("road_render", cmp.ROAD_RENDER_MODES)
-def test_svg_layers_one_inkscape_layer_per_drawn_layer(tmp_path: Path, road_render: cmp.RoadRender) -> None:
+@pytest.mark.parametrize("road_render", roads.ROAD_RENDER_MODES)
+def test_svg_layers_one_inkscape_layer_per_drawn_layer(tmp_path: Path, road_render: roads.RoadRender) -> None:
     text = _svg_poster(tmp_path, road_render, svg_layers=True).read_text(encoding="utf-8")
     assert text.startswith('<?xml version="1.0" encoding="utf-8" standalone="no"?>\n<!DOCTYPE svg')
     svg_start = text.index("<svg")
@@ -578,7 +581,7 @@ def test_svg_layers_one_inkscape_layer_per_drawn_layer(tmp_path: Path, road_rend
     edges = {"residential": 1, "primary": 3, "motorway": 2}
     expected = edges if road_render == "separate" else dict.fromkeys(edges, 1)
     paths = {g.get("id"): len(g.findall(f"{SVG_NS}path")) for g in layers}
-    assert {c: paths[cmp._road_layer_id(c)] for c in edges} == expected
+    assert {c: paths[roads._road_layer_id(c)] for c in edges} == expected
 
 
 def test_add_svg_layers_wraps_an_unclipped_image(tmp_path: Path) -> None:
@@ -588,7 +591,7 @@ def test_add_svg_layers_wraps_an_unclipped_image(tmp_path: Path) -> None:
         '  <image id="fade"/>\n  <g clip-path="url(#c)">\n   <image id="clipped"/>\n  </g>\n </g>\n</svg>\n',
         encoding="utf-8",
     )
-    cmp._add_svg_layers(str(out), {"map": "Map", "fade": "Fade", "clipped": "Clipped"})
+    render_svg._add_svg_layers(str(out), {"map": "Map", "fade": "Fade", "clipped": "Clipped"})
     text = out.read_text(encoding="utf-8")
     assert text.startswith('<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape=')
     root = ET.fromstring(text)
@@ -602,7 +605,7 @@ def test_add_svg_layers_wraps_an_unclipped_image(tmp_path: Path) -> None:
 
 
 def test_svg_without_layers_has_no_inkscape_attributes(tmp_path: Path) -> None:
-    for road_render in cmp.ROAD_RENDER_MODES:
+    for road_render in roads.ROAD_RENDER_MODES:
         text = _svg_poster(tmp_path, road_render, svg_layers=False).read_text(encoding="utf-8")
         assert "inkscape" not in text
         assert 'id="roads-' not in text
@@ -613,7 +616,7 @@ def test_separate_svg_layers_draws_one_collection_per_class() -> None:
                          ["residential", "motorway", "residential", "residential"])
     fig = Figure()
     ax = fig.add_axes((0.0, 0.0, 1.0, 1.0))
-    cmp._add_road_artists(ax, prepared, theme_lib.load_theme("noir"), 1.0, "separate", "drop", svg_layers=True)
+    roads._add_road_artists(ax, prepared, theme_lib.load_theme("noir"), 1.0, "separate", "drop", svg_layers=True)
     assert [c.get_gid() for c in ax.collections] == ["roads-residential", "roads-motorway"]
     residential, motorway = ax.collections
     assert isinstance(residential, LineCollection) and residential.get_zorder() == 1
@@ -622,14 +625,14 @@ def test_separate_svg_layers_draws_one_collection_per_class() -> None:
     assert len(motorway.get_paths()) == 1
 
 
-@pytest.mark.parametrize("road_render", cmp.ROAD_RENDER_MODES)
-def test_svg_layers_does_not_change_png(tmp_path: Path, road_render: cmp.RoadRender) -> None:
+@pytest.mark.parametrize("road_render", roads.ROAD_RENDER_MODES)
+def test_svg_layers_does_not_change_png(tmp_path: Path, road_render: roads.RoadRender) -> None:
     prepared = _prepared(*_random_network(4))
     outputs = []
     for svg_layers in (False, True):
         out = tmp_path / f"{svg_layers}.png"
-        cmp.render_poster(prepared, theme_lib.load_theme("noir"), (45.0, 12.3), 500.0, str(out), "png",
-                          layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2, road_render=road_render, svg_layers=svg_layers)
+        poster.render_poster(prepared, theme_lib.load_theme("noir"), (45.0, 12.3), 500.0, str(out), "png",
+                             layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2, road_render=road_render, svg_layers=svg_layers)
         outputs.append(out.read_bytes())
     assert outputs[0] == outputs[1]
 

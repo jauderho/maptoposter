@@ -30,6 +30,11 @@ from maptoposter import prepare
 from maptoposter import road_classes
 from maptoposter import themes as theme_lib
 from maptoposter.fetch import ocean
+from maptoposter.render import fades
+from maptoposter.render import png as render_png
+from maptoposter.render import poster
+from maptoposter.render import roads
+from maptoposter.render import text as render_text
 
 ROAD_CLASSES = ("motorway", "primary", "secondary", "tertiary", "residential", "default")
 THEME_KEYS = ("bg", "text", "gradient_color", "water", "parks", *(f"road_{c}" for c in ROAD_CLASSES))
@@ -45,20 +50,20 @@ PINNED_REPO_LAYERS_HASH = "a1409fc7"
 
 @pytest.mark.parametrize("text", ["", "Paris", "São Paulo", "12345", "!!! 42 ???"])
 def test_is_latin_script_true(text: str) -> None:
-    assert cmp.is_latin_script(text) is True
+    assert render_text.is_latin_script(text) is True
 
 
 @pytest.mark.parametrize("text", ["東京", "กรุงเทพมหานคร", "القاهرة"])
 def test_is_latin_script_false_for_non_latin(text: str) -> None:
-    assert cmp.is_latin_script(text) is False
+    assert render_text.is_latin_script(text) is False
 
 
 def test_is_latin_script_ratio_exactly_080_is_false() -> None:
-    assert cmp.is_latin_script("abcd東") is False
+    assert render_text.is_latin_script("abcd東") is False
 
 
 def test_is_latin_script_ratio_090_is_true() -> None:
-    assert cmp.is_latin_script("abcdefghi東") is True
+    assert render_text.is_latin_script("abcdefghi東") is True
 
 
 # --- _classify_highway ---
@@ -106,7 +111,7 @@ def test_classify_highway_none_is_residential() -> None:
 
 def test_theme_road_colors_maps_all_classes() -> None:
     theme = cast("theme_lib.Theme", {f"road_{c}": f"#{i:06x}" for i, c in enumerate(ROAD_CLASSES)})
-    assert cmp._theme_road_colors(theme) == {c: f"#{i:06x}" for i, c in enumerate(ROAD_CLASSES)}
+    assert roads._theme_road_colors(theme) == {c: f"#{i:06x}" for i, c in enumerate(ROAD_CLASSES)}
 
 
 # --- _layers_config_hash ---
@@ -163,7 +168,7 @@ def test_ocean_bbox_lon_span_wider_at_high_latitude() -> None:
 
 def _crop_halves(size: tuple[float, float], dist: float) -> tuple[float, float]:
     lat, lon = 40.0, -74.0
-    xlim, ylim = cmp.get_crop_limits("EPSG:3857", (lat, lon), Figure(figsize=size), dist)
+    xlim, ylim = poster.get_crop_limits("EPSG:3857", (lat, lon), Figure(figsize=size), dist)
     return (xlim[1] - xlim[0]) / 2, (ylim[1] - ylim[0]) / 2
 
 
@@ -187,7 +192,7 @@ def test_crop_limits_square() -> None:
 
 def test_crop_limits_centered_on_projected_point() -> None:
     lat, lon = 35.68, 139.69
-    xlim, ylim = cmp.get_crop_limits("EPSG:3857", (lat, lon), Figure(figsize=(12, 16)), 500.0)
+    xlim, ylim = poster.get_crop_limits("EPSG:3857", (lat, lon), Figure(figsize=(12, 16)), 500.0)
     cx, cy = Transformer.from_crs("EPSG:4326", "EPSG:3857", always_xy=True).transform(lon, lat)
     assert (xlim[0] + xlim[1]) / 2 == pytest.approx(cx)
     assert (ylim[0] + ylim[1]) / 2 == pytest.approx(cy)
@@ -358,7 +363,7 @@ def _fade_column(location: str, height_in: float) -> np.ndarray:
     ax.set_ylim(0, 1)
     ax.axis("off")
     ax.add_patch(Rectangle((0, 0), 1, 1, color="#ffffff"))
-    cmp.create_gradient_fade(ax, "#000000", location=location)
+    fades.create_gradient_fade(ax, "#000000", location=location)
     buf = io.BytesIO()
     fig.savefig(buf, format="raw", dpi=300)
     return np.frombuffer(buf.getvalue(), dtype=np.uint8).reshape(-1, 300, 4)[:, 150, 0].astype(int)
@@ -420,7 +425,7 @@ def _fade_render(location: str | None, fast: bool, geometry: str, bg: str = "#20
     ax.set_xlim(0, 1)
     ax.set_ylim(0, 1)
     if location is not None:
-        cmp.create_gradient_fade(ax, "#c04020", location=location)
+        fades.create_gradient_fade(ax, "#c04020", location=location)
         if not fast:
             ax.images[-1].__class__ = AxesImage
     buf = io.BytesIO()
@@ -435,7 +440,7 @@ def _count_plain_fade_draws(monkeypatch: pytest.MonkeyPatch) -> list[object]:
     plain_draw = AxesImage.draw
 
     def counting_draw(self: AxesImage, renderer: RendererBase) -> None:
-        if isinstance(self, cmp._FadeImage):
+        if isinstance(self, fades._FadeImage):
             calls.append(self)
         plain_draw(self, renderer)
 
@@ -481,7 +486,7 @@ def test_save_png_rgb_matches_matplotlib_rgba_png(tmp_path: Path) -> None:
     fig.set_dpi(300)
     bbox = fig.get_tightbbox().padded(0.05)
     fig.savefig(tmp_path / "rgba.png", format="png", facecolor="#123456", bbox_inches=bbox, dpi=300)
-    cmp._save_png_rgb(fig, str(tmp_path / "rgb.png"), "#123456", bbox, 300)
+    render_png._save_png_rgb(fig, str(tmp_path / "rgb.png"), "#123456", bbox, 300)
 
     with Image.open(tmp_path / "rgba.png") as rgba_im, Image.open(tmp_path / "rgb.png") as rgb_im:
         assert rgb_im.mode == "RGB"
@@ -513,7 +518,7 @@ def test_save_png_rgb_writes_valid_chunks_with_matplotlib_metadata(tmp_path: Pat
     fig.set_dpi(300)
     bbox = fig.get_tightbbox().padded(0.05)
     fig.savefig(tmp_path / "rgba.png", format="png", facecolor="#123456", bbox_inches=bbox, dpi=300)
-    cmp._save_png_rgb(fig, str(tmp_path / "rgb.png"), "#123456", bbox, 300)
+    render_png._save_png_rgb(fig, str(tmp_path / "rgb.png"), "#123456", bbox, 300)
 
     chunks = _png_chunks((tmp_path / "rgb.png").read_bytes())
     assert [c[0] for c in chunks] == [b"IHDR", b"tEXt", b"pHYs", b"IDAT", b"IEND"]
@@ -535,10 +540,10 @@ def test_save_png_rgb_converts_in_row_steps(tmp_path: Path, monkeypatch: pytest.
     fig.set_dpi(300)
     bbox = fig.get_tightbbox().padded(0.05)
     fig.savefig(tmp_path / "rgba.png", format="png", facecolor="#123456", bbox_inches=bbox, dpi=300)
-    monkeypatch.setattr(cmp, "PNG_CONVERT_ROWS", 1_000_000)
-    cmp._save_png_rgb(fig, str(tmp_path / "one.png"), "#123456", bbox, 300)
-    monkeypatch.setattr(cmp, "PNG_CONVERT_ROWS", 7)
-    cmp._save_png_rgb(fig, str(tmp_path / "steps.png"), "#123456", bbox, 300)
+    monkeypatch.setattr(render_png, "PNG_CONVERT_ROWS", 1_000_000)
+    render_png._save_png_rgb(fig, str(tmp_path / "one.png"), "#123456", bbox, 300)
+    monkeypatch.setattr(render_png, "PNG_CONVERT_ROWS", 7)
+    render_png._save_png_rgb(fig, str(tmp_path / "steps.png"), "#123456", bbox, 300)
 
     assert (tmp_path / "steps.png").read_bytes() == (tmp_path / "one.png").read_bytes()
     with Image.open(tmp_path / "rgba.png") as rgba_im, Image.open(tmp_path / "steps.png") as rgb_im:
@@ -553,7 +558,7 @@ def test_save_png_rgb_writes_png_for_any_file_name(tmp_path: Path, name: str) ->
     fig.add_subplot().plot([0, 1], [0, 1])
     fig.set_dpi(300)
     bbox = fig.get_tightbbox().padded(0.05)
-    cmp._save_png_rgb(fig, str(tmp_path / name), "#123456", bbox, 300)
+    render_png._save_png_rgb(fig, str(tmp_path / name), "#123456", bbox, 300)
 
     with Image.open(tmp_path / name) as im:
         assert im.format == "PNG"
@@ -573,7 +578,7 @@ def test_render_poster_png_drops_alpha_only_for_opaque_background(tmp_path: Path
     })
     theme = cast(theme_lib.Theme, {**theme_lib.load_theme("noir"), "bg": bg})
     out = tmp_path / "poster.png"
-    cmp.render_poster(prepared, theme, (45.0, 12.3), 500.0, str(out), "png", layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2)
+    poster.render_poster(prepared, theme, (45.0, 12.3), 500.0, str(out), "png", layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2)
     with Image.open(out) as im:
         assert im.mode == mode
 
@@ -587,7 +592,7 @@ def test_render_poster_no_text(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, 
             super().__init__(*args, **kwargs)
             figures.append(self)
 
-    monkeypatch.setattr(cmp, "Figure", RecordingFigure)
+    monkeypatch.setattr(poster, "Figure", RecordingFigure)
     prepared = cast(prepare.PreparedData, {
         "road_coords": np.array([[0.0, 0.0], [1.0, 1.0]]),
         "road_offsets": np.array([0, 2]),
@@ -598,8 +603,8 @@ def test_render_poster_no_text(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, 
         "crs": "EPSG:32633",
     })
     out = tmp_path / "poster.png"
-    cmp.render_poster(prepared, theme_lib.load_theme("noir"), (45.0, 12.3), 500.0, str(out), "png",
-                      layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2, city="Venice", country="Italy", no_text=no_text)
+    poster.render_poster(prepared, theme_lib.load_theme("noir"), (45.0, 12.3), 500.0, str(out), "png",
+                         layers_lib.DEFAULT_LAYERS_CONFIG, width=2, height=2, city="Venice", country="Italy", no_text=no_text)
 
     (ax,) = figures[0].axes
     texts = [t.get_text() for t in ax.texts]

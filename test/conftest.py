@@ -104,7 +104,8 @@ def _stdout_logging() -> Iterator[None]:
         logging.getLogger("maptoposter.terrain"), pickle_cache.logger, logging.getLogger("maptoposter.themes"),
         logging.getLogger("maptoposter.layers"), logging.getLogger("maptoposter.geocode"),
         logging.getLogger("maptoposter.fetch.osm"), logging.getLogger("maptoposter.fetch.ocean"),
-        logging.getLogger("maptoposter.prepare"),
+        logging.getLogger("maptoposter.prepare"), logging.getLogger("maptoposter.render.roads"),
+        logging.getLogger("maptoposter.render.routes"), logging.getLogger("maptoposter.render.poster"),
     )
     for log in (*loggers, logging.getLogger("__main__")):
         for handler in list(log.handlers):

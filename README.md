@@ -484,6 +484,16 @@ map_poster/
 │   ├── prepare.py          # Projection, flat road arrays, twin flags; the prepared bundle
 │   ├── terrain.py          # Elevation tiles (--topo)
 │   ├── model3d.py          # 3D-printable model (--format stl)
+│   ├── render/
+│   │   ├── poster.py       # render_poster: figure, layer order, save
+│   │   ├── areas.py        # Polygon and line layers
+│   │   ├── roads.py        # Road artists (--road-render, --road-twins)
+│   │   ├── terrain.py      # Hillshade and contours (--topo)
+│   │   ├── routes.py       # GPX routes (--gpx)
+│   │   ├── fades.py        # Top/bottom gradient fades
+│   │   ├── text.py         # City, country, coordinates and credit text
+│   │   ├── png.py          # RGB PNG writer
+│   │   └── svg.py          # Inkscape layers (--svg-layers)
 │   └── fetch/
 │       ├── osm.py          # Street network and feature layer downloads
 │       ├── ocean.py        # OSM water-polygons dataset (--ocean)
@@ -538,13 +548,13 @@ Warm runs (cached prepared bundle) skip stages 1-2 entirely — they never even 
 | `fetch.osm.fetch_layers()` | Concurrent OSM downloads (street network + every configured layer) | Changing how data is fetched/cached |
 | `maptoposter/fetch/street_network.py` | Builds the road network from the Overpass response, as `ox.graph_from_point(..., network_type='all')` would, without networkx | Changing which roads are kept (other network types need `ox.graph_from_point`) |
 | `prepare.prepare_render_data()` | Projection, road classification, polygon/line extraction; builds the cached bundle | Adding data that rendering needs |
-| `render_poster()` | Pure matplotlib rendering from the bundle | Changing visual output |
+| `render.poster.render_poster()` | Pure matplotlib rendering from the bundle, one function per layer | Changing visual output |
 | `road_classes._classify_highway()` | Road class label by OSM highway tag | Changing road hierarchy |
-| `_theme_road_colors()` / `road_classes._BASE_ROAD_WIDTHS` | Road class → color / width | Changing road styling or weights |
-| `create_gradient_fade()` | Top/bottom fade effect | Modifying gradient overlay |
+| `render.roads._theme_road_colors()` / `road_classes._BASE_ROAD_WIDTHS` | Road class → color / width | Changing road styling or weights |
+| `render.fades.create_gradient_fade()` | Top/bottom fade effect | Modifying gradient overlay |
 | `themes.load_theme()` | JSON theme → dict | Adding new theme properties |
 | `layers.load_layers_config()` | Loads `layers.json` (embedded fallback) | Changing layer config handling |
-| `is_latin_script()` | Detects script for typography | Supporting new scripts |
+| `render.text.is_latin_script()` | Detects script for typography | Supporting new scripts |
 | `load_fonts()` | Load custom/default fonts | Changing font loading logic |
 
 ### Rendering Layers (z-order)
