@@ -16,6 +16,8 @@ from matplotlib.image import AxesImage
 from matplotlib.transforms import Bbox, TransformedBbox
 from numpy.typing import ArrayLike, NDArray
 
+from maptoposter.themes import Theme
+
 if TYPE_CHECKING:
     # Only used for type hints.
     from matplotlib.backend_bases import RendererBase
@@ -177,3 +179,11 @@ def create_gradient_fade(ax: Axes, color: str, location: str = "bottom", zorder:
     )
     # Same image; only the PNG drawing is faster (see _FadeImage).
     image.__class__ = _FadeImage
+
+
+def _add_fade_artists(ax: Axes, theme: Theme, svg_gid: Callable[[str, str], str | None]) -> None:
+    """The bottom and top gradient fades (zorder 10), in that order."""
+    create_gradient_fade(ax, theme["gradient_color"], location="bottom", zorder=10)
+    ax.images[-1].set_gid(svg_gid("fade-bottom", "Fade: bottom"))
+    create_gradient_fade(ax, theme["gradient_color"], location="top", zorder=10)
+    ax.images[-1].set_gid(svg_gid("fade-top", "Fade: top"))

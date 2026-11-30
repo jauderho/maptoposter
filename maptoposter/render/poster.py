@@ -9,13 +9,13 @@ modules are lazy imports, used only when that option is on.
 
 import logging
 import time
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 lazy from pyproj import Transformer
 # --svg-layers only (post-processing of the saved SVG file).
 lazy from maptoposter.render.svg import _add_svg_layers
-# --topo only: contours and hillshade, and the elevation data credit.
-lazy from maptoposter import terrain
+# --topo only: contours and hillshade.
 lazy from maptoposter.render.terrain import _add_terrain_artists
 # --gpx only.
 lazy from maptoposter.render.routes import _add_route_artists
@@ -23,18 +23,18 @@ lazy from maptoposter.render.routes import _add_route_artists
 import matplotlib
 import matplotlib.colors as mcolors
 import numpy as np
+from matplotlib.axes import Axes
 from matplotlib.backends.backend_agg import FigureCanvasAgg
-from matplotlib.collections import LineCollection, PathCollection
 from matplotlib.figure import Figure
-from matplotlib.font_manager import FontProperties
 from numpy.typing import NDArray
 
 from maptoposter.layers import LayersConfig
 from maptoposter.prepare import PreparedData
 from maptoposter.render import png
-from maptoposter.render.fades import create_gradient_fade
+from maptoposter.render.areas import _add_line_artists, _add_polygon_artists
+from maptoposter.render.fades import _add_fade_artists
 from maptoposter.render.roads import RoadRender, RoadTwins, _add_road_artists, _road_layer_id
-from maptoposter.render.text import FONTS, is_latin_script
+from maptoposter.render.text import _add_attribution_artist, _add_text_artists
 from maptoposter.road_classes import ROAD_CLASSES
 from maptoposter.themes import Theme
 
@@ -177,6 +177,50 @@ def render_poster(
     logger.info("Rendering '%s' poster for %s, %s...", theme.get("name", "theme"), city, country)
     logger.debug("Render: format=%s size=%sx%s in output=%s", output_format, width, height, output_file)
 
+    fig, ax = _new_figure(theme, width, height, svg_gid)
+
+    _add_polygon_artists(ax, prepared, theme, layers_config, svg_gid)
+
+    # Calculate scale factor based on smaller dimension (reference 12 inches).
+    # Used both for text sizing and for road/line-layer linewidth scaling (issue #125).
+    scale_factor = min(height, width) / 12.0
+
+    # Layer 1b: --topo hillshade and contours
+    if terrain_grid is not None:
+        _add_terrain_artists(
+            ax, terrain_grid, theme, scale_factor, contour_interval,
+            (svg_gid("hillshade", "Hillshade"), svg_gid("contours", "Contours")),
+        )
+
+    # Layer 2: Roads with hierarchy coloring
+    _add_road_artists(ax, prepared, theme, scale_factor, road_render, road_twins, svg_layers)
+    for road_class in ROAD_CLASSES:
+        svg_gid(_road_layer_id(road_class), f"Roads: {road_class}")
+
+    _add_line_artists(ax, prepared, theme, layers_config, scale_factor, svg_gid)
+
+    crop_xlim, crop_ylim = _set_map_limits(ax, fig, prepared, point, dist)
+
+    # Layer 2c: --gpx routes
+    if routes:
+        _add_route_artists(ax, routes, prepared["crs"], theme, scale_factor, crop_xlim, crop_ylim, svg_gid("route", "Route"))
+
+    # Layer 3: Gradients (Top and Bottom)
+    _add_fade_artists(ax, theme, svg_gid)
+
+    # The text is skipped for --no-text; the attribution below stays (OSM licence).
+    if not no_text:
+        _add_text_artists(ax, theme, point, display_city, display_country, fonts, scale_factor, svg_gid)
+    _add_attribution_artist(ax, theme, terrain_grid, svg_gid)
+
+    _save_poster(fig, theme, output_file, output_format, svg_layers, svg_labels, dpi)
+
+    logger.info("✓ Done! Poster saved as %s", output_file)
+    logger.debug("Render stage took %.2fs", time.perf_counter() - render_start)
+
+
+def _new_figure(theme: Theme, width: float, height: float, svg_gid: Callable[[str, str], str | None]) -> tuple[Figure, Axes]:
+    """The poster figure on an Agg canvas and its map axes (full figure, no ticks, spines or margins)."""
     # A Figure on an Agg canvas, not pyplot: same figure as plt.subplots with
     # the Agg backend, without importing pyplot or keeping a figure manager.
     fig = Figure(figsize=(width, height), facecolor=theme["bg"])
@@ -200,244 +244,31 @@ def render_poster(
     ax.get_xaxis().set_visible(False)
     ax.get_yaxis().set_visible(False)
 
-    # Layer 1: Polygons (matplotlib-native PathCollection - no geopandas import
-    # needed on the render path; paths were built once in prepare_render_data).
-    # Color resolution: theme[color_key], falling back to theme[fallback_key] if
-    # given, else the layer is skipped entirely (e.g. the 17 existing themes have
-    # no farmland/forest/grass keys, so those layers fall back to "parks").
-    polygons = prepared["polygons"]
-    for layer in layers_config["polygon_layers"]:
-        paths = polygons.get(layer["name"])
-        if not paths:
-            continue
-        fallback_key = layer.get("fallback_key")
-        color = theme.get(layer["color_key"]) or (theme.get(fallback_key) if fallback_key else None)
-        if not color:
-            continue
-        # autolim=False here and below: the axes limits are set explicitly
-        # (set_xlim/set_ylim) after all layers are added, so the per-collection
-        # data-limit scan is wasted work.
-        ax.add_collection(
-            PathCollection(
-                paths, facecolor=color, edgecolor="none", zorder=layer["zorder"],
-                gid=svg_gid(layer["name"], layer["name"].capitalize()),
-            ),
-            autolim=False,
-        )
+    return fig, ax
 
-    # Calculate scale factor based on smaller dimension (reference 12 inches).
-    # Used both for text sizing and for road/line-layer linewidth scaling (issue #125).
-    scale_factor = min(height, width) / 12.0
 
-    # Layer 1b: --topo hillshade and contours
-    if terrain_grid is not None:
-        _add_terrain_artists(
-            ax, terrain_grid, theme, scale_factor, contour_interval,
-            (svg_gid("hillshade", "Hillshade"), svg_gid("contours", "Contours")),
-        )
-
-    # Layer 2: Roads with hierarchy coloring
-    _add_road_artists(ax, prepared, theme, scale_factor, road_render, road_twins, svg_layers)
-    for road_class in ROAD_CLASSES:
-        svg_gid(_road_layer_id(road_class), f"Roads: {road_class}")
-
-    # Layer 2b: configurable line layers (e.g. rail), each as its own
-    # LineCollection at its configured zorder. If the theme defines the layer's
-    # core_key (e.g. "rail_core"), draw a second, narrower LineCollection on top
-    # in that color for a dual-stroke "neon" look; themes without the core key
-    # (all 17 existing themes) just get the single-stroke line.
-    line_data = prepared["lines"]
-    for layer in layers_config["line_layers"]:
-        segments = line_data.get(layer["name"])
-        if not segments:
-            continue
-        fallback_key = layer.get("fallback_key")
-        color = theme.get(layer["color_key"]) or (theme.get(fallback_key) if fallback_key else None)
-        if not color:
-            continue
-        linewidth = layer["linewidth"] * scale_factor
-        ax.add_collection(
-            LineCollection(
-                segments, colors=color, linewidths=linewidth, zorder=layer["zorder"],
-                gid=svg_gid(layer["name"], layer["name"].capitalize()),
-            ),
-            autolim=False,
-        )
-
-        core_key = layer.get("core_key")
-        core_color = theme.get(core_key) if core_key else None
-        if core_color:
-            core_width = linewidth * layer.get("core_width_ratio", 0.4)
-            ax.add_collection(
-                LineCollection(
-                    segments,
-                    colors=core_color,
-                    linewidths=core_width,
-                    zorder=layer["zorder"] + 0.01,
-                    gid=svg_gid(f"{layer['name']}-core", f"{layer['name'].capitalize()}: core"),
-                ),
-                autolim=False,
-            )
-
+def _set_map_limits(
+    ax: Axes, fig: Figure, prepared: PreparedData, point: tuple[float, float], dist: float
+) -> tuple[tuple[float, float], tuple[float, float]]:
+    """Set the axes limits to the crop of the poster aspect (get_crop_limits); returns them (xlim, ylim)."""
     # Determine cropping limits to maintain the poster aspect ratio
     crop_xlim, crop_ylim = get_crop_limits(prepared["crs"], point, fig, dist)
     ax.set_aspect("equal", adjustable="box")
     ax.set_xlim(crop_xlim)
     ax.set_ylim(crop_ylim)
+    return crop_xlim, crop_ylim
 
-    # Layer 2c: --gpx routes
-    if routes:
-        _add_route_artists(ax, routes, prepared["crs"], theme, scale_factor, crop_xlim, crop_ylim, svg_gid("route", "Route"))
 
-    # Layer 3: Gradients (Top and Bottom)
-    create_gradient_fade(ax, theme["gradient_color"], location="bottom", zorder=10)
-    ax.images[-1].set_gid(svg_gid("fade-bottom", "Fade: bottom"))
-    create_gradient_fade(ax, theme["gradient_color"], location="top", zorder=10)
-    ax.images[-1].set_gid(svg_gid("fade-top", "Fade: top"))
-
-    # The text is skipped for --no-text; the attribution below stays (OSM licence).
-    if not no_text:
-        # Base font sizes (at 12 inches width)
-        base_main = 60
-        base_sub = 22
-        base_coords = 14
-        base_attr = 8
-
-        # 4. Typography - use custom fonts if provided, otherwise use default FONTS
-        active_fonts = fonts or FONTS
-        if active_fonts:
-            # font_main is calculated dynamically later based on length
-            font_sub = FontProperties(
-                fname=active_fonts["light"], size=base_sub * scale_factor
-            )
-            font_coords = FontProperties(
-                fname=active_fonts["regular"], size=base_coords * scale_factor
-            )
-            font_attr = FontProperties(
-                fname=active_fonts["light"], size=base_attr * scale_factor
-            )
-        else:
-            # Fallback to system fonts
-            font_sub = FontProperties(
-                family="monospace", weight="normal", size=base_sub * scale_factor
-            )
-            font_coords = FontProperties(
-                family="monospace", size=base_coords * scale_factor
-            )
-            font_attr = FontProperties(family="monospace", size=base_attr * scale_factor)
-
-        # Format city name based on script type
-        # Latin scripts: apply uppercase and letter spacing for aesthetic
-        # Non-Latin scripts (CJK, Thai, Arabic, etc.): no spacing, preserve case structure
-        if is_latin_script(display_city):
-            # Latin script: uppercase with letter spacing (e.g., "P  A  R  I  S")
-            spaced_city = "  ".join(list(display_city.upper()))
-        else:
-            # Non-Latin script: no spacing, no forced uppercase
-            # For scripts like Arabic, Thai, Japanese, etc.
-            spaced_city = display_city
-
-        # Dynamically adjust font size based on city name length to prevent truncation
-        # We use the already scaled "main" font size as the starting point.
-        base_adjusted_main = base_main * scale_factor
-        city_char_count = len(display_city)
-
-        # Heuristic: If length is > 10, start reducing.
-        if city_char_count > 10:
-            length_factor = 10 / city_char_count
-            adjusted_font_size = max(base_adjusted_main * length_factor, 10 * scale_factor)
-        else:
-            adjusted_font_size = base_adjusted_main
-
-        if active_fonts:
-            font_main_adjusted = FontProperties(
-                fname=active_fonts["bold"], size=adjusted_font_size
-            )
-        else:
-            font_main_adjusted = FontProperties(
-                family="monospace", weight="bold", size=adjusted_font_size
-            )
-
-        # --- BOTTOM TEXT ---
-        ax.text(
-            0.5,
-            0.14,
-            spaced_city,
-            transform=ax.transAxes,
-            color=theme["text"],
-            ha="center",
-            fontproperties=font_main_adjusted,
-            zorder=11,
-            gid=svg_gid("text-city", "Text: city"),
-        )
-
-        ax.text(
-            0.5,
-            0.10,
-            display_country.upper(),
-            transform=ax.transAxes,
-            color=theme["text"],
-            ha="center",
-            fontproperties=font_sub,
-            zorder=11,
-            gid=svg_gid("text-country", "Text: country"),
-        )
-
-        lat, lon = point
-        coords = (
-            f"{lat:.4f}° N / {lon:.4f}° E"
-            if lat >= 0
-            else f"{abs(lat):.4f}° S / {lon:.4f}° E"
-        )
-        if lon < 0:
-            coords = coords.replace("E", "W")
-
-        ax.text(
-            0.5,
-            0.07,
-            coords,
-            transform=ax.transAxes,
-            color=theme["text"],
-            alpha=0.7,
-            ha="center",
-            fontproperties=font_coords,
-            zorder=11,
-            gid=svg_gid("text-coordinates", "Text: coordinates"),
-        )
-
-        ax.plot(
-            [0.4, 0.6],
-            [0.125, 0.125],
-            transform=ax.transAxes,
-            color=theme["text"],
-            linewidth=1 * scale_factor,
-            zorder=11,
-            gid=svg_gid("text-divider", "Text: divider"),
-        )
-
-    # --- ATTRIBUTION (bottom right) ---
-    if FONTS:
-        font_attr = FontProperties(fname=FONTS["light"], size=8)
-    else:
-        font_attr = FontProperties(family="monospace", size=8)
-
-    credit = "© OpenStreetMap contributors"
-    if terrain_grid is not None:
-        credit += f" · {terrain.ATTRIBUTION}"
-    ax.text(
-        0.98,
-        0.02,
-        credit,
-        transform=ax.transAxes,
-        color=theme["text"],
-        alpha=0.5,
-        ha="right",
-        va="bottom",
-        fontproperties=font_attr,
-        zorder=11,
-        gid=svg_gid("text-attribution", "Text: attribution"),
-    )
-
+def _save_poster(
+    fig: Figure,
+    theme: Theme,
+    output_file: str,
+    output_format: str,
+    svg_layers: bool,
+    svg_labels: dict[str, str],
+    dpi: int,
+) -> None:
+    """Save the figure: an RGB PNG (opaque background) or matplotlib's PNG, SVG (with --svg-layers post-processing) or PDF."""
     # 5. Save
     logger.info("Saving to %s...", output_file)
 
@@ -480,6 +311,3 @@ def render_poster(
         )
         if svg_layers:
             _add_svg_layers(output_file, svg_labels)
-
-    logger.info("✓ Done! Poster saved as %s", output_file)
-    logger.debug("Render stage took %.2fs", time.perf_counter() - render_start)
