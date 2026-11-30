@@ -38,3 +38,6 @@ test_venv/
 htmlcov/
 .coverage
 .pytest_cache/
+
+# Google Fonts downloaded by --font-family
+fonts/cache/

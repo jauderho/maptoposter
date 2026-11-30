@@ -37,6 +37,19 @@ uv sync --locked
 uv run ./create_map_poster.py --city "Paris" --country "France"
 ```
 
+### As a command (uvx)
+
+Run it without a checkout, or install it as the `maptoposter` command:
+
+```bash
+uvx --from git+https://github.com/jauderho/maptoposter maptoposter --city "Paris" --country "France"
+
+uv tool install git+https://github.com/jauderho/maptoposter
+maptoposter --list-themes
+```
+
+The package includes the themes, the Roboto fonts and `layers.json`. A `themes/`, `fonts/` or `layers.json` in the working directory is used in their place. `cache/`, `posters/` and downloaded Google Fonts (`fonts/cache/`) go to the working directory.
+
 ### With pip + venv
 
 ```bash

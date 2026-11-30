@@ -42,12 +42,50 @@ dependencies = [
     "zlib-ng>=1.1.0,<2",
 ]
 
-[build-system]
-requires = ["setuptools>=84.2.1", "wheel"]
-build-backend = "setuptools.build_meta"
+[project.scripts]
+maptoposter = "create_map_poster:main"
 
-[tool.setuptools]
-py-modules = ["create_map_poster"]
+[build-system]
+requires = ["hatchling>=1.29.0,<2"]
+build-backend = "hatchling.build"
+
+# The wheel holds the program modules at the top level and the read-only
+# resources in maptoposter_data/ (found by font_management.resource_path).
+# Only tracked project files: hatch otherwise packs every file not in .gitignore.
+[tool.hatch.build.targets.sdist]
+only-include = [
+    "create_map_poster.py",
+    "font_management.py",
+    "overpass_fallback.py",
+    "postpass.py",
+    "street_network.py",
+    "fonts/Roboto-Bold.ttf",
+    "fonts/Roboto-Light.ttf",
+    "fonts/Roboto-Regular.ttf",
+    "themes",
+    "layers.json",
+    "scripts",
+    "test",
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md",
+]
+
+[tool.hatch.build.targets.wheel]
+only-include = [
+    "create_map_poster.py",
+    "font_management.py",
+    "overpass_fallback.py",
+    "postpass.py",
+    "street_network.py",
+]
+
+[tool.hatch.build.targets.wheel.force-include]
+"themes" = "maptoposter_data/themes"
+"fonts/Roboto-Bold.ttf" = "maptoposter_data/fonts/Roboto-Bold.ttf"
+"fonts/Roboto-Light.ttf" = "maptoposter_data/fonts/Roboto-Light.ttf"
+"fonts/Roboto-Regular.ttf" = "maptoposter_data/fonts/Roboto-Regular.ttf"
+"layers.json" = "maptoposter_data/layers.json"
 
 [dependency-groups]
 dev = [

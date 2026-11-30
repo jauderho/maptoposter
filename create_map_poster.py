@@ -243,10 +243,10 @@ class CacheError(Exception):
 CACHE_DIR_PATH = os.environ.get("CACHE_DIR", "cache")
 CACHE_DIR = Path(CACHE_DIR_PATH)
 
-THEMES_DIR = "themes"
+THEMES_DIR = font_management.resource_path("themes")
 FONTS_DIR = "fonts"
 POSTERS_DIR = "posters"
-LAYERS_CONFIG_FILE = "layers.json"
+LAYERS_CONFIG_FILE = font_management.resource_path("layers.json")
 
 FILE_ENCODING = "utf-8"
 
@@ -2354,7 +2354,8 @@ def list_themes() -> None:
         print()
 
 
-if __name__ == "__main__":
+def main() -> None:
+    """Command-line entry point (the maptoposter command and python create_map_poster.py)."""
     parser = argparse.ArgumentParser(
         description="Generate beautiful map posters for any city",
         color=True,
@@ -2746,3 +2747,7 @@ Examples:
         logger.error("\n✗ Error: %s", e)
         traceback.print_exc()
         sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

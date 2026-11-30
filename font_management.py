@@ -14,8 +14,32 @@ lazy import requests
 
 logger = logging.getLogger(__name__)
 
-FONTS_DIR = "fonts"
-FONTS_CACHE_DIR = Path(FONTS_DIR) / "cache"
+_MODULE_DIR = Path(__file__).resolve().parent
+# Where an installed wheel keeps themes/, fonts/ and layers.json
+# (pyproject.toml, [tool.hatch.build.targets.wheel.force-include]).
+BUNDLED_DATA_DIR = _MODULE_DIR / "maptoposter_data"
+
+
+def resource_path(name: str) -> str:
+    """
+    Path of a read-only program resource (themes, fonts, layers.json).
+
+    The first that exists of: ./name (a checkout, or the user's own themes in
+    the working directory), name next to this module (a checkout run from
+    another directory), name in BUNDLED_DATA_DIR (an installed wheel, such as
+    uvx maptoposter). If none exists: ./name.
+    """
+    for base in (Path(), _MODULE_DIR, BUNDLED_DATA_DIR):
+        path = base / name
+        if path.exists():
+            return str(path)
+    return name
+
+
+FONTS_DIR = resource_path("fonts")
+# Downloaded Google Fonts go to the working directory: the installed package
+# directory can be read-only.
+FONTS_CACHE_DIR = Path("fonts") / "cache"
 
 WEIGHT_KEYS = {300: "light", 400: "regular", 700: "bold"}
 
