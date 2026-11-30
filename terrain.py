@@ -58,10 +58,11 @@ logger = logging.getLogger(__name__)
 TILE_URL: Final = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"
 TILE_SIZE: Final = 256
 TERRARIUM_OFFSET_M: Final = 32768.0
-# Highest zoom used. z14 is about 9.5 m per pixel at the equator: finer than
-# the source data (SRTM, about 30 m) in most places.
+# Highest zoom used by default (Terrarium tiles exist up to z15). z14 is about
+# 9.5 m per pixel at the equator: finer than the source data (SRTM, about 30 m)
+# in most places.
 MAX_ZOOM: Final = 14
-# At most this many tiles for one map (8x8 tiles of 256 px).
+# At most this many tiles for one map by default (8x8 tiles of 256 px).
 MAX_TILES: Final = 64
 # Grid cells along the longer side of the map. Square cells.
 TARGET_GRID_CELLS: Final = 512
@@ -230,9 +231,11 @@ def tile_path(cache_dir: Path, tile: Tile) -> Path:
     return cache_dir / "terrarium" / str(z) / str(x) / f"{y}.png"
 
 
-def plan_tiles(bbox: BBox, resolution_m: float, cache_dir: Path) -> TilePlan:
+def plan_tiles(
+    bbox: BBox, resolution_m: float, cache_dir: Path, max_tiles: int = MAX_TILES, max_zoom: int = MAX_ZOOM
+) -> TilePlan:
     """Zoom, tiles and missing (not cached) tiles for a bbox. Reads nothing; checks file existence only."""
-    zoom = choose_zoom(bbox, resolution_m)
+    zoom = choose_zoom(bbox, resolution_m, max_tiles, max_zoom)
     tiles = tiles_for_bbox(bbox, zoom)
     return TilePlan(zoom, tiles, [t for t in tiles if not tile_path(cache_dir, t).exists()])
 
@@ -418,11 +421,17 @@ def _save_grid(path: Path, grid: TerrainGrid) -> None:
 
 
 def plan_terrain(
-    crs: object, xlim: tuple[float, float], ylim: tuple[float, float], cache_dir: Path, cells: int = TARGET_GRID_CELLS
+    crs: object,
+    xlim: tuple[float, float],
+    ylim: tuple[float, float],
+    cache_dir: Path,
+    cells: int = TARGET_GRID_CELLS,
+    max_tiles: int = MAX_TILES,
+    max_zoom: int = MAX_ZOOM,
 ) -> TilePlan:
     """Tile plan for a map's crop limits in its projected CRS (no download)."""
     _nx, _ny, cell = grid_shape(xlim, ylim, cells)
-    return plan_tiles(bbox_of_limits(crs, xlim, ylim), cell, cache_dir)
+    return plan_tiles(bbox_of_limits(crs, xlim, ylim), cell, cache_dir, max_tiles, max_zoom)
 
 
 def load_terrain(
@@ -432,16 +441,20 @@ def load_terrain(
     cache_dir: Path,
     cells: int = TARGET_GRID_CELLS,
     download: bool = True,
+    max_tiles: int = MAX_TILES,
+    max_zoom: int = MAX_ZOOM,
 ) -> TerrainGrid:
     """
     Elevation grid covering the crop limits (xlim, ylim) in the projected CRS `crs`.
 
     Loads the cached grid if there is one; else downloads missing tiles
     (unless download=False, then missing tiles are a TerrainError),
-    resamples them and caches the grid.
+    resamples them and caches the grid. `cells`, `max_tiles` and `max_zoom`
+    set the grid size and the tile zoom (choose_zoom); the grid cache key
+    has the grid size and the zoom they give.
     """
     nx, ny, cell = grid_shape(xlim, ylim, cells)
-    plan = plan_tiles(bbox_of_limits(crs, xlim, ylim), cell, cache_dir)
+    plan = plan_tiles(bbox_of_limits(crs, xlim, ylim), cell, cache_dir, max_tiles, max_zoom)
     grid_path = _grid_cache_path(cache_dir, crs, xlim, ylim, plan.zoom, nx, ny)
     cached = _load_grid(grid_path, plan.zoom)
     if cached is not None:

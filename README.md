@@ -95,9 +95,10 @@ python create_map_poster.py --city <city> --country <country> [options]
 | **OPTIONAL:** `--width` | `-W` | Image width in inches | 12 (max: 20) |
 | **OPTIONAL:** `--height` | `-H` | Image height in inches | 16 (max: 20) |
 | **OPTIONAL:** `--dpi` | | PNG resolution in dots per inch (72–1200). Ignored for `svg` and `pdf`. A PNG of more than 300 million pixels (width × height × dpi²) is an error | 300 |
+| **OPTIONAL:** `--max-quality` | | Best quality, more time and larger files: changes the defaults of `--dpi`, `--road-render`, `--road-twins`, `--mesh-resolution-mm` and the elevation grid. Options you give still win. See [Maximum quality](#maximum-quality---max-quality) | off |
 | **OPTIONAL:** `--format` | `-f` | Output format: `png`, `svg`, `pdf`, or `stl` (a 3D-printable model, see [3D-printable model](#3d-printable-model---format-stl)) | png |
 | **OPTIONAL:** `--model-width-mm` | | With `--format stl`: model width in mm (10–1000). The depth follows the `--width`/`--height` aspect | 150 |
-| **OPTIONAL:** `--mesh-resolution-mm` | | With `--format stl`: grid spacing in mm (0.05–2) | 0.25 |
+| **OPTIONAL:** `--mesh-resolution-mm` | | With `--format stl`: grid spacing in mm (0.05–2) | 0.25 (0.1 with `--max-quality`) |
 | **OPTIONAL:** `--base-mm` | | With `--format stl`: solid base under the lowest point, in mm (2–50) | 3 |
 | **OPTIONAL:** `--z-exaggeration` | | With `--format stl`: vertical exaggeration of the relief (0.1–100) | 1.5 |
 | **OPTIONAL:** `--svg-layers` | | With `--format svg` only: put each road class and map layer in its own named Inkscape layer. See [Output](#output) | off |
@@ -282,7 +283,7 @@ python create_map_poster.py -c "San Francisco" -C "USA" -t terracotta -d 8000 --
 python create_map_poster.py -c "San Francisco" -C "USA" -t terracotta -d 8000 --topo --contour-interval 20
 ```
 
-- **Data:** the free [AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) dataset (Terrarium PNG tiles, no API key). The program uses at most 64 tiles per map, never above zoom 14, and at most 4 downloads at a time. The full set of source credits is in the [Terrain Tiles attribution](https://github.com/tilezen/joerd/blob/master/docs/attribution.md): Mapzen / AWS Terrain Tiles; contains SRTM, GMTED, ETOPO1 and other data. With `--topo` the poster credit line also shows "Elevation: Terrain Tiles".
+- **Data:** the free [AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) dataset (Terrarium PNG tiles, no API key). The program uses at most 64 tiles per map, never above zoom 14 (256 tiles and zoom 15 with `--max-quality`), and at most 4 downloads at a time. The full set of source credits is in the [Terrain Tiles attribution](https://github.com/tilezen/joerd/blob/master/docs/attribution.md): Mapzen / AWS Terrain Tiles; contains SRTM, GMTED, ETOPO1 and other data. With `--topo` the poster credit line also shows "Elevation: Terrain Tiles".
 - **Contours:** one contour every `--contour-interval` meters. The default interval is automatic: a value of 1, 2, 2.5 or 5 × 10ⁿ m that gives about 10–25 contours across the elevation range in view (1 m minimum). Every 5th contour is slightly thicker. No contours are drawn at or below 0 m (sea).
 - **Colors:** the theme keys `contour` and `hillshade`. If a theme does not have them, both use the theme's `text` color (contours at 35% opacity).
 - **Cache:** tiles go to `cache/terrain/terrarium/{z}/{x}/{y}.png` (or `$CACHE_DIR/terrain/...`) and are never downloaded again. The elevation grid for each map is also cached there, so a warm run with `--topo` works offline. `--dryrun --topo` shows how many tiles are cached and how many would be downloaded.
@@ -303,6 +304,19 @@ python create_map_poster.py -c "San Francisco" -C "USA" -d 8000 -f stl --model-w
 - **Flags:** the theme, the text, `--no-text`, `--road-render`, `--road-twins` and `--contour-interval` do not change the model (the theme name is only in the file name). `--all-themes` and `--svg-layers` are errors with `--format stl`.
 - **Print tips:** the units are millimetres; import at 100% scale. The model needs no supports: it is a solid with a flat bottom and nothing overhangs. Use a layer height of 0.1–0.12 mm so the 0.6 mm roads show as 5–6 layers (0.2 mm layers give only 3). A 0.4 mm nozzle prints the thinnest roads; use a finer nozzle for more detail, or a larger `--model-width-mm`.
 - **Data credit:** if you share the print or the file, credit "© OpenStreetMap contributors" (roads and water, ODbL) and the [Terrain Tiles](https://github.com/tilezen/joerd/blob/master/docs/attribution.md) elevation sources.
+
+### Maximum quality (`--max-quality`)
+
+`--max-quality` changes these defaults. An option that you give on the command line keeps your value (for example `--max-quality --dpi 450`).
+
+| Setting | Default | With `--max-quality` |
+|---------|---------|----------------------|
+| `--dpi` (PNG) | 300 | 600 |
+| `--road-render` / `--road-twins` | `combined` / `drop` | `separate` / `keep` (every road edge drawn on its own) |
+| Elevation grid (`--topo`, `--format stl`) | 512 cells, at most 64 tiles, zoom 14 | 1024 cells, at most 256 tiles, zoom 15 |
+| `--mesh-resolution-mm` (`--format stl`) | 0.25 | 0.1 |
+
+Cost: at 600 dpi a PNG has 4x the pixels, so the render takes about 4x the time and the file is about 4x larger. On first use the finer elevation grid downloads more tiles (they are cached as usual). An STL at 0.1 mm has about 6x the triangles (and file size) of 0.25 mm. The program prints the settings that `--max-quality` changed when it starts; `--dryrun` shows the effective values and marks them "(--max-quality)".
 
 ### Overpass Endpoints
 
