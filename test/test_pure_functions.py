@@ -9,11 +9,14 @@ from pathlib import Path
 from typing import Any, cast
 
 import geopandas as gpd
+import matplotlib
 import networkx as nx
 import numpy as np
 import osmnx as ox
 import pytest
+from matplotlib.backend_bases import RendererBase
 from matplotlib.figure import Figure
+from matplotlib.image import AxesImage
 from matplotlib.patches import Rectangle
 from PIL import Image
 from pyproj import Transformer
@@ -380,6 +383,85 @@ def test_gradient_fade_is_monotonic_when_band_has_fewer_than_256_rows(location: 
     assert (np.diff(band[::-1]) >= 0).all()
     assert band[-1] <= 4
     assert band[0] >= 251
+
+
+# --- fast Agg fade drawing (_FadeImage) ---
+
+# (figure size in inches, dpi, axes position)
+FADE_GEOMETRIES = {
+    # Poster-like: integral pixel edges and a 30 px margin, 100 rows per band. Some
+    # pixel centres are exactly between two source rows (as in the Boston poster).
+    "integral": ((260 / 300, 460 / 300), 300.0, (30 / 260, 30 / 460, 200 / 260, 400 / 460)),
+    # Left image edge just below a pixel centre: the first image column is transparent.
+    "edge-near-centre": ((2.5, 1.5), 100.0, ((7.5 - 1e-9) / 250, 0.1, 0.8, 0.85)),
+    # Fractional edges; the axes extend past the figure top.
+    "fractional": ((2.583, 0.741), 150.0, (0.176, 0.298, 0.7, 0.852)),
+}
+
+
+def _fade_render(location: str | None, fast: bool, geometry: str, bg: str = "#204060", fmt: str = "raw", under: bool = True) -> bytes:
+    """A fade (none for location None), drawn fast (_FadeImage) or plain (AxesImage). under: random pixels below it."""
+    size, dpi, position = FADE_GEOMETRIES[geometry]
+    fig = Figure(figsize=size, dpi=dpi, facecolor=bg)
+    ax = fig.add_axes(position)
+    ax.axis("off")
+    if under:  # the pixels under the fade are not one color
+        pixels = np.random.default_rng(0).integers(0, 256, (40, 60, 3), dtype=np.uint8)
+        ax.imshow(pixels, extent=(0, 1, 0, 1), aspect="auto", interpolation="nearest", zorder=1)
+    else:  # no image below: SVG and PDF draw the fade with AxesImage.draw (no compositing); bg shows through
+        ax.add_patch(Rectangle((0, 0), 0.5, 1, color="#3366aa", zorder=1))
+    ax.set_xlim(0, 1)
+    ax.set_ylim(0, 1)
+    if location is not None:
+        cmp.create_gradient_fade(ax, "#c04020", location=location)
+        if not fast:
+            ax.images[-1].__class__ = AxesImage
+    buf = io.BytesIO()
+    with matplotlib.rc_context({"svg.hashsalt": "fade", "pdf.compression": 0}):
+        fig.savefig(buf, format=fmt, dpi=dpi, facecolor=bg, metadata={"Date": None} if fmt in ("svg", "pdf") else None)
+    return buf.getvalue()
+
+
+def _count_plain_fade_draws(monkeypatch: pytest.MonkeyPatch) -> list[object]:
+    """AxesImage.draw calls for _FadeImage instances are appended to the returned list."""
+    calls: list[object] = []
+    plain_draw = AxesImage.draw
+
+    def counting_draw(self: AxesImage, renderer: RendererBase) -> None:
+        if isinstance(self, cmp._FadeImage):
+            calls.append(self)
+        plain_draw(self, renderer)
+
+    monkeypatch.setattr(AxesImage, "draw", counting_draw)
+    return calls
+
+
+@pytest.mark.parametrize("geometry", FADE_GEOMETRIES)
+@pytest.mark.parametrize("location", ["bottom", "top"])
+def test_fast_fade_matches_plain_drawing(monkeypatch: pytest.MonkeyPatch, location: str, geometry: str) -> None:
+    """The Agg fast path gives the same bytes as AxesImage over non-uniform pixels, without the plain drawing."""
+    calls = _count_plain_fade_draws(monkeypatch)
+    fast = _fade_render(location, True, geometry)
+    assert not calls
+    plain = _fade_render(location, False, geometry)
+    assert fast == plain
+    assert fast != _fade_render(None, False, geometry)  # the fade is visible
+
+
+@pytest.mark.parametrize("location", ["bottom", "top"])
+def test_fast_fade_falls_back_for_transparent_pixels(monkeypatch: pytest.MonkeyPatch, location: str) -> None:
+    calls = _count_plain_fade_draws(monkeypatch)
+    fast = _fade_render(location, True, "fractional", bg="#20406080", under=False)
+    assert len(calls) == 1
+    assert fast == _fade_render(location, False, "fractional", bg="#20406080", under=False)
+
+
+@pytest.mark.parametrize("fmt", ["svg", "pdf"])
+def test_fast_fade_uses_plain_drawing_for_other_renderers(monkeypatch: pytest.MonkeyPatch, fmt: str) -> None:
+    calls = _count_plain_fade_draws(monkeypatch)
+    fast = _fade_render("bottom", True, "integral", fmt=fmt, under=False)
+    assert len(calls) == 1
+    assert fast == _fade_render("bottom", False, "integral", fmt=fmt, under=False)
 
 
 # --- PNG output ---
