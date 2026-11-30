@@ -1,4 +1,4 @@
-"""Offline tests for font_management: Google Font cache use, download and fallbacks."""
+"""Offline tests for maptoposter.fonts: Google Font cache use, download and fallbacks."""
 
 from collections.abc import Callable
 from dataclasses import dataclass, field

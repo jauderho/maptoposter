@@ -49,9 +49,9 @@ maptoposter = "maptoposter.cli:main"
 requires = ["hatchling>=1.29.0,<2"]
 build-backend = "hatchling.build"
 
-# The wheel holds the maptoposter package and the create_map_poster.py shim at
-# the top level and the read-only resources in maptoposter_data/ (found by
-# maptoposter.fonts.resource_path).
+# The wheel holds the maptoposter package and the read-only resources in
+# maptoposter_data/ (found by maptoposter.fonts.resource_path). The sdist also
+# holds the create_map_poster.py shim for source checkouts.
 # Only tracked project files: hatch otherwise packs every file not in .gitignore.
 [tool.hatch.build.targets.sdist]
 only-include = [
@@ -71,7 +71,6 @@ only-include = [
 
 [tool.hatch.build.targets.wheel]
 only-include = [
-    "create_map_poster.py",
     "maptoposter",
 ]
 

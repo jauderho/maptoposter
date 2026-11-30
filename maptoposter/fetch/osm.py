@@ -238,7 +238,7 @@ def fetch_layers(point: tuple[float, float], dist: float, layers_config: LayersC
     configurable and can grow past a handful.
 
     While the pool runs, osmnx's Overpass requests go through
-    overpass_fallback (installed here, in the main thread, before the pool
+    fetch.overpass (installed here, in the main thread, before the pool
     starts): fallback endpoints, per-endpoint limits and a circuit breaker.
     With Postpass on (opt-in), a fetch that fails on every Overpass endpoint
     then tries Postpass: one combined query for all layers of the area,

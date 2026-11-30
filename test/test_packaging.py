@@ -22,10 +22,18 @@ def _hatch_wheel() -> dict[str, object]:
     return cast(dict[str, object], pyproject["tool"]["hatch"]["build"]["targets"]["wheel"])
 
 
-def test_wheel_holds_every_program_module() -> None:
-    """Every top-level module is in the wheel: create_map_poster imports them all."""
-    modules = {p.name for p in REPO_ROOT.glob("*.py")} | {p.parent.name for p in REPO_ROOT.glob("*/__init__.py")}
-    assert set(cast(list[str], _hatch_wheel()["only-include"])) == modules
+def _hatch_sdist() -> dict[str, list[str]]:
+    with (REPO_ROOT / "pyproject.toml").open("rb") as f:
+        pyproject = tomllib.load(f)
+    return cast(dict[str, list[str]], pyproject["tool"]["hatch"]["build"]["targets"]["sdist"])
+
+
+def test_wheel_holds_only_the_package() -> None:
+    """The wheel holds the maptoposter package and no top-level module; the sdist keeps the shim."""
+    assert cast(list[str], _hatch_wheel()["only-include"]) == ["maptoposter"]
+    assert (REPO_ROOT / "maptoposter" / "__init__.py").is_file()
+    assert "create_map_poster.py" in _hatch_sdist()["only-include"]
+    assert (REPO_ROOT / "create_map_poster.py").is_file()
 
 
 def test_wheel_bundles_resources_where_resource_path_looks() -> None:
