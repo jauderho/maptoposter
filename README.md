@@ -98,6 +98,7 @@ python create_map_poster.py --city <city> --country <country> [options]
 | **OPTIONAL:** `--svg-layers` | | With `--format svg` only: put each road class and map layer in its own named Inkscape layer. See [Output](#output) | off |
 | **OPTIONAL:** `--ocean` | | Fill open sea/ocean areas (downloads a ~800MB dataset to `cache/` on first use) | off |
 | **OPTIONAL:** `--road-render` | | Road drawing: `combined` (one path per road class) or `separate` (one path per road edge). See [Road Rendering](#road-rendering) | combined |
+| **OPTIONAL:** `--gpx` | | Draw the tracks and routes of a GPX file on the map. Repeat it for more files. See [GPX Routes](#gpx-routes---gpx) | |
 | **OPTIONAL:** `--road-twins` | | Two-way streets: `drop` (draw each street once, thin roads slightly wider) or `keep` (draw once per direction). See [Road Rendering](#road-rendering) | drop |
 | **OPTIONAL:** `--no-text` | | Leave out the city, country and coordinates text and the divider line. The "© OpenStreetMap contributors" attribution stays | off |
 | **OPTIONAL:** `--verbose` | `-v` | Log DEBUG detail: coordinate source, cache hits/misses, CRS, feature counts, per-stage timings | off |
@@ -255,6 +256,16 @@ python create_map_poster.py -c "San Francisco" -C "USA" -t blueprint -d 8000 --o
 
 On first use this downloads a ~800MB global dataset into `cache/` (kept for future runs). The ocean is colored with the theme's `ocean` key, falling back to `water`.
 
+### GPX Routes (`--gpx`)
+
+`--gpx PATH` draws the GPS tracks and routes of a GPX 1.0 or 1.1 file (a run, a ride, a trip) on top of the roads. Give it more than once for more files:
+
+```bash
+python create_map_poster.py -c "Venice" -C "Italy" -t noir -d 3000 --gpx morning_run.gpx --gpx evening_walk.gpx
+```
+
+Each track segment and each route is one line. Waypoints are ignored. The line color is the theme's optional `route` key, or its `text` color. A bad file (no track or route points, a bad `lat`/`lon`, not XML, or a `DOCTYPE`) stops the run with a one-line error. If no route point is inside the map area, a warning is logged and the poster is still rendered.
+
 ### Overpass Endpoints
 
 Map data comes from the Overpass API. `overpass-api.de` is the primary endpoint. When a request to it fails (connection error, timeout, HTTP 429 or 5xx after one retry, or an error in the response body), the same query goes to the next endpoint:
@@ -399,11 +410,12 @@ Themes may additionally style the configurable layers (see [Map Layers](#map-lay
   "forest": "#1A3A2A",
   "farmland": "#2A3A1A",
   "grass": "#22442A",
-  "ocean": "#0A1A2A"
+  "ocean": "#0A1A2A",
+  "route": "#FF3366"
 }
 ```
 
-`rail_core` enables a dual-stroke "neon" look: a narrower line in the core color is drawn on top of the rail line — great for cyberpunk-style themes. All keys are optional; missing keys use the fallbacks described in [Map Layers](#map-layers).
+`rail_core` enables a dual-stroke "neon" look: a narrower line in the core color is drawn on top of the rail line — great for cyberpunk-style themes. `route` is the color of `--gpx` routes (fallback: `text`). All keys are optional; missing keys use the fallbacks described in [Map Layers](#map-layers).
 
 ## Project Structure
 
@@ -475,6 +487,7 @@ Warm runs (cached prepared bundle) skip stages 1-2 entirely — they never even 
 ```text
 z=11    Text labels (city, country, coords)
 z=10    Gradient fades (top & bottom)
+z=9     GPX routes (--gpx)
 z=1.05  Rail lines (+0.01 for the optional core stroke)
 z=1     Roads (one path per road class; --road-render separate: one LineCollection)
 z=0.8   Parks          ┐

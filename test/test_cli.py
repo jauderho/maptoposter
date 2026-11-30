@@ -416,12 +416,71 @@ def test_svg_layers_cli_render(env: _Env, capsys: pytest.CaptureFixture[str]) ->
     assert re.search(r'<g id="roads-[a-z]+" inkscape:groupmode="layer" inkscape:label="Roads: [a-z]+"', posters["layers"])
 
 
+def _gpx_track(lon_step: float) -> str:
+    """GPX 1.1 track of two points, a diagonal through the map center."""
+    return (
+        '<?xml version="1.0"?><gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1"><trk><trkseg>'
+        f'<trkpt lat="{POINT[0] - 0.002}" lon="{POINT[1] - lon_step}"/><trkpt lat="{POINT[0] + 0.002}" lon="{POINT[1] + lon_step}"/>'
+        "</trkseg></trk></gpx>"
+    )
+
+
+def test_gpx_twice_reaches_render(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    """Both --gpx files are parsed, reported by --dryrun and drawn."""
+    env.cache_coordinates()
+    env.fake_osm()
+    (env.work / "a.gpx").write_text(_gpx_track(0.002), encoding="utf-8")
+    (env.work / "b.gpx").write_text(_gpx_track(-0.002), encoding="utf-8")
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "-W", "1", "-H", "1")
+    gpx = ("--gpx", "a.gpx", "--gpx", "b.gpx")
+
+    assert env.run(*args, *gpx, "--dryrun") == 0
+    out = capsys.readouterr().out
+    assert "GPX: a.gpx (1 lines, 2 points)\nGPX: b.gpx (1 lines, 2 points)\n" in out
+
+    posters: dict[str, bytes] = {}
+    for name, extra in (("none", ()), ("a", gpx[:2]), ("both", gpx)):
+        assert env.run(*args, *extra) == 0
+        (poster,) = (env.work / "posters").glob("*.png")
+        posters[name] = poster.read_bytes()
+        poster.unlink()
+    out = capsys.readouterr().out
+    assert "No GPX route point" not in out
+    assert len(set(posters.values())) == 3, "each --gpx file is drawn"
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (None, "cannot read it"),
+        ("<gpx", "not valid XML"),
+        ('<!DOCTYPE gpx [<!ENTITY a "a">]><gpx/>', "DOCTYPE declarations are not allowed"),
+        ('<gpx xmlns="http://www.topografix.com/GPX/1/1"><trk><trkseg><trkpt lat="x" lon="1"/></trkseg></trk></gpx>',
+         "lat 'x' is not a number"),
+    ],
+)
+def test_bad_gpx_is_a_one_line_error(
+    env: _Env, capsys: pytest.CaptureFixture[str], content: str | None, message: str
+) -> None:
+    env.forbid_network()
+    if content is not None:
+        (env.work / "bad.gpx").write_text(content, encoding="utf-8")
+
+    assert env.run("-c", "Venice", "-C", "Italy", "--gpx", "bad.gpx") == 1
+
+    captured = capsys.readouterr()
+    assert captured.out.startswith(f"Error: GPX file 'bad.gpx': {message}")
+    assert captured.out.count("\n") == 1, "one line"
+    assert "Traceback" not in captured.out + captured.err
+    assert not env.cache.exists()
+
+
 # Modules that a warm run (cached coordinates and prepared bundle) must not
 # import. pyproj is not here: get_crop_limits projects the map center with it,
-# and the bundle holds a pickled pyproj CRS.
+# and the bundle holds a pickled pyproj CRS. xml.etree is for --gpx and --svg-layers only.
 COLD_PATH_MODULES = frozenset({
     "geopandas", "geopy", "matplotlib.pyplot", "networkx", "osmnx", "pandas", "pyogrio",
-    "requests", "scipy", "shapely", "street_network", "tqdm", "urllib3",
+    "requests", "scipy", "shapely", "street_network", "tqdm", "urllib3", "xml.etree.ElementTree",
 })
 
 # Runs the CLI (argv[1] is the script) with the network off, then prints the
