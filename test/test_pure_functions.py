@@ -28,6 +28,7 @@ from maptoposter import config
 from maptoposter import layers as layers_lib
 from maptoposter import road_classes
 from maptoposter import themes as theme_lib
+from maptoposter.fetch import ocean
 
 ROAD_CLASSES = ("motorway", "primary", "secondary", "tertiary", "residential", "default")
 THEME_KEYS = ("bg", "text", "gradient_color", "water", "parks", *(f"road_{c}" for c in ROAD_CLASSES))
@@ -135,7 +136,7 @@ def test_layers_hash_repo_layers_json_is_pinned() -> None:
 
 def test_ocean_bbox_equator_deltas() -> None:
     dist = 5000.0
-    minx, miny, maxx, maxy = cmp._ocean_bbox((0.0, 0.0), dist)
+    minx, miny, maxx, maxy = ocean._ocean_bbox((0.0, 0.0), dist)
     expected = dist / 111320 * 1.2
     assert maxx == pytest.approx(expected)
     assert maxy == pytest.approx(expected)
@@ -143,13 +144,13 @@ def test_ocean_bbox_equator_deltas() -> None:
 
 def test_ocean_bbox_symmetric_around_point() -> None:
     lat, lon = 48.85, 2.35
-    minx, miny, maxx, maxy = cmp._ocean_bbox((lat, lon), 10000.0)
+    minx, miny, maxx, maxy = ocean._ocean_bbox((lat, lon), 10000.0)
     assert (minx + maxx) / 2 == pytest.approx(lon)
     assert (miny + maxy) / 2 == pytest.approx(lat)
 
 
 def test_ocean_bbox_lon_span_wider_at_high_latitude() -> None:
-    minx, miny, maxx, maxy = cmp._ocean_bbox((60.0, 10.0), 10000.0)
+    minx, miny, maxx, maxy = ocean._ocean_bbox((60.0, 10.0), 10000.0)
     dlat = (maxy - miny) / 2
     dlon = (maxx - minx) / 2
     assert dlon == pytest.approx(dlat / math.cos(math.radians(60.0)))
