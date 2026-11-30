@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 FONTS = load_fonts()
 
 
-# Font loading now handled by font_management.py module
+# Font loading is in maptoposter.fonts.
 
 
 def is_latin_script(text: str) -> bool:

@@ -199,7 +199,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-FONTS_DIR = "fonts"
 POSTERS_DIR = "posters"
 
 

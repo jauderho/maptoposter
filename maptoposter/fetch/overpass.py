@@ -84,7 +84,7 @@ Usage (library):
     overpass_fallback.set_primary_url(url)   # --overpass-url; None: osmnx default
     overpass_fallback.describe_endpoints(bbox)  # --dryrun report (no network)
 
-This module has no CLI. create_map_poster.py documents the switches that use
+This module has no CLI. maptoposter/cli.py documents the switches that use
 it (--overpass-url, --verbose, --dryrun). Importing it has no side effects.
 """
 
