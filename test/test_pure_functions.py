@@ -5,6 +5,7 @@ import math
 import re
 import struct
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, cast
 
@@ -31,6 +32,7 @@ from maptoposter import prepare
 from maptoposter import road_classes
 from maptoposter import themes as theme_lib
 from maptoposter.fetch import ocean
+from maptoposter.render import bands
 from maptoposter.render import fades
 from maptoposter.render import png as render_png
 from maptoposter.render import poster
@@ -461,6 +463,27 @@ def test_fast_fade_matches_plain_drawing(monkeypatch: pytest.MonkeyPatch, locati
     plain = _fade_render(location, False, geometry)
     assert fast == plain
     assert fast != _fade_render(None, False, geometry)  # the fade is visible
+
+
+@pytest.mark.parametrize("geometry", FADE_GEOMETRIES)
+@pytest.mark.parametrize("location", ["bottom", "top"])
+def test_threaded_fade_matches_serial_drawing(monkeypatch: pytest.MonkeyPatch, location: str, geometry: str) -> None:
+    """Fade bands on the thread pool give the bytes of bands in order and of the plain drawing."""
+    # Bands of 3 rows: they do not divide the rows and cut runs of equal rows.
+    monkeypatch.setattr(fades, "FADE_BAND_ROWS", 3)
+    serial = _fade_render(location, True, geometry)
+    pools: list[ThreadPoolExecutor] = []
+    thread_pool = bands._thread_pool
+
+    def counting_thread_pool() -> ThreadPoolExecutor:
+        pools.append(thread_pool())
+        return pools[-1]
+
+    monkeypatch.setattr(bands, "_thread_pool", counting_thread_pool)
+    monkeypatch.setattr(bands, "BANDS_PARALLEL_MIN_PIXELS", 0)
+    assert _fade_render(location, True, geometry) == serial
+    assert pools  # the bands ran on the thread pool
+    assert serial == _fade_render(location, False, geometry)
 
 
 @pytest.mark.parametrize("location", ["bottom", "top"])

@@ -9,6 +9,7 @@ import math
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import matplotlib.colors as mcolors
@@ -29,6 +30,7 @@ from maptoposter.options import RenderOptions
 from maptoposter import prepare
 from maptoposter import terrain
 from maptoposter import themes as theme_lib
+from maptoposter.render import bands as render_bands
 from maptoposter.render import png as render_png
 from maptoposter.render import poster
 from maptoposter.render import terrain as render_terrain
@@ -627,3 +629,21 @@ def test_hillshade_bands_do_not_change_the_pixels(monkeypatch: pytest.MonkeyPatc
     reference = _hillshade_pixels("#F5EDE3", under, fast=True)
     monkeypatch.setattr(render_terrain, "HILLSHADE_BAND_ROWS", band_rows)
     assert np.array_equal(_hillshade_pixels("#F5EDE3", under, fast=True), reference)
+
+
+@pytest.mark.parametrize("under", [False, True])
+def test_threaded_hillshade_matches_serial_drawing(monkeypatch: pytest.MonkeyPatch, under: bool) -> None:
+    """Hillshade bands on the thread pool (one background color, mixed pixels) give the pixels of bands in order."""
+    monkeypatch.setattr(render_terrain, "HILLSHADE_BAND_ROWS", 7)
+    serial = _hillshade_pixels("#F5EDE3", under, fast=True)
+    pools: list[ThreadPoolExecutor] = []
+    thread_pool = render_bands._thread_pool
+
+    def counting_thread_pool() -> ThreadPoolExecutor:
+        pools.append(thread_pool())
+        return pools[-1]
+
+    monkeypatch.setattr(render_bands, "_thread_pool", counting_thread_pool)
+    monkeypatch.setattr(render_bands, "BANDS_PARALLEL_MIN_PIXELS", 0)
+    assert np.array_equal(_hillshade_pixels("#F5EDE3", under, fast=True), serial)
+    assert pools  # the bands ran on the thread pool

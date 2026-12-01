@@ -16,6 +16,7 @@ from matplotlib.image import AxesImage
 from matplotlib.transforms import Bbox, TransformedBbox
 from numpy.typing import ArrayLike, NDArray
 
+from maptoposter.render.bands import map_row_bands
 from maptoposter.themes import Theme
 
 if TYPE_CHECKING:
@@ -49,6 +50,8 @@ FADE_STRIP_WIDTH = 4
 FADE_EDGE_COLUMNS = 2
 # Below this image width (pixels) the plain drawing is used.
 FADE_MIN_FAST_WIDTH = 4 * FADE_STRIP_WIDTH
+# Pixel rows of the fade blended in one band (render.bands).
+FADE_BAND_ROWS = 64
 
 
 class _FadeImage(AxesImage):
@@ -128,10 +131,18 @@ class _FadeImage(AxesImage):
         starts = np.flatnonzero(np.r_[True, (src[1:] != src[:-1]).any(axis=1)])
         pixel = np.arange(256, dtype=np.int32)[None, :, None]
         tables = _agg_over(src[starts, None, :3].astype(np.int32), src[starts, None, 3:].astype(np.int32), pixel).astype(np.uint8)
-        for index, (start, end) in enumerate(zip(starts, [*starts[1:], len(src)])):
-            block = region[start:end]
-            for channel in range(3):
-                block[..., channel] = tables[index, :, channel][block[..., channel]]
+        ends = [*starts[1:], len(src)]
+
+        def blend(band: slice) -> None:
+            # The runs that have rows in this band, cut to the band.
+            for index in range(int(np.searchsorted(starts, band.start, side="right")) - 1, len(starts)):
+                if starts[index] >= band.stop:
+                    break
+                block = region[max(starts[index], band.start):min(ends[index], band.stop)]
+                for channel in range(3):
+                    block[..., channel] = tables[index, :, channel][block[..., channel]]
+
+        map_row_bands(blend, len(src), FADE_BAND_ROWS, height * width)
         return True
 
 

@@ -16,6 +16,7 @@ from matplotlib.backends.backend_agg import RendererAgg
 from matplotlib.image import AxesImage
 from numpy.typing import NDArray
 
+from maptoposter.render.bands import map_row_bands
 from maptoposter.render.fades import _agg_buffer
 from maptoposter.themes import Theme
 
@@ -138,16 +139,18 @@ class _HillshadeImage(AxesImage):
             table = pixel + (((np.array(self.hillshade_rgb + (255,), dtype=np.int32) - pixel) * levels) >> 8)
             table[:, 3] = pixel[3]
             words = np.ascontiguousarray(table.astype(np.uint8)).view(np.uint32)[:, 0]
+
         # Bands of rows keep the float and index temporaries small at high dpi.
-        for start in range(0, len(v), HILLSHADE_BAND_ROWS):
-            rows = slice(start, start + HILLSHADE_BAND_ROWS)
+        def blend(rows: slice) -> None:
             alpha = (_upsample_bilinear(self.hillshade_alpha, u, v[rows]) * 256 + 0.5).astype(np.intp)
             if uniform:
                 region32[rows] = words[alpha]
-                continue
+                return
             for channel, value in enumerate(self.hillshade_rgb):
                 pixel = region[rows, :, channel].astype(np.int32)
                 region[rows, :, channel] = pixel + (((value - pixel) * alpha) >> 8)
+
+        map_row_bands(blend, len(v), HILLSHADE_BAND_ROWS, height * width)
         return True
 
 
