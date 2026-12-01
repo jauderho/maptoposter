@@ -1,8 +1,9 @@
 //! Turn scene records into drawing operations: fill shapes (paths, strokes,
 //! shaped text), fades and glyph bitmaps.
 //!
-//! Strokes are outlined with tiny-skia's stroker in global coordinates, so
-//! the outline does not depend on the bands. Paths with many subpaths are
+//! Strokes are outlined in global coordinates, so the outline does not
+//! depend on the bands: with tiny-skia's stroker for the skia backend, with
+//! Agg's (stroke.rs) for the agg backend. Paths with many subpaths are
 //! stroked in chunks of subpaths on the thread pool (the stroker handles each
 //! subpath on its own, so chunking does not change the outline).
 
@@ -13,8 +14,9 @@ use anyhow::{Context, Result};
 use rayon::prelude::*;
 use tiny_skia::{LineCap, LineJoin, PathBuilder, PathSegment, Stroke};
 
-use crate::geom::{ClipKind, Shape, ShapeBuilder, clip_box, color8};
+use crate::geom::{ClipKind, Raster, Shape, ShapeBuilder, clip_box, color8};
 use crate::scene::{CLOSEPOLY, FadeRecord, Glyph, MOVETO, PathRecord, Record, Scene, TextRecord};
+use crate::stroke::Stroker;
 
 /// Subpaths are stroked in chunks of about this many vertices.
 const STROKE_CHUNK_VERTICES: usize = 8192;
@@ -87,14 +89,19 @@ fn resolve_font(path: &str) -> PathBuf {
         .join(path)
 }
 
-/// The operations of all records, in draw order.
-pub fn prepare<'a>(scene: &'a Scene<'a>, fonts: &Fonts, mode: TextMode) -> Result<Vec<Op<'a>>> {
+/// The operations of all records, in draw order, with geometry for `raster`.
+pub fn prepare<'a>(
+    scene: &'a Scene<'a>,
+    fonts: &Fonts,
+    mode: TextMode,
+    raster: Raster,
+) -> Result<Vec<Op<'a>>> {
     let ops: Vec<Vec<Op<'a>>> = scene
         .records
         .par_iter()
         .enumerate()
         .map(|(i, record)| {
-            record_ops(scene, record, fonts, mode).with_context(|| format!("record {i}"))
+            record_ops(scene, record, fonts, mode, raster).with_context(|| format!("record {i}"))
         })
         .collect::<Result<_>>()?;
     Ok(ops.into_iter().flatten().collect())
@@ -105,6 +112,7 @@ fn record_ops<'a>(
     record: &'a Record<'a>,
     fonts: &Fonts,
     mode: TextMode,
+    raster: Raster,
 ) -> Result<Vec<Op<'a>>> {
     let (w, h) = (scene.width, scene.height);
     let mut ops = Vec::new();
@@ -112,7 +120,7 @@ fn record_ops<'a>(
         Record::Path(p) => {
             let clip = clip_box(p.clip, w, h, ClipKind::Geometry);
             if let Some(fill) = p.fill {
-                let mut b = ShapeBuilder::new(color8(fill), p.antialiased, clip);
+                let mut b = ShapeBuilder::new(color8(fill), p.antialiased, clip, raster);
                 fill_polygons(p, &mut b);
                 if let Some(shape) = b.finish() {
                     ops.push(Op {
@@ -123,7 +131,7 @@ fn record_ops<'a>(
             }
             if let Some(stroke) = p.stroke
                 && p.stroke_width > 0.0
-                && let Some(shape) = stroke_shape(p, color8(stroke), clip)
+                && let Some(shape) = stroke_shape(p, color8(stroke), clip, raster)
             {
                 ops.push(Op {
                     kind: OpKind::Fill(shape),
@@ -148,7 +156,7 @@ fn record_ops<'a>(
                     text: true,
                 }),
                 TextMode::Shaped => {
-                    if let Some(shape) = text_shape(t, fonts, color, clip)? {
+                    if let Some(shape) = text_shape(t, fonts, color, clip, raster)? {
                         ops.push(Op {
                             kind: OpKind::Fill(shape),
                             text: true,
@@ -189,7 +197,12 @@ fn subpath_chunks(codes: &[u8]) -> Vec<(usize, usize)> {
     chunks
 }
 
-fn stroke_shape(p: &PathRecord<'_>, color: [u8; 4], clip: [f64; 4]) -> Option<Shape> {
+fn stroke_shape(
+    p: &PathRecord<'_>,
+    color: [u8; 4],
+    clip: [f64; 4],
+    raster: Raster,
+) -> Option<Shape> {
     let stroke = Stroke {
         width: p.stroke_width as f32,
         miter_limit: 4.0, // Agg's default; no poster stroke uses miter joins.
@@ -203,6 +216,16 @@ fn stroke_shape(p: &PathRecord<'_>, color: [u8; 4], clip: [f64; 4]) -> Option<Sh
     let parts: Vec<Option<Shape>> = subpath_chunks(p.codes)
         .into_par_iter()
         .map(|(start, end)| {
+            if raster == Raster::Agg {
+                let mut b = ShapeBuilder::new(color, p.antialiased, clip, raster);
+                Stroker::new(p.stroke_width, p.cap, p.join).stroke(
+                    |i| (p.xy.get(2 * i), p.xy.get(2 * i + 1)),
+                    p.codes,
+                    start..end,
+                    &mut b,
+                );
+                return b.finish();
+            }
             let mut pb = PathBuilder::with_capacity(end - start, end - start);
             for i in start..end {
                 let (x, y) = (p.xy.get(2 * i) as f32, p.xy.get(2 * i + 1) as f32);
@@ -213,7 +236,7 @@ fn stroke_shape(p: &PathRecord<'_>, color: [u8; 4], clip: [f64; 4]) -> Option<Sh
                 }
             }
             let outline = pb.finish().and_then(|path| path.stroke(&stroke, 1.0))?;
-            let mut b = ShapeBuilder::new(color, p.antialiased, clip);
+            let mut b = ShapeBuilder::new(color, p.antialiased, clip, raster);
             add_tiny_skia_path(&outline, &mut b);
             b.finish()
         })
@@ -291,6 +314,7 @@ fn text_shape(
     fonts: &Fonts,
     color: [u8; 4],
     clip: [f64; 4],
+    raster: Raster,
 ) -> Result<Option<Shape>> {
     let data = fonts
         .data
@@ -302,7 +326,7 @@ fn text_shape(
     let mut buffer = rustybuzz::UnicodeBuffer::new();
     buffer.push_str(t.text);
     let shaped = rustybuzz::shape(&face, &[], buffer);
-    let mut b = ShapeBuilder::new(color, true, clip);
+    let mut b = ShapeBuilder::new(color, true, clip, raster);
     let mut pen = 0.0;
     for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
         let gid = u16::try_from(info.glyph_id).context("glyph id out of range")?;

@@ -1,8 +1,9 @@
 //! mtp-render: render a recorded maptoposter scene (FORMAT.md) to PNG with
-//! tiny-skia (Phase 0 spike of PORT.md).
+//! tiny-skia or a Rust port of Agg's rasterizer (Phase 0 spikes of PORT.md).
 //!
 //! Usage:
-//!   mtp-render SCENE_DIR OUT.png [--threads N] [--bands N] [--text shaped|bitmaps] [--verbose]
+//!   mtp-render SCENE_DIR OUT.png [--threads N] [--bands N] [--text shaped|bitmaps]
+//!              [--raster skia|agg] [--verbose]
 //!
 //!   SCENE_DIR          directory with scene.bin (export_scene.py output)
 //!   OUT.png            output file (8-bit RGB, pHYs at the scene dpi)
@@ -11,14 +12,17 @@
 //!   --bands N          horizontal bands rendered in parallel (default: threads);
 //!                      the pixels are the same for every band count
 //!   --text MODE        shaped (default): rustybuzz shaping, glyph outlines filled
-//!                      by tiny-skia; bitmaps: blit the glyph bitmaps recorded
+//!                      by the rasterizer; bitmaps: blit the glyph bitmaps recorded
 //!                      from matplotlib
+//!   --raster NAME      skia (default): tiny-skia 0.12; agg: Agg's exact-area
+//!                      cell rasterizer and straight-alpha blender (agg.rs)
 //!   --verbose, -v      print stage timings and the operations drawn per band
 //!                      to stderr
 //!
 //! Relative font paths in the scene are read from the working directory, else
 //! from the repository root.
 
+mod agg;
 mod geom;
 #[path = "../../native/src/idat.rs"]
 mod idat;
@@ -26,12 +30,14 @@ mod png;
 mod prepare;
 mod render;
 mod scene;
+mod stroke;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
+use crate::geom::Raster;
 use crate::prepare::TextMode;
 
 struct Args {
@@ -40,16 +46,18 @@ struct Args {
     threads: usize,
     bands: u32,
     text: TextMode,
+    raster: Raster,
     verbose: bool,
 }
 
-const USAGE: &str = "usage: mtp-render SCENE_DIR OUT.png [--threads N] [--bands N] [--text shaped|bitmaps] [--verbose]";
+const USAGE: &str = "usage: mtp-render SCENE_DIR OUT.png [--threads N] [--bands N] [--text shaped|bitmaps] [--raster skia|agg] [--verbose]";
 
 fn parse_args() -> Result<Args> {
     let mut positional = Vec::new();
     let mut threads = None;
     let mut bands = None;
     let mut text = TextMode::Shaped;
+    let mut raster = Raster::Skia;
     let mut verbose = false;
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -67,6 +75,13 @@ fn parse_args() -> Result<Args> {
                     "shaped" => TextMode::Shaped,
                     "bitmaps" => TextMode::Bitmaps,
                     other => bail!("--text must be shaped or bitmaps, not {other}"),
+                }
+            }
+            "--raster" => {
+                raster = match value("--raster")?.as_str() {
+                    "skia" => Raster::Skia,
+                    "agg" => Raster::Agg,
+                    other => bail!("--raster must be skia or agg, not {other}"),
                 }
             }
             "--verbose" | "-v" => verbose = true,
@@ -96,6 +111,7 @@ fn parse_args() -> Result<Args> {
         threads,
         bands,
         text,
+        raster,
         verbose,
     })
 }
@@ -121,11 +137,11 @@ fn main() -> Result<()> {
 
     let t = Instant::now();
     let fonts = prepare::Fonts::load(&scene, args.text)?;
-    let ops = prepare::prepare(&scene, &fonts, args.text)?;
+    let ops = prepare::prepare(&scene, &fonts, args.text, args.raster)?;
     let prepare_time = t.elapsed();
 
     let t = Instant::now();
-    let (rgba, bands) = render::render(&ops, scene.width, scene.height, args.bands)?;
+    let (rgba, bands) = render::render(&ops, scene.width, scene.height, args.bands, args.raster)?;
     let raster_time = t.elapsed();
 
     let t = Instant::now();
@@ -148,7 +164,7 @@ fn main() -> Result<()> {
             })
             .sum();
         eprintln!(
-            "scene {}x{} @ {} dpi, {}-byte coordinates, {} layers, {} records -> {} ops ({} prepared points), {} threads, {} bands",
+            "scene {}x{} @ {} dpi, {}-byte coordinates, {} layers, {} records -> {} ops ({} prepared points), {} threads, {} bands, {:?} raster",
             scene.width,
             scene.height,
             scene.dpi,
@@ -158,7 +174,8 @@ fn main() -> Result<()> {
             ops.len(),
             points,
             args.threads,
-            bands.len()
+            bands.len(),
+            args.raster
         );
         eprintln!("parse     {:8.2} ms", ms(parse_time));
         eprintln!(

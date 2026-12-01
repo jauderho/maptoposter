@@ -4,11 +4,15 @@
 //! A band draws, in record order, only the operations whose rows meet it,
 //! moved up by the band's top row. Band heights are multiples of
 //! `geom::STRIP`, so the prepared geometry never has an edge across a band
-//! border and the pixels do not depend on the band count (geom.rs).
+//! border and the pixels do not depend on the band count (geom.rs). The Agg
+//! rasterizer computes each band's cells from the whole edges (agg.rs), so
+//! its pixels do not depend on the band count either.
 //!
-//! The buffer is tiny-skia's premultiplied RGBA. Fades and glyph bitmaps are
-//! blended over opaque pixels (the poster canvas is opaque from the first
-//! record on), where premultiplied and straight alpha are the same bytes.
+//! With tiny-skia the buffer is premultiplied RGBA, made straight at the end.
+//! With Agg (agg.rs) it is straight RGBA throughout, as matplotlib's. Fades
+//! and glyph bitmaps are blended over opaque pixels (the poster canvas is
+//! opaque from the first record on), where premultiplied and straight alpha
+//! are the same bytes.
 
 use std::time::{Duration, Instant};
 
@@ -16,7 +20,8 @@ use anyhow::{Context, Result};
 use rayon::prelude::*;
 use tiny_skia::{FillRule, Paint, PathBuilder, PixmapMut, Transform};
 
-use crate::geom::{STRIP, Shape};
+use crate::agg::{Rasterizer, blend_span};
+use crate::geom::{Raster, STRIP, Shape};
 use crate::prepare::{GlyphRun, Op, OpKind};
 use crate::scene::FadeRecord;
 
@@ -42,12 +47,13 @@ pub fn band_rows(height: u32, bands: u32) -> Vec<(u32, u32)> {
         .collect()
 }
 
-/// Render the operations into a new RGBA buffer (premultiplied; opaque pixels un-premultiplied are the same).
+/// Render the operations (prepared for `raster`) into a new straight-alpha RGBA buffer.
 pub fn render(
     ops: &[Op<'_>],
     width: u32,
     height: u32,
     bands: u32,
+    raster: Raster,
 ) -> Result<(Vec<u8>, Vec<BandStats>)> {
     let row_bytes = width as usize * 4;
     let mut buf = vec![0_u8; row_bytes * height as usize];
@@ -61,7 +67,7 @@ pub fn render(
     }
     let stats = slices
         .into_par_iter()
-        .map(|(band, (top, rows))| render_band(ops, band, width, top, rows))
+        .map(|(band, (top, rows))| render_band(ops, band, width, top, rows, raster))
         .collect::<Result<Vec<_>>>()?;
     Ok((buf, stats))
 }
@@ -72,6 +78,7 @@ fn render_band(
     width: u32,
     top: u32,
     rows: u32,
+    raster: Raster,
 ) -> Result<BandStats> {
     let mut stats = BandStats {
         top,
@@ -82,6 +89,7 @@ fn render_band(
         PixmapMut::from_bytes(band, width, rows).context("band buffer has the wrong size")?;
     let (top_f, bottom_f) = (top as f32, (top + rows) as f32);
     let mut builder = PathBuilder::new();
+    let mut cells = Rasterizer::default();
     for op in ops {
         let start = Instant::now();
         let drawn = match &op.kind {
@@ -89,7 +97,14 @@ fn render_band(
                 if shape.y1 <= top_f || shape.y0 >= bottom_f {
                     false
                 } else {
-                    builder = fill_shape(&mut pixmap, shape, top_f, bottom_f, builder);
+                    match raster {
+                        Raster::Skia => {
+                            builder = fill_shape(&mut pixmap, shape, top_f, bottom_f, builder);
+                        }
+                        Raster::Agg => {
+                            fill_shape_agg(&mut cells, pixmap.data_mut(), width, shape, top, rows);
+                        }
+                    }
                     true
                 }
             }
@@ -106,8 +121,47 @@ fn render_band(
             }
         }
     }
-    unpremultiply(pixmap.data_mut());
+    if raster == Raster::Skia {
+        unpremultiply(pixmap.data_mut());
+    }
     Ok(stats)
+}
+
+/// Fill `shape` with Agg's rasterizer into the band (rows [top, top + rows) of the canvas).
+fn fill_shape_agg(
+    cells: &mut Rasterizer,
+    band: &mut [u8],
+    width: u32,
+    shape: &Shape,
+    top: u32,
+    rows: u32,
+) {
+    let (top_f, bottom_f) = (top as f32, (top + rows) as f32);
+    cells.reset(top as i32, (top + rows) as i32);
+    for c in &shape.contours {
+        if c.y1 > top_f && c.y0 < bottom_f {
+            cells.add_polygon(&shape.points[c.start as usize..c.end as usize]);
+        }
+    }
+    let row_bytes = width as usize * 4;
+    let w = width as i32;
+    let color = shape.color;
+    let aa = shape.antialiased;
+    cells.sweep(|y, x0, x1, alpha| {
+        // renderer_base clips to the buffer; renderer_scanline_bin_solid draws
+        // every span at full coverage.
+        let (x0, x1) = (x0.max(0), x1.min(w));
+        if x0 < x1 {
+            let row = &mut band[(y - top as i32) as usize * row_bytes..][..row_bytes];
+            blend_span(
+                row,
+                x0 as usize,
+                x1 as usize,
+                color,
+                if aa { alpha } else { 255 },
+            );
+        }
+    });
 }
 
 /// Fill the contours of `shape` that meet rows [top, bottom), moved up by `top`. Returns the builder for reuse.
@@ -231,7 +285,7 @@ fn blit_glyphs(buf: &mut [u8], width: u32, top: u32, rows: u32, run: &GlyphRun<'
                 if cover == 0 {
                     continue;
                 }
-                let alpha = ((u32::from(run.color[3]) * (cover + 1)) >> 8) as u8;
+                let alpha = crate::agg::multiply(u32::from(run.color[3]), cover) as u8;
                 let px = &mut row[x as usize * 4..x as usize * 4 + 4];
                 for k in 0..3 {
                     px[k] = blend_opaque(px[k], run.color[k], alpha);
@@ -353,11 +407,13 @@ mod tests {
         w.finish()
     }
 
-    fn render_bytes(data: &[u8], mode: TextMode, bands: u32) -> Vec<u8> {
+    fn render_bytes(data: &[u8], mode: TextMode, bands: u32, raster: Raster) -> Vec<u8> {
         let scene = parse(data).unwrap();
         let fonts = Fonts::load(&scene, mode).unwrap();
-        let ops = prepare(&scene, &fonts, mode).unwrap();
-        render(&ops, scene.width, scene.height, bands).unwrap().0
+        let ops = prepare(&scene, &fonts, mode, raster).unwrap();
+        render(&ops, scene.width, scene.height, bands, raster)
+            .unwrap()
+            .0
     }
 
     #[test]
@@ -375,8 +431,13 @@ mod tests {
     #[test]
     fn same_pixels_for_every_band_count() {
         let data = scene_bytes();
-        for mode in [TextMode::Shaped, TextMode::Bitmaps] {
-            let one = render_bytes(&data, mode, 1);
+        for (mode, raster) in [
+            (TextMode::Shaped, Raster::Skia),
+            (TextMode::Bitmaps, Raster::Skia),
+            (TextMode::Shaped, Raster::Agg),
+            (TextMode::Bitmaps, Raster::Agg),
+        ] {
+            let one = render_bytes(&data, mode, 1, raster);
             // Something is drawn in every band: rows with a non-black pixel.
             let lit_rows = one
                 .as_chunks::<{ 200 * 4 }>()
@@ -387,8 +448,8 @@ mod tests {
             assert!(lit_rows > 200, "{lit_rows} rows drawn");
             for bands in [2, 3, 5, 7, 16, 64] {
                 assert!(
-                    render_bytes(&data, mode, bands) == one,
-                    "{mode:?}: {bands} bands differ from 1 band"
+                    render_bytes(&data, mode, bands, raster) == one,
+                    "{mode:?} {raster:?}: {bands} bands differ from 1 band"
                 );
             }
         }
