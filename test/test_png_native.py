@@ -19,6 +19,7 @@ from matplotlib.transforms import Bbox
 from PIL import Image
 
 from maptoposter.render import bands, png
+from maptoposter.render import native as render_native
 
 # 1000 x 1260 px at DPI: the RGBA buffer (5 MB) is more than two native row chunks.
 WIDTH_IN, HEIGHT_IN, DPI = 5.0, 6.3, 200
@@ -74,7 +75,7 @@ def test_native_and_python_encoders_give_the_same_pixels_and_chunks(
 ) -> None:
     assert png._native_encode_idat() is native.encode_idat
     _save(tmp_path / "native.png")
-    monkeypatch.setenv(png.NATIVE_ENV, "0")
+    monkeypatch.setenv(render_native.NATIVE_ENV, "0")
     png._native_encode_idat.cache_clear()
     _save(tmp_path / "python.png")
 
@@ -92,12 +93,12 @@ def test_native_and_python_encoders_give_the_same_pixels_and_chunks(
 
 
 def test_native_env_zero_forces_the_python_encoder(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(png.NATIVE_ENV, "0")
+    monkeypatch.setenv(render_native.NATIVE_ENV, "0")
     assert png._native_encode_idat() is None
 
 
 def test_python_encoder_without_the_extension(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.delenv(png.NATIVE_ENV, raising=False)
+    monkeypatch.delenv(render_native.NATIVE_ENV, raising=False)
     monkeypatch.setitem(sys.modules, "maptoposter_native", None)  # import raises ImportError
     assert png._native_encode_idat() is None
     _save(tmp_path / "python.png")

@@ -5,7 +5,8 @@ and of the --topo hillshade (render.terrain) use.
 """
 
 import math
-from collections.abc import Callable
+from collections.abc import Buffer, Callable
+from functools import cache
 from typing import TYPE_CHECKING, override
 
 import matplotlib.colors as mcolors
@@ -16,7 +17,8 @@ from matplotlib.image import AxesImage
 from matplotlib.transforms import Bbox, TransformedBbox
 from numpy.typing import ArrayLike, NDArray
 
-from maptoposter.render.bands import map_row_bands
+from maptoposter.render.bands import band_threads, map_row_bands
+from maptoposter.render.native import native_module
 from maptoposter.themes import Theme
 
 if TYPE_CHECKING:
@@ -54,6 +56,19 @@ FADE_MIN_FAST_WIDTH = 4 * FADE_STRIP_WIDTH
 FADE_BAND_ROWS = 64
 
 
+type _BlendFade = Callable[[Buffer, Buffer, Buffer, int, int], None]
+
+
+@cache
+def _native_blend_fade() -> _BlendFade | None:
+    """maptoposter_native.blend_fade, or None for the numpy blend (render.native.native_module)."""
+    native = native_module()
+    if native is None:
+        return None
+    blend_fade: _BlendFade = native.blend_fade
+    return blend_fade
+
+
 class _FadeImage(AxesImage):
     """
     A gradient fade (create_gradient_fade): one color and one alpha per pixel row.
@@ -64,7 +79,10 @@ class _FadeImage(AxesImage):
     centre one. Each pixel row of the centre column is blended over the full
     width with a lookup table and Agg's integer formula (_agg_over). The
     pixels are the same as the plain AxesImage drawing, which resamples the
-    full width. Other renderers (SVG, PDF) use the plain drawing.
+    full width. Other renderers (SVG, PDF) use the plain drawing. With the
+    optional native extension (_native_blend_fade) Rust applies the lookup
+    tables (the same pixels), on threads above the size of
+    bands.BANDS_PARALLEL_MIN_PIXELS.
     """
 
     @override
@@ -131,6 +149,10 @@ class _FadeImage(AxesImage):
         starts = np.flatnonzero(np.r_[True, (src[1:] != src[:-1]).any(axis=1)])
         pixel = np.arange(256, dtype=np.int32)[None, :, None]
         tables = _agg_over(src[starts, None, :3].astype(np.int32), src[starts, None, 3:].astype(np.int32), pixel).astype(np.uint8)
+        blend_fade = _native_blend_fade()
+        if blend_fade is not None:
+            blend_fade(region, tables, starts, FADE_BAND_ROWS, band_threads(height * width))
+            return True
         ends = [*starts[1:], len(src)]
 
         def blend(band: slice) -> None:

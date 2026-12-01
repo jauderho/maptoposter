@@ -72,7 +72,7 @@ uv run --no-sync pytest
 
 The extension is not in `uv.lock`: `uv sync` removes it, so install it again after a sync. `uv run --no-sync` runs without a sync.
 
-What it does now: it encodes the PNG image data (opaque backgrounds) on up to 4 threads, without a full-size copy of the image. The pixels are the same; the file bytes are not (the file is about 0.1% larger). Set `MAPTOPOSTER_NATIVE=0` to use the Python code when the extension is installed, for example to compare the two.
+What it does now: it encodes the PNG image data (opaque backgrounds) on up to 4 threads, without a full-size copy of the image. The pixels are the same; the file bytes are not (the file is about 0.1% larger). It also does the per-pixel work of the `--topo` hillshade and of the gradient fades on the PNG canvas, with the same pixels. Set `MAPTOPOSTER_NATIVE=0` to use the Python code when the extension is installed, for example to compare the two.
 
 To check the Rust code: `cd native && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test` (set `PYO3_PYTHON=../.venv/bin/python` if the default `python3` is older than 3.15).
 

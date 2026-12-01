@@ -8,3 +8,31 @@ def encode_idat(rgba: Buffer, width: int, height: int, level: int, threads: int)
     chunks are compressed at the same time. The GIL is released while it works;
     do not change rgba during the call. Raises ValueError for a bad argument.
     """
+
+def blend_hillshade(
+    region: Buffer, grid: Buffer, u: Buffer, v: Buffer, rgb: tuple[int, int, int], band_rows: int, threads: int
+) -> None:
+    """
+    Blend the hillshade color rgb into region, in place: the bilinear upsample
+    of the float32 alpha grid (shape (rows, columns), values 0 to 1) at the
+    float64 grid columns u and rows v of the pixel centres, then for each of
+    R, G and B p + (((c - p) * trunc(alpha * 256 + 0.5)) >> 8), as
+    render.terrain's numpy blend. region is a writable (len(v), len(u), 4)
+    uint8 buffer, for example a view of the Agg canvas; its rows can be apart,
+    its pixels must be contiguous in each row. Bands of band_rows rows run on
+    up to threads threads. The GIL is released while it works; do not use
+    region during the call. Raises ValueError for a bad argument.
+    """
+
+def blend_fade(region: Buffer, tables: Buffer, starts: Buffer, band_rows: int, threads: int) -> None:
+    """
+    Apply one lookup table per run of rows to the R, G and B bytes of region,
+    in place, as render.fades's numpy blend. Run i is the rows starts[i] to
+    starts[i + 1] (int64, from 0, increasing); tables is a uint8 buffer of
+    shape (len(starts), 256, 3): the new (R, G, B) of each 8-bit value. region
+    is a writable (rows, columns, 4) uint8 buffer, for example a view of the
+    Agg canvas; its rows can be apart, its pixels must be contiguous in each
+    row. Bands of band_rows rows run on up to threads threads. The GIL is
+    released while it works; do not use region during the call. Raises
+    ValueError for a bad argument.
+    """
