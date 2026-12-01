@@ -65,6 +65,64 @@ jobs:
       - name: Type check with ty
         run: uv run ty check
 
+  native-extension:
+    name: Native Extension - ${{ matrix.os }} - Python ${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python-version: ['3.15']
+
+    defaults:
+      run:
+        shell: bash
+
+    env:
+      # PyO3 builds against the project interpreter, not the runner's python3.
+      PYO3_PYTHON: ${{ github.workspace }}/.venv/bin/python
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up uv and Python ${{ matrix.python-version }}
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: ${{ matrix.python-version }}
+          enable-cache: true
+
+      - name: Set up Rust
+        # rustup is on the GitHub-hosted runners.
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+
+      - name: Install dependencies
+        run: uv sync --locked --all-groups
+
+      - name: Check Rust format
+        working-directory: native
+        run: cargo fmt --check
+
+      - name: Lint with clippy
+        working-directory: native
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Run Rust tests
+        working-directory: native
+        run: cargo test --locked
+
+      - name: Build and install the extension
+        run: |
+          uv pip install ./native
+          uv run --no-sync python -c "import maptoposter_native"
+
+      - name: Run tests with the extension
+        # --no-sync: `uv sync` removes the extension (it is not in uv.lock).
+        run: uv run --no-sync pytest
+
   dependency-check:
     name: Security and Dependency Check
     runs-on: ubuntu-latest
