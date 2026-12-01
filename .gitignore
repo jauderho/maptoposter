@@ -17,6 +17,7 @@ dist/
 build/
 *.pyc
 __pycache__/
+native/target/
 
 # IDE
 .idea/

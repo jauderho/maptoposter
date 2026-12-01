@@ -58,6 +58,22 @@ source .venv/bin/activate  # On Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
+### Native extension (optional)
+
+`native/` holds `maptoposter-native`, an optional Rust extension (PyO3, maturin) with faster versions of some steps. maptoposter uses it when it is installed, else its pure Python code. The output is the same. `uv sync` does not install it and does not need a Rust toolchain.
+
+To use it, install [Rust](https://rustup.rs/) 1.98 or later, then build it into the project environment:
+
+```bash
+uv sync --all-groups
+uv pip install ./native          # builds with cargo; run again after a change in native/
+uv run --no-sync pytest
+```
+
+The extension is not in `uv.lock`: `uv sync` removes it, so install it again after a sync. `uv run --no-sync` runs without a sync.
+
+To check the Rust code: `cd native && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test` (set `PYO3_PYTHON=../.venv/bin/python` if the default `python3` is older than 3.15).
+
 ## Usage
 
 ### Generate Poster
