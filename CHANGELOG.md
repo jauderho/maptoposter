@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased] - Community Contributions
 
 ### Added
-- **Optional native PNG encoder** - the `maptoposter-native` Rust extension (`native/`, see README) encodes the PNG image data on up to 4 threads, with no full-size copy of the scanlines. The decoded pixels are the same, and files are about 0.15% larger. Wall time: Boston 0.62 → 0.57 s, Tokyo 0.87 → 0.79 s, San Francisco `--topo --dpi 600` 1.26 → 1.01 s; CPU time and peak memory are not higher. Without the extension, or with `MAPTOPOSTER_NATIVE=0`, the output is the same as before
+- **Optional native PNG encoder** - the `maptoposter-native` Rust extension (`native/`, see README) encodes the PNG image data on up to 4 threads, with no full-size copy of the scanlines. The decoded pixels are the same, and files are about 0.15% larger. Wall time: Boston 0.62 → 0.57 s, Tokyo 0.87 → 0.79 s, San Francisco `--topo --dpi 600` 1.26 → 1.01 s; CPU time and peak memory are not higher. It also blends the `--topo` hillshade and the gradient fades into the PNG canvas, with the same bytes as the numpy code. Blend CPU time: San Francisco `--topo` hillshade 70 → 34 ms, fades 52 → 17 ms; at `--dpi 600` 597 → 199 ms and 285 → 68 ms; poster CPU time is about 35 ms lower, 610 ms at `--dpi 600`. Without the extension, or with `MAPTOPOSTER_NATIVE=0`, the output is the same as before
 - **uv package manager support** ([PR #20](https://github.com/originalankur/maptoposter/pull/20))
   - Added `pyproject.toml` with project metadata and dependencies
   - Added `uv.lock` for reproducible builds

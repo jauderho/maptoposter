@@ -6,15 +6,12 @@ opaque, else through matplotlib's PNG writer at PNG_COMPRESS_LEVEL.
 """
 
 import io
-import os
 import struct
 import zlib
 from collections.abc import Buffer, Callable
 from functools import cache
 from pathlib import Path
 from typing import override
-
-lazy import importlib
 
 import matplotlib
 import numpy as np
@@ -24,6 +21,7 @@ from PIL import Image
 from zlib_ng import zlib_ng
 
 from maptoposter.render import bands
+from maptoposter.render.native import native_module
 
 # Fast (but still lossless) PNG compression: pixel content is identical, this
 # only trades a slightly larger file for materially faster encoding.
@@ -41,26 +39,14 @@ PNG_CONVERT_ROWS = 256
 # than 4 threads run on the slower efficiency cores and add CPU time.
 PNG_MAX_THREADS = 4
 
-# Set to "0" to use the Python IDAT encoder when the native extension is installed.
-NATIVE_ENV = "MAPTOPOSTER_NATIVE"
-
 type _EncodeIdat = Callable[[Buffer, int, int, int, int], list[bytes]]
 
 
 @cache
 def _native_encode_idat() -> _EncodeIdat | None:
-    """
-    maptoposter_native.encode_idat, or None for the Python encoder.
-
-    None if the optional native extension (native/ in the repository) is not
-    installed or MAPTOPOSTER_NATIVE is "0". The module is imported on the first
-    call, not at import time.
-    """
-    if os.environ.get(NATIVE_ENV) == "0":
-        return None
-    try:
-        native = importlib.import_module("maptoposter_native")
-    except ImportError:
+    """maptoposter_native.encode_idat, or None for the Python encoder (render.native.native_module)."""
+    native = native_module()
+    if native is None:
         return None
     encode_idat: _EncodeIdat = native.encode_idat
     return encode_idat

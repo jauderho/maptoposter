@@ -4,6 +4,8 @@ of a terrain grid. Imported by render_poster only when a terrain grid is given.
 """
 
 import math
+from collections.abc import Buffer, Callable
+from functools import cache
 from typing import TYPE_CHECKING, cast, override
 
 # Contour levels (--topo only).
@@ -16,8 +18,9 @@ from matplotlib.backends.backend_agg import RendererAgg
 from matplotlib.image import AxesImage
 from numpy.typing import NDArray
 
-from maptoposter.render.bands import map_row_bands
+from maptoposter.render.bands import band_threads, map_row_bands
 from maptoposter.render.fades import _agg_buffer
+from maptoposter.render.native import native_module
 from maptoposter.themes import Theme
 
 if TYPE_CHECKING:
@@ -83,6 +86,19 @@ def _upsample_bilinear(grid: NDArray[np.float32], u: NDArray[np.float64], v: NDA
     return out
 
 
+type _BlendHillshade = Callable[[Buffer, Buffer, Buffer, Buffer, tuple[int, int, int], int, int], None]
+
+
+@cache
+def _native_blend_hillshade() -> _BlendHillshade | None:
+    """maptoposter_native.blend_hillshade, or None for the numpy blend (render.native.native_module)."""
+    native = native_module()
+    if native is None:
+        return None
+    blend_hillshade: _BlendHillshade = native.blend_hillshade
+    return blend_hillshade
+
+
 class _HillshadeImage(AxesImage):
     """
     The --topo hillshade: one color whose alpha follows the shade (hillshade_alpha).
@@ -94,6 +110,11 @@ class _HillshadeImage(AxesImage):
     float image instead: about 0.5 s CPU on a 12x16 in poster, against about
     0.1 s here. Other renderers (SVG, PDF) and pixels that are not opaque
     (a transparent theme background) use the plain AxesImage drawing.
+
+    With the optional native extension (_native_blend_hillshade) Rust does the
+    upsample and the blend in one pass over the pixels, with the same float32
+    and integer steps (the same pixels), on threads above the size of
+    bands.BANDS_PARALLEL_MIN_PIXELS.
     """
 
     hillshade_alpha: NDArray[np.float32]
@@ -129,6 +150,10 @@ class _HillshadeImage(AxesImage):
         # Pixel centres in grid cell units (cell centres at 0..n-1); buffer rows go top-down.
         u = (np.arange(x0, x1) + 0.5 - dx0) / (dx1 - dx0) * nx - 0.5
         v = (np.arange(y1 - 1, y0 - 1, -1) + 0.5 - dy0) / (dy1 - dy0) * ny - 0.5
+        blend_hillshade = _native_blend_hillshade()
+        if blend_hillshade is not None:
+            blend_hillshade(region, self.hillshade_alpha, u, v, self.hillshade_rgb, HILLSHADE_BAND_ROWS, band_threads(height * width))
+            return True
         first = region32[0, 0]
         uniform = (region32 == first).all()
         if uniform:

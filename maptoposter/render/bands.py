@@ -37,6 +37,17 @@ def thread_count() -> int:
     return min(os.process_cpu_count() or 1, BANDS_MAX_THREADS)
 
 
+def band_threads(canvas_pixels: int) -> int:
+    """
+    Threads for the row bands of a native blend (maptoposter_native) on a canvas of canvas_pixels pixels.
+
+    1 below BANDS_PARALLEL_MIN_PIXELS, else thread_count(): the same rule as map_row_bands.
+    """
+    if canvas_pixels < BANDS_PARALLEL_MIN_PIXELS:
+        return 1
+    return thread_count()
+
+
 def _thread_pool() -> ThreadPoolExecutor:
     """The shared thread pool, created on first use."""
     global _executor
