@@ -6,11 +6,15 @@ opaque, else through matplotlib's PNG writer at PNG_COMPRESS_LEVEL.
 """
 
 import io
+import os
 import struct
 import zlib
-from collections.abc import Buffer
+from collections.abc import Buffer, Callable
+from functools import cache
 from pathlib import Path
 from typing import override
+
+lazy import importlib
 
 import matplotlib
 import numpy as np
@@ -18,6 +22,8 @@ from matplotlib.figure import Figure
 from matplotlib.transforms import Bbox
 from PIL import Image
 from zlib_ng import zlib_ng
+
+from maptoposter.render import bands
 
 # Fast (but still lossless) PNG compression: pixel content is identical, this
 # only trades a slightly larger file for materially faster encoding.
@@ -27,6 +33,37 @@ PNG_COMPRESS_LEVEL = 1
 # small next to the full image (256 rows x 7200 px is 5.5 MB) and stays in
 # the CPU cache, so the steps are also a little faster than one full convert.
 PNG_CONVERT_ROWS = 256
+
+# Threads of the native IDAT encoder at most (bands.thread_count() is the
+# other limit). Measured on an Apple M2 (4 performance and 4 efficiency cores),
+# encode of a 3630x4830 poster (Tokyo -d 18000): 93 ms wall and CPU on 1
+# thread, 27 ms wall and 101 ms CPU on 4, 18 ms wall and 130 ms CPU on 8. More
+# than 4 threads run on the slower efficiency cores and add CPU time.
+PNG_MAX_THREADS = 4
+
+# Set to "0" to use the Python IDAT encoder when the native extension is installed.
+NATIVE_ENV = "MAPTOPOSTER_NATIVE"
+
+type _EncodeIdat = Callable[[Buffer, int, int, int, int], list[bytes]]
+
+
+@cache
+def _native_encode_idat() -> _EncodeIdat | None:
+    """
+    maptoposter_native.encode_idat, or None for the Python encoder.
+
+    None if the optional native extension (native/ in the repository) is not
+    installed or MAPTOPOSTER_NATIVE is "0". The module is imported on the first
+    call, not at import time.
+    """
+    if os.environ.get(NATIVE_ENV) == "0":
+        return None
+    try:
+        native = importlib.import_module("maptoposter_native")
+    except ImportError:
+        return None
+    encode_idat: _EncodeIdat = native.encode_idat
+    return encode_idat
 
 
 class _RawView(io.BytesIO):
@@ -71,6 +108,15 @@ def _save_png_rgb(fig: Figure, output_file: str, facecolor: str, bbox: Bbox, dpi
     is released before the compress. The stream is compressed in one call:
     a zlib-ng compressobj fed in steps gives different (valid) bytes.
     Tokyo -d 18000 peak RSS: 543 MB -> 388 MB, --dpi 600: 1.64 GB -> 0.93 GB.
+
+    With the optional native extension (_native_encode_idat), Rust makes the
+    same scanlines from the Agg buffer view in chunks of rows and compresses
+    the chunks on threads (zlib-rs, a port of zlib-ng) as one zlib stream:
+    same pixels, no full-size scanlines copy, the GIL is released. The bytes
+    differ from zlib-ng's (each chunk starts with an empty window), the file
+    is about 0.1% larger. Each chunk of rows is its own IDAT chunk, so the
+    compressed data is not joined into one more copy. Encode only, 1 thread: Tokyo 104 ms -> 93 ms CPU,
+    San Francisco --topo --dpi 600 (7260x9660): 325 ms -> 285 ms.
     """
     buf = _RawView()
     fig.savefig(buf, format="raw", facecolor=facecolor, bbox_inches=bbox, dpi=dpi)
@@ -79,19 +125,25 @@ def _save_png_rgb(fig: Figure, output_file: str, facecolor: str, bbox: Bbox, dpi
     width, height = int(bbox.width * dpi + 1e-8), int(bbox.height * dpi + 1e-8)
     if buf.view.nbytes != width * height * 4:
         raise RuntimeError(f"raw buffer is {buf.view.nbytes} bytes, expected {width}x{height} RGBA")
-    raw = np.frombuffer(buf.view, dtype=np.uint8).reshape(height, 4 * width)  # No copy.
-    del buf
-    # One scanline per row: the filter type byte (0), then the RGB bytes.
-    scanlines = np.empty((height, 1 + 3 * width), dtype=np.uint8)
-    scanlines[:, 0] = 0
-    for top in range(0, height, PNG_CONVERT_ROWS):
-        rows = min(PNG_CONVERT_ROWS, height - top)
-        rgba = Image.frombuffer("RGBA", (width, rows), raw[top:top + rows], "raw", "RGBA", 0, 1)
-        # Pillow drops alpha about 6x faster than a strided numpy copy.
-        scanlines[top:top + rows, 1:] = np.asarray(rgba.convert("RGB")).reshape(rows, 3 * width)
-    del raw, rgba
-    idat = zlib_ng.compress(scanlines, PNG_COMPRESS_LEVEL)
-    del scanlines
+    encode_idat = _native_encode_idat()
+    if encode_idat is not None:
+        threads = min(bands.thread_count(), PNG_MAX_THREADS)
+        idat = encode_idat(buf.view, width, height, PNG_COMPRESS_LEVEL, threads)
+        del buf
+    else:
+        raw = np.frombuffer(buf.view, dtype=np.uint8).reshape(height, 4 * width)  # No copy.
+        del buf
+        # One scanline per row: the filter type byte (0), then the RGB bytes.
+        scanlines = np.empty((height, 1 + 3 * width), dtype=np.uint8)
+        scanlines[:, 0] = 0
+        for top in range(0, height, PNG_CONVERT_ROWS):
+            rows = min(PNG_CONVERT_ROWS, height - top)
+            rgba = Image.frombuffer("RGBA", (width, rows), raw[top:top + rows], "raw", "RGBA", 0, 1)
+            # Pillow drops alpha about 6x faster than a strided numpy copy.
+            scanlines[top:top + rows, 1:] = np.asarray(rgba.convert("RGB")).reshape(rows, 3 * width)
+        del raw, rgba
+        idat = [zlib_ng.compress(scanlines, PNG_COMPRESS_LEVEL)]
+        del scanlines
     software = f"Matplotlib version{matplotlib.__version__}, https://matplotlib.org/"
     pixels_per_meter = int(dpi / 0.0254 + 0.5)  # Same rounding as Pillow's pHYs chunk.
     with Path(output_file).open("wb") as f:
@@ -99,7 +151,8 @@ def _save_png_rgb(fig: Figure, output_file: str, facecolor: str, bbox: Bbox, dpi
         f.write(_png_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)))  # 8-bit RGB
         f.write(_png_chunk(b"tEXt", b"Software\0" + software.encode("latin-1")))
         f.write(_png_chunk(b"pHYs", struct.pack(">IIB", pixels_per_meter, pixels_per_meter, 1)))  # 1: per meter
-        f.write(_png_chunk(b"IDAT", idat))
+        for data in idat:  # One IDAT chunk per part of the zlib stream.
+            f.write(_png_chunk(b"IDAT", data))
         f.write(_png_chunk(b"IEND", b""))
 
 
