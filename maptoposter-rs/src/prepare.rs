@@ -100,7 +100,8 @@ pub fn prepare<'a>(scene: &'a Scene<'a>, fonts: &Fonts, mode: TextMode) -> Resul
     Ok(ops.into_iter().flatten().collect())
 }
 
-fn record_ops<'a>(
+/// The operations of one record.
+pub fn record_ops<'a>(
     scene: &Scene<'_>,
     record: &'a Record<'a>,
     fonts: &Fonts,

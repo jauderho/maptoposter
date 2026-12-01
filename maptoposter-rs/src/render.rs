@@ -160,7 +160,7 @@ pub fn blend_opaque(p: u8, c: u8, a: u8) -> u8 {
 }
 
 /// Apply the fade to the band's rows of its region. True if any row is in the band.
-fn fade_rows(buf: &mut [u8], width: u32, top: u32, rows: u32, f: &FadeRecord<'_>) -> bool {
+pub fn fade_rows(buf: &mut [u8], width: u32, top: u32, rows: u32, f: &FadeRecord<'_>) -> bool {
     let (y0, y1) = (f.y0.max(top as i32), f.y1.min((top + rows) as i32));
     if y0 >= y1 {
         return false;
@@ -210,7 +210,7 @@ fn edge_source<'a>(f: &FadeRecord<'a>, i: usize, x: usize) -> Option<&'a [u8]> {
 }
 
 /// Blend the glyph bitmaps' rows that are in the band (Agg blend_solid_hspan over opaque pixels).
-fn blit_glyphs(buf: &mut [u8], width: u32, top: u32, rows: u32, run: &GlyphRun<'_>) -> bool {
+pub fn blit_glyphs(buf: &mut [u8], width: u32, top: u32, rows: u32, run: &GlyphRun<'_>) -> bool {
     let row_bytes = width as usize * 4;
     let [cx0, cy0, cx1, cy1] = run.clip.map(|v| v as i64);
     let (band0, band1) = (i64::from(top).max(cy0), i64::from(top + rows).min(cy1));
@@ -244,7 +244,7 @@ fn blit_glyphs(buf: &mut [u8], width: u32, top: u32, rows: u32, run: &GlyphRun<'
 }
 
 /// Premultiplied to straight alpha, in place (only pixels that are not opaque change).
-fn unpremultiply(buf: &mut [u8]) {
+pub fn unpremultiply(buf: &mut [u8]) {
     for px in buf.as_chunks_mut::<4>().0 {
         let a = u32::from(px[3]);
         if a != 255 {
@@ -258,14 +258,14 @@ fn unpremultiply(buf: &mut [u8]) {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::prepare::{Fonts, TextMode, prepare};
     use crate::scene::tests::{PathSpec, SceneWriter};
     use crate::scene::{CLOSEPOLY, LINETO, MOVETO, parse};
 
     /// A scene with fills, strokes and text across many band borders, and a fade.
-    fn scene_bytes() -> Vec<u8> {
+    pub fn scene_bytes() -> Vec<u8> {
         let mut w = SceneWriter::new(200, 256, false);
         let full = [
             [0.0, 0.0],

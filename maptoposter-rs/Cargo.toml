@@ -3,7 +3,7 @@ name = "mtp-render"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.98"
-description = "Phase 0 spike: render a recorded maptoposter scene (FORMAT.md) with tiny-skia."
+description = "Phase 0 spike: render a recorded maptoposter scene (FORMAT.md) with tiny-skia or vello_cpu."
 license = "MIT"
 publish = false
 
@@ -20,6 +20,7 @@ rustybuzz = "0.20.1"
 thiserror = "2.0.21"
 tiny-skia = "0.12.0"
 ttf-parser = "0.25.1"
+vello_cpu = { version = "0.4.0", default-features = false, features = ["std", "u8_pipeline", "multithreading"] }
 zlib-rs = { version = "0.6.9", default-features = false, features = ["std"] }
 
 [dev-dependencies]
