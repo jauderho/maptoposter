@@ -63,8 +63,11 @@ def render_poster_png(
     failure in the renderer (a panic included).
     """
 
+# macOS arm64 builds only: the module has no utm_forward on other targets.
 def utm_forward(lon: Buffer, lat: Buffer, x: Buffer, y: Buffer, zone: int, south: bool, threads: int) -> None:
     """
+    macOS arm64 builds only (other builds do not define it; maptoposter uses
+    pyproj there).
     Project the points (lon[i], lat[i]) (float64 degrees) to WGS 84 / UTM zone
     zone (1 to 60; south for a southern zone), writing the easting to x[i] and
     the northing to y[i] (writable float64 buffers of the same length, not

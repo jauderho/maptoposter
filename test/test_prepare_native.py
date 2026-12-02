@@ -44,6 +44,13 @@ def native() -> ModuleType:
     return module
 
 
+@pytest.fixture
+def utm_kernel(native: ModuleType) -> None:
+    """Skip where the extension has no utm_forward (it is built for macOS arm64 only)."""
+    if not hasattr(native, "utm_forward"):
+        pytest.skip("maptoposter_native.utm_forward is macOS arm64 only")
+
+
 def _pyproj(lon: Floats, lat: Floats, epsg: int) -> tuple[Floats, Floats]:
     x, y = Transformer.from_crs("epsg:4326", f"epsg:{epsg}", always_xy=True).transform(lon, lat)
     return np.asarray(x, dtype=np.float64), np.asarray(y, dtype=np.float64)
@@ -62,6 +69,7 @@ def _same_bits(a: Floats, b: Floats) -> bool:
 # --- projection: bit identity with pyproj ---
 
 
+@pytest.mark.usefixtures("utm_kernel")
 @pytest.mark.parametrize("zone", [1, 18, 19, 31, 50, 54, 60])
 @pytest.mark.parametrize("south", [False, True])
 def test_utm_matches_pyproj_bit_for_bit(native: ModuleType, zone: int, south: bool) -> None:
@@ -78,6 +86,7 @@ def test_utm_matches_pyproj_bit_for_bit(native: ModuleType, zone: int, south: bo
     assert _same_bits(x, want_x) and _same_bits(y, want_y)
 
 
+@pytest.mark.usefixtures("utm_kernel")
 def test_utm_edge_points_match_pyproj(native: ModuleType) -> None:
     lon = np.array([-71.0, -71.0, -71.0, -71.0, 0.0, -0.0, -69.0, -159.0, 21.0, 180.0, -180.0, 179.999999, 1e-300,
                     -71.0, np.inf, -np.inf, -71.0, -71.0, np.nan, -71.0, np.nan, 600.0, -600.0, 572.95, -572.96])
@@ -91,6 +100,7 @@ def test_utm_edge_points_match_pyproj(native: ModuleType) -> None:
         assert np.isnan(x[18]) and np.isinf(x[14])
 
 
+@pytest.mark.usefixtures("utm_kernel")
 def test_utm_does_not_depend_on_threads(native: ModuleType) -> None:
     rng = np.random.default_rng(7)
     lon, lat = rng.uniform(136, 142, 70_000), rng.uniform(30, 40, 70_000)
@@ -100,6 +110,7 @@ def test_utm_does_not_depend_on_threads(native: ModuleType) -> None:
         assert _same_bits(one[0], many[0]) and _same_bits(one[1], many[1])
 
 
+@pytest.mark.usefixtures("utm_kernel")
 def test_utm_empty_and_single_point(native: ModuleType) -> None:
     x, y = _native_utm(native, np.zeros(0), np.zeros(0), 19, False)
     assert x.shape == y.shape == (0,)
@@ -108,6 +119,7 @@ def test_utm_empty_and_single_point(native: ModuleType) -> None:
     assert _same_bits(x, want[0]) and _same_bits(y, want[1])
 
 
+@pytest.mark.usefixtures("utm_kernel")
 def test_utm_bad_arguments(native: ModuleType) -> None:
     lon, lat, out = np.zeros(3), np.zeros(3), np.zeros(3)
     with pytest.raises(ValueError, match="zone"):
@@ -137,6 +149,7 @@ def test_utm_bad_arguments(native: ModuleType) -> None:
 # --- projection in the prepare stage ---
 
 
+@pytest.mark.usefixtures("utm_kernel")
 def test_transform_uses_native_and_matches_pyproj(native: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[int] = []
     real = native.utm_forward
@@ -181,6 +194,22 @@ def test_transform_without_native_is_pyproj(monkeypatch: pytest.MonkeyPatch) -> 
     assert _same_bits(x, want[0]) and _same_bits(y, want[1])
 
 
+def test_module_without_utm_forward_uses_pyproj_silently(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The extension has utm_forward on macOS arm64 only; elsewhere pyproj projects, with no warning."""
+    module = ModuleType("maptoposter_native")
+    monkeypatch.setattr(prepare, "native_module", lambda: module)
+    lon, lat = np.array([-71.06, -70.5]), np.array([42.36, 42.0])
+    with caplog.at_level(logging.DEBUG, logger="maptoposter.prepare"):
+        x, y = prepare._transform("epsg:4326", "EPSG:32619", lon, lat)
+    want = _pyproj(lon, lat, 32619)
+    assert _same_bits(x, want[0]) and _same_bits(y, want[1])
+    assert caplog.records == []
+    assert prepare._native_utm_ok
+
+
+@pytest.mark.usefixtures("utm_kernel")
 def test_native_projection_error_falls_back(
     native: ModuleType, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -197,6 +226,7 @@ def test_native_projection_error_falls_back(
     assert prepare._native_utm_ok, "an error does not turn the kernel off"
 
 
+@pytest.mark.usefixtures("utm_kernel")
 def test_native_projection_mismatch_falls_back_for_the_process(
     native: ModuleType, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -221,6 +251,7 @@ def test_native_projection_mismatch_falls_back_for_the_process(
     assert calls == [4097], "not called again in this process"
 
 
+@pytest.mark.usefixtures("utm_kernel")
 def test_sample_covers_first_and_last_point(native: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
     real = native.utm_forward
 
@@ -267,6 +298,7 @@ def _assert_same_geometries(got: NDArray[np.object_], want: NDArray[np.object_])
         assert shapely.equals_exact(g, w, tolerance=0)
 
 
+@pytest.mark.usefixtures("utm_kernel")
 def test_projected_geometries_match_to_crs(native: ModuleType) -> None:
     gdf = _layer()
     got = prepare._projected_geometries(gdf, "EPSG:32619")
@@ -276,6 +308,7 @@ def test_projected_geometries_match_to_crs(native: ModuleType) -> None:
     assert gdf.geometry.iloc[0].exterior.coords[0] == (-71.06, 42.36)
 
 
+@pytest.mark.usefixtures("utm_kernel")
 def test_projected_geometries_fall_back_to_to_crs(native: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
     def fail(*_args: Any) -> None:
         raise AssertionError("native projection used")
@@ -289,6 +322,7 @@ def test_projected_geometries_fall_back_to_to_crs(native: ModuleType, monkeypatc
         _assert_same_geometries(got, np.asarray(frame.to_crs(crs).geometry.array, dtype=object))
 
 
+@pytest.mark.usefixtures("utm_kernel")
 def test_polygon_and_line_layers_same_with_and_without_native(native: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
     gdf = _layer()
     paths = prepare._polygon_paths(gdf, "EPSG:32619")
@@ -410,7 +444,8 @@ def test_bundle_file_same_with_and_without_native(
     native: ModuleType, venice: dict[str, Any], monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
     used: list[str] = []
-    for name in ("utm_forward", "road_twin_flags"):
+    kernels = [name for name in ("utm_forward", "road_twin_flags") if hasattr(native, name)]
+    for name in kernels:
         real = getattr(native, name)
 
         def spy(*args: Any, _real: Any = real, _name: str = name) -> None:
@@ -421,7 +456,7 @@ def test_bundle_file_same_with_and_without_native(
     _build(venice)
     path: Path = _bundle_file(venice)
     with_native = path.read_bytes()
-    assert {"utm_forward", "road_twin_flags"} <= set(used)
+    assert set(kernels) <= set(used)
     path.unlink()
     monkeypatch.setenv(render_native.NATIVE_ENV, "0")
     used.clear()

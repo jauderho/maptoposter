@@ -235,7 +235,9 @@ mod maptoposter_native {
         address_range, blend, idat, idat_error, input_slice, on_pool, output_slice, region_rows,
         render_poster_file,
     };
-    use mtp_render::{twins, utm};
+    use mtp_render::twins;
+    #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
+    use mtp_render::utm;
     use pyo3::buffer::PyBuffer;
     use pyo3::exceptions::PyValueError;
     use pyo3::prelude::*;
@@ -395,13 +397,15 @@ mod maptoposter_native {
         Ok(())
     }
 
+    // utm_forward is verified bit-identical to pyproj's PROJ build on macOS
+    // arm64 only (Apple's libm, clang's FMA contraction); other targets use pyproj.
     /// utm_forward(lon, lat, x, y, zone, south, threads)
     /// --
     ///
     /// Project the points (lon[i], lat[i]) (float64 degrees) to WGS 84 / UTM
     /// zone zone (1 to 60; south for a southern zone), writing the easting to
     /// x[i] and the northing to y[i] (writable float64 buffers of the same
-    /// length, not overlapping lon or lat). The arithmetic follows PROJ 9.8.1's
+    /// length, not overlapping lon or lat). macOS arm64 only. The arithmetic follows PROJ 9.8.1's
     /// Poder/Engsager transverse Mercator as compiled for macOS arm64, so the
     /// result is bit-identical to pyproj's Transformer.from_crs("epsg:4326",
     /// <UTM CRS>, always_xy=True) there; another PROJ build can differ in the
@@ -410,6 +414,7 @@ mod maptoposter_native {
     /// threads threads; the result does not depend on them. The GIL is
     /// released while it works; do not use the buffers during the call.
     /// Raises ValueError for a bad argument.
+    #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
     #[pyfunction]
     #[expect(
         clippy::too_many_arguments,

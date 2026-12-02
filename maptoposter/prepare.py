@@ -98,19 +98,22 @@ def _native_utm(
     """
     maptoposter_native.utm_forward of the points, or None for pyproj.
 
-    None (and a warning) on a native error or when a sample of the result is
+    None without the extension or its utm_forward (macOS arm64 only). None
+    (and a warning) on a native error or when a sample of the result is
     not bit-identical to pyproj's (reference.transform); after a mismatch the
     native projection stays off for this process.
     """
     global _native_utm_ok
-    native = native_module()
-    if native is None or not _native_utm_ok:
+    # The extension has utm_forward on macOS arm64 only, where it was verified
+    # bit-identical to the PROJ build that pyproj ships; elsewhere pyproj.
+    utm_forward = getattr(native_module(), "utm_forward", None)
+    if utm_forward is None or not _native_utm_ok:
         return None
     lon = np.ascontiguousarray(lon, dtype=np.float64)
     lat = np.ascontiguousarray(lat, dtype=np.float64)
     x, y = np.empty_like(lon), np.empty_like(lat)
     try:
-        native.utm_forward(lon, lat, x, y, zone[0], zone[1], thread_count())
+        utm_forward(lon, lat, x, y, zone[0], zone[1], thread_count())
     except Exception as e:  # noqa: BLE001 - pyproj projects the points instead.
         logger.warning("⚠ Native projection failed (%s: %s); projecting with pyproj", type(e).__name__, e)
         return None
@@ -133,7 +136,7 @@ def _transform(src_crs: Any, crs: Any, lon: np.ndarray, lat: np.ndarray) -> tupl
     pyproj's Transformer.from_crs(src_crs, crs, always_xy=True).transform(lon, lat), as float64 arrays.
 
     WGS 84 to a WGS 84 / UTM zone uses the native kernel when it is
-    installed: the same bits (checked on a sample of every call), on threads.
+    installed (macOS arm64): the same bits (checked on a sample of every call), on threads.
     """
     transformer = Transformer.from_crs(src_crs, crs, always_xy=True)
     zone = _utm_zone(src_crs, crs)
