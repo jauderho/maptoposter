@@ -3,8 +3,7 @@
 Intended usage
 --------------
 A PROJECT script, not a standalone PEP 723 script: it imports `maptoposter`
-and runs its CLI in-process, so it runs in the project environment (as
-export_scene.py):
+and runs its CLI in-process, so it runs in the project environment:
 
     uv run --no-sync python maptoposter-rs/export_layout.py --out /tmp/boston.layout.json \\
         --extras /tmp/boston.extras.bin -v -- -c Boston -C USA -d 8000 -t noir

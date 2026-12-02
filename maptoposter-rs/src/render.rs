@@ -3,23 +3,17 @@
 //!
 //! A band draws, in record order, only the operations whose rows meet it,
 //! moved up by the band's top row. Band heights are multiples of
-//! `geom::STRIP`, so the prepared geometry never has an edge across a band
-//! border and the pixels do not depend on the band count (geom.rs). The Agg
-//! rasterizer computes each band's cells from the whole edges (agg.rs), so
-//! its pixels do not depend on the band count either.
+//! `geom::STRIP`. The Agg rasterizer computes each band's cells from the
+//! whole edges (agg.rs), so the pixels do not depend on the band count.
 //!
-//! With tiny-skia the buffer is premultiplied RGBA, made straight at the end.
-//! With Agg (agg.rs) it is straight RGBA throughout, as matplotlib's. Fades
+//! The buffer is straight RGBA throughout, as matplotlib's Agg (agg.rs). Fades
 //! and glyph bitmaps are blended over opaque pixels (the poster canvas is
-//! opaque from the first record on), where premultiplied and straight alpha
-//! are the same bytes.
+//! opaque from the first record on).
 
 use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 use thiserror::Error;
-#[cfg(feature = "skia")]
-use tiny_skia::{FillRule, Paint, PathBuilder, PixmapMut, Transform};
 
 use crate::agg::{Rasterizer, blend_span};
 use crate::geom::{Raster, STRIP, Shape};
@@ -98,8 +92,6 @@ fn render_band(
     if band.len() != width as usize * 4 * rows as usize {
         return Err(RenderError::BandBuffer);
     }
-    #[cfg(feature = "skia")]
-    let mut builder = PathBuilder::new();
     let (top_f, bottom_f) = (top as f32, (top + rows) as f32);
     let mut cells = Rasterizer::default();
     for op in ops {
@@ -110,13 +102,6 @@ fn render_band(
                     false
                 } else {
                     match raster {
-                        #[cfg(feature = "skia")]
-                        Raster::Skia => {
-                            // A view of the band (its size is checked above).
-                            let mut pixmap = PixmapMut::from_bytes(band, width, rows)
-                                .ok_or(RenderError::BandBuffer)?;
-                            builder = fill_shape(&mut pixmap, shape, top_f, bottom_f, builder);
-                        }
                         Raster::Agg => {
                             fill_shape_agg(&mut cells, band, width, shape, top, rows);
                         }
@@ -137,10 +122,6 @@ fn render_band(
                 _ => stats.paths += spent,
             }
         }
-    }
-    #[cfg(feature = "skia")]
-    if raster == Raster::Skia {
-        unpremultiply(band);
     }
     Ok(stats)
 }
@@ -180,44 +161,6 @@ fn fill_shape_agg(
             );
         }
     });
-}
-
-/// Fill the contours of `shape` that meet rows [top, bottom), moved up by `top`. Returns the builder for reuse.
-#[cfg(feature = "skia")]
-fn fill_shape(
-    pixmap: &mut PixmapMut<'_>,
-    shape: &Shape,
-    top: f32,
-    bottom: f32,
-    mut builder: PathBuilder,
-) -> PathBuilder {
-    for c in &shape.contours {
-        if c.y1 <= top || c.y0 >= bottom {
-            continue;
-        }
-        let pts = &shape.points[c.start as usize..c.end as usize];
-        // Exact: the points are on the 1/1024 px grid and `top` is a whole number (geom.rs).
-        builder.move_to(pts[0][0], pts[0][1] - top);
-        for p in &pts[1..] {
-            builder.line_to(p[0], p[1] - top);
-        }
-        builder.close();
-    }
-    let Some(path) = builder.finish() else {
-        return PathBuilder::new();
-    };
-    let [r, g, b, a] = shape.color;
-    let mut paint = Paint::default();
-    paint.set_color_rgba8(r, g, b, a);
-    paint.anti_alias = shape.antialiased;
-    pixmap.fill_path(
-        &path,
-        &paint,
-        FillRule::Winding,
-        Transform::identity(),
-        None,
-    );
-    path.clear()
 }
 
 /// Agg's straight-alpha blend of color `c` with alpha `a` (0..255) over an opaque channel `p` (FORMAT.md, FADE).
@@ -349,25 +292,10 @@ fn blit_glyphs(buf: &mut [u8], width: u32, top: u32, rows: u32, run: &GlyphRun<'
     any
 }
 
-/// Premultiplied to straight alpha, in place (only pixels that are not opaque change).
-#[cfg(feature = "skia")]
-fn unpremultiply(buf: &mut [u8]) {
-    for px in buf.as_chunks_mut::<4>().0 {
-        let a = u32::from(px[3]);
-        if a != 255 {
-            for v in &mut px[..3] {
-                *v = (u32::from(*v) * 255 + a / 2)
-                    .checked_div(a)
-                    .map_or(0, |s| s.min(255) as u8);
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::prepare::{Fonts, TextMode, prepare};
+    use crate::prepare::prepare;
     use crate::scene::tests::{PathSpec, SceneWriter};
     use crate::scene::{CLOSEPOLY, LINETO, MOVETO, parse};
 
@@ -460,11 +388,10 @@ mod tests {
         w.finish()
     }
 
-    fn render_bytes(data: &[u8], mode: TextMode, bands: u32, raster: Raster) -> Vec<u8> {
+    fn render_bytes(data: &[u8], bands: u32) -> Vec<u8> {
         let scene = parse(data).unwrap();
-        let fonts = Fonts::load(&scene, mode).unwrap();
-        let ops = prepare(&scene, &fonts, mode, raster).unwrap();
-        render(&ops, scene.width, scene.height, bands, raster)
+        let ops = prepare(&scene, Raster::Agg).unwrap();
+        render(&ops, scene.width, scene.height, bands, Raster::Agg)
             .unwrap()
             .0
     }
@@ -484,30 +411,20 @@ mod tests {
     #[test]
     fn same_pixels_for_every_band_count() {
         let data = scene_bytes();
-        #[cfg_attr(not(any(feature = "skia", feature = "shaped-text")), allow(unused_mut))]
-        let mut cases = vec![(TextMode::Bitmaps, Raster::Agg)];
-        #[cfg(feature = "skia")]
-        cases.push((TextMode::Bitmaps, Raster::Skia));
-        #[cfg(feature = "shaped-text")]
-        cases.push((TextMode::Shaped, Raster::Agg));
-        #[cfg(all(feature = "skia", feature = "shaped-text"))]
-        cases.push((TextMode::Shaped, Raster::Skia));
-        for (mode, raster) in cases {
-            let one = render_bytes(&data, mode, 1, raster);
-            // Something is drawn in every band: rows with a non-black pixel.
-            let lit_rows = one
-                .as_chunks::<{ 200 * 4 }>()
-                .0
-                .iter()
-                .filter(|row| row.as_chunks::<4>().0.iter().any(|p| p[..3] != [0, 0, 0]))
-                .count();
-            assert!(lit_rows > 200, "{lit_rows} rows drawn");
-            for bands in [2, 3, 5, 7, 16, 64] {
-                assert!(
-                    render_bytes(&data, mode, bands, raster) == one,
-                    "{mode:?} {raster:?}: {bands} bands differ from 1 band"
-                );
-            }
+        let one = render_bytes(&data, 1);
+        // Something is drawn in every band: rows with a non-black pixel.
+        let lit_rows = one
+            .as_chunks::<{ 200 * 4 }>()
+            .0
+            .iter()
+            .filter(|row| row.as_chunks::<4>().0.iter().any(|p| p[..3] != [0, 0, 0]))
+            .count();
+        assert!(lit_rows > 200, "{lit_rows} rows drawn");
+        for bands in [2, 3, 5, 7, 16, 64] {
+            assert!(
+                render_bytes(&data, bands) == one,
+                "{bands} bands differ from 1 band"
+            );
         }
     }
 

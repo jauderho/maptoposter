@@ -15,7 +15,7 @@ use crate::geom::Raster;
 use crate::layout::{Layout, LayoutError};
 use crate::map::{self, MapError};
 use crate::png::{self, PngError};
-use crate::prepare::{self, Fonts, Op, TextMode};
+use crate::prepare::{self, Op};
 use crate::render::{self, RenderError};
 use crate::scene;
 
@@ -126,7 +126,6 @@ fn render_rgba(
         ));
     }
     let at = extras_at(layout, scene.records.len())?;
-    let fonts = Fonts::load(&scene, TextMode::Bitmaps).map_err(PosterError::Prepare)?;
     let (width, height) = (layout.width, layout.height);
     // Each map path is prepared in the job that cleans it: the cleaned paths
     // (one per road edge with --road-render separate) are not all kept.
@@ -136,15 +135,8 @@ fn render_rgba(
             prepare::path_ops(&path.record(), width, height, Raster::Agg),
         )
     })?;
-    let extra_ops = prepare::prepare_each(
-        &scene.records,
-        width,
-        height,
-        &fonts,
-        TextMode::Bitmaps,
-        Raster::Agg,
-    )
-    .map_err(PosterError::Prepare)?;
+    let extra_ops = prepare::prepare_each(&scene.records, width, height, Raster::Agg)
+        .map_err(PosterError::Prepare)?;
     let ops = draw_order(paths, extra_ops, at);
     let (rgba, _) = render::render(&ops, width, height, bands, Raster::Agg)?;
     Ok(rgba)

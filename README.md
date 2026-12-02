@@ -86,7 +86,7 @@ Two switches, for example to compare the results:
 
 `-v` logs why a poster is not drawn natively ("Native render: off (...)").
 
-The extension uses the renderer library in `maptoposter-rs/` (crate `mtp-render`, without its default features) for the drawing and the PNG encoder. To check the Rust code: `cd native && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test` (set `PYO3_PYTHON=../.venv/bin/python` if the default `python3` is older than 3.15), and the same three commands in `maptoposter-rs/`.
+The extension uses the renderer library in `maptoposter-rs/` (crate `mtp-render`) for the drawing and the PNG encoder. To check the Rust code: `cd native && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test` (set `PYO3_PYTHON=../.venv/bin/python` if the default `python3` is older than 3.15), and the same three commands in `maptoposter-rs/`.
 
 ## Usage
 

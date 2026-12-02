@@ -8,7 +8,7 @@ from the real matplotlib figure of a poster, as its savefig draws it
 (nothing is drawn); `export_layout.py` writes that layout to a file.
 `src/layout.rs` reads it; `src/map.rs` builds the paths and
 `src/cleanup.rs` cleans them as Agg does. The built paths are scene PATH
-records (FORMAT.md), equal to the recorded ones (`mtp-render check-bundle`).
+records (FORMAT.md).
 
 The map layers are the figure background, the axes background, then the
 axes' polygon, road and line collections by zorder. Every other drawing is

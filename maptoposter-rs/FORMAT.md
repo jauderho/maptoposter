@@ -1,15 +1,12 @@
-# Poster display list (scene.bin), version 1
+# Poster scene records, version 1
 
-The scene is every drawing call that matplotlib's Agg renderer receives for one
-poster, in draw order, written by `export_scene.py` (recorder: `recorder.py`,
-reference reader and writer: `scene_format.py`). `replay_check.py` redraws it
-with matplotlib's own Agg primitives and compares it to the poster PNG.
-
-The native renderer uses the same format for the extra records of a poster
-(the records after the map, LAYOUT.md): `maptoposter/render/native_poster.py`
-writes them (float64 coordinates, one layer named `extras`, no IMAGE
-records, HILLSHADE records for `--topo`) and `src/poster.rs` renders them
-at their places between the map layers (LAYOUT.md `extras_at`).
+A scene is a list of drawing calls of matplotlib's Agg renderer for one
+poster, in draw order. The native renderer uses it for the extra records of
+a poster (the drawings that are not map layers, LAYOUT.md):
+`maptoposter/render/native_poster.py` writes them (float64 coordinates, one
+layer named `extras`, no IMAGE records, HILLSHADE records for `--topo`) and
+`src/poster.rs` renders them at their places between the map layers
+(LAYOUT.md `extras_at`). `src/scene.rs` reads the format.
 
 ## Conventions
 
@@ -18,8 +15,8 @@ at their places between the map layers (LAYOUT.md `extras_at`).
   final, cropped canvas; origin at the top-left corner, x right, y down. Pixel
   `(i, j)` covers `[i, i + 1) x [j, j + 1)`, its centre is `(i + 0.5, j + 0.5)`.
   The crop (savefig `bbox_inches`) and the y flip are already applied.
-- Coordinate values are type `C`: float32, or float64 with `export_scene.py --f64`
-  (header field `coord_bytes`).
+- Coordinate values are type `C`: float32 or float64 (header field
+  `coord_bytes`; `native_poster.py` writes float64).
 - Style values (colors, widths, dashes, alpha, font sizes) are float64. Colors are
   straight (not premultiplied) RGBA in `[0, 1]`. Agg converts them to 8 bits
   (`(int)(v * 255 + 0.5)`); float32 would move some values (0.7 * 255 = 178.5)
@@ -60,7 +57,7 @@ The canvas starts transparent (0, 0, 0, 0). Draw the records in file order.
 One filled and/or stroked path, *as Agg rasterizes it*: transformed, y flipped,
 NaN vertices removed (the next vertex becomes a MOVETO), clipped to the canvas
 for stroke-only paths, snapped and simplified with Agg's own rules (the
-recorder runs `Path.cleaned`, the same C++ code as Agg's `draw_path`). Do not
+writer runs `Path.cleaned`, the same C++ code as Agg's `draw_path`). Do not
 snap, simplify or clip again. A `draw_path_collection` or `draw_markers` call
 is expanded to one PATH per path drawn, in Agg's order.
 
@@ -102,14 +99,13 @@ Rendering rules (matplotlib's Agg backend):
   clipped record has the axes box (15, 15, 3615, 4815).
 - Blend: 8-bit straight-alpha RGBA (`pixfmt_rgba32_plain`), coverage from Agg's
   anti-aliased scanline rasterizer (24.8 fixed point: 1/256 px subpixel cells).
-  float32 vertices move some vertices across a subpixel cell: the float32
-  scene replays with differences of at most 2 levels (`replay_check.py`).
+  float32 vertices move some vertices across a subpixel cell, so the native
+  renderer's records use float64.
 
 ## IMAGE (tag 2)
 
-An RGBA image blended with Agg's `draw_image`. Not used by the noir posters
-(their fades take the fast path, FADE below); the recorder writes it when the
-fade falls back to the plain drawing.
+An RGBA image blended with Agg's `draw_image`. The native renderer's extra
+records have none (fades take the fast path, FADE below).
 
 ```
   u8      flags          bit 0 CLIP_RECT
@@ -124,9 +120,7 @@ fade falls back to the plain drawing.
 ## FADE (tag 3)
 
 maptoposter's gradient fade (`maptoposter/render/fades.py`, `_FadeImage._draw_agg`):
-blended directly into the pixel buffer, not through a renderer call. The
-recorder recomputes what the fast path blends and checks the record against
-the pixels the fast path wrote (an error if they differ).
+blended directly into the pixel buffer, not through a renderer call.
 
 ```
   u8      flags          bit 0 CLIP_RECT (information: already applied to the region)
@@ -156,8 +150,7 @@ are 2 px wide.
 
 maptoposter's `--topo` hillshade (`maptoposter/render/terrain.py`,
 `_HillshadeImage._draw_agg`): blended directly into the pixel buffer, not
-through a renderer call. Only the native renderer's extra records have it
-(`export_scene.py` does not record it).
+through a renderer call.
 
 ```
   u8[4]   0
@@ -186,7 +179,7 @@ bitmap at an integer position).
 ```
   u8      flags          bit 0 CLIP_RECT, bit 1 ANTIALIASED
   u8[3]   0
-  f64     size_pt, size_px (size_pt * dpi / 72), angle (degrees; the recorder refuses rotated text)
+  f64     size_pt, size_px (size_pt * dpi / 72), angle (degrees; the writer refuses rotated text)
   C[2]    x, y           anchor: left of the laid-out text, on its baseline
   f64[4]  color RGBA     alpha included (for example 0.7 for the coordinates line)
   C[4]    clip_rect
@@ -196,23 +189,13 @@ bitmap at an integer position).
   n_glyphs x:
     i32 x, i32 y         top-left pixel of the bitmap
     u32 w, u32 h
-    u8[w*h]              coverage 0..255 (FreeType, hinted: see scene.json rcParams)
+    u8[w*h]              coverage 0..255 (FreeType, hinted as matplotlib renders it)
 ```
 
 Blend each glyph as a solid-color span with per-pixel coverage (Agg
 `blend_solid_hspan(color, covers)` on the straight-alpha RGBA buffer: the
-color's 8-bit alpha scaled by the coverage). The replay check reproduces the
-poster glyph pixels exactly through Agg's `draw_text_image`; the exact integer
-rounding of that blend is not written out here. Spaces have no bitmap and no glyph
+color's 8-bit alpha scaled by the coverage), as Agg's `draw_text_image`
+does; `src/render.rs` has the exact integer rounding. Spaces have no bitmap and no glyph
 entry. The poster's letter spacing of Latin city names is in the string itself
 (two spaces between letters: `"B  O  S  T  O  N"`); there is no per-glyph
-spacing. To render from the font instead of the bitmaps (rustybuzz), lay out
-`text` at `size_px` from the anchor; the bitmaps are the reference
-(matplotlib: FreeType with `text.hinting` and `text.hinting_factor`).
-
-## scene.json (sidecar)
-
-Canvas, dpi, the savefig crop (`save.bbox_inches`, inches, matplotlib's
-y-up figure coordinates), facecolor, the CLI arguments, matplotlib version and
-the rcParams that change the drawing, whether the native extension was
-active, the layer names and record statistics.
+spacing.

@@ -21,8 +21,7 @@
 //!
 //! No simplification (matplotlib does not simplify `draw_path_collection`).
 //! The rules were checked against `Path.cleaned` with random paths
-//! (`cleanup_cases.py`, `tests/fixtures/cleanup_cases.json`) and against the
-//! recorded poster scenes.
+//! (`tests/fixtures/cleanup_cases.json`) and against recorded poster scenes.
 
 use thiserror::Error;
 

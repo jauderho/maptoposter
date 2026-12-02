@@ -94,11 +94,9 @@ lint = [
 
 [tool.pytest.ini_options]
 testpaths = ["test"]
-# The Rust renderer spike's Python modules (not in the wheel or sdist).
-pythonpath = ["maptoposter-rs"]
 
 [tool.ty.environment]
-extra-paths = ["scripts", "maptoposter-rs"]
+extra-paths = ["scripts"]
 
 [tool.uv]
 # Only resolve releases at least 2 days old (same gate as .github/dependabot.yml).

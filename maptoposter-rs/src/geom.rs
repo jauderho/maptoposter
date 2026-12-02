@@ -4,38 +4,25 @@
 //! pixels. The preparation makes the output the same for any band count:
 //!
 //! - Polygons are clipped to the clip rectangle (and the canvas) here, in
-//!   global coordinates, so tiny-skia never clips at the left or right edge.
+//!   global coordinates.
 //! - Coordinates are rounded to the rasterizer's grid (`Raster::grid`). On
 //!   that grid an f32 value minus a whole number of rows is exact, so a band
 //!   sees exactly the global geometry moved up by its top row.
-//! - tiny-skia only: every edge is cut where it crosses a multiple of `STRIP`
-//!   rows. Band borders are multiples of `STRIP` (render.rs), so no edge
-//!   crosses a band border and tiny-skia never cuts an edge at a band border
-//!   (a cut would compute a new end point, different from the uncut edge of a
-//!   single band). The Agg rasterizer (agg.rs) needs no cuts: it computes the
-//!   cells of a band's rows from the whole edge, in integers.
-//!
-//! Curves (glyph outlines, round joins and caps of strokes) are flattened to
-//! lines here.
+//! - The Agg rasterizer (agg.rs) computes the cells of a band's rows from the
+//!   whole edge, in integers, so edges are not cut at band borders.
 
 /// The rasterizer that draws the prepared shapes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Raster {
-    /// tiny-skia 0.12 (4x supersampling).
-    #[cfg(feature = "skia")]
-    Skia,
     /// Agg's exact-area cell rasterizer (agg.rs).
     Agg,
 }
 
 impl Raster {
-    /// Coordinate grid, steps per pixel. tiny-skia: 1/1024 px, far below its
-    /// 1/256 px fixed point. Agg: its own 1/256 px subpixel (`iround(v * 256)`).
+    /// Coordinate grid, steps per pixel: Agg's own 1/256 px subpixel (`iround(v * 256)`).
     #[must_use]
     pub fn grid(self) -> f64 {
         match self {
-            #[cfg(feature = "skia")]
-            Self::Skia => 1024.0,
             Self::Agg => 256.0,
         }
     }
@@ -43,9 +30,6 @@ impl Raster {
 
 /// Band borders are multiples of this many rows.
 pub const STRIP: u32 = 16;
-
-/// Largest distance (px) between a curve and its flattened lines.
-const FLATTEN_TOLERANCE: f64 = 0.02;
 
 /// A run of points: one closed polygon; y range for culling.
 #[derive(Clone, Copy, Debug)]
@@ -94,7 +78,7 @@ fn quantize(v: f64, grid: f64) -> f64 {
     (v * grid).round() / grid
 }
 
-/// Collects polygons into a `Shape`, clipping, rounding and cutting them.
+/// Collects polygons into a `Shape`, clipping and rounding them.
 pub struct ShapeBuilder {
     shape: Shape,
     /// Clip box in pixels: x0, y0, x1, y1 (pixel edges).
@@ -131,42 +115,6 @@ impl ShapeBuilder {
 
     pub fn line_to(&mut self, x: f64, y: f64) {
         self.current.push([x, y]);
-    }
-
-    pub fn quad_to(&mut self, x1: f64, y1: f64, x: f64, y: f64) {
-        let Some(&[x0, y0]) = self.current.last() else {
-            self.current.push([x, y]);
-            return;
-        };
-        let dd = ((x0 - 2.0 * x1 + x).powi(2) + (y0 - 2.0 * y1 + y).powi(2)).sqrt();
-        let n = ((dd / (4.0 * FLATTEN_TOLERANCE)).sqrt().ceil() as usize).max(1);
-        for i in 1..=n {
-            let t = i as f64 / n as f64;
-            let u = 1.0 - t;
-            self.current.push([
-                u * u * x0 + 2.0 * u * t * x1 + t * t * x,
-                u * u * y0 + 2.0 * u * t * y1 + t * t * y,
-            ]);
-        }
-    }
-
-    pub fn cubic_to(&mut self, x1: f64, y1: f64, x2: f64, y2: f64, x: f64, y: f64) {
-        let Some(&[x0, y0]) = self.current.last() else {
-            self.current.push([x, y]);
-            return;
-        };
-        let d1 = ((x0 - 2.0 * x1 + x2).powi(2) + (y0 - 2.0 * y1 + y2).powi(2)).sqrt();
-        let d2 = ((x1 - 2.0 * x2 + x).powi(2) + (y1 - 2.0 * y2 + y).powi(2)).sqrt();
-        let n = ((6.0 * d1.max(d2) / (8.0 * FLATTEN_TOLERANCE)).sqrt().ceil() as usize).max(1);
-        for i in 1..=n {
-            let t = i as f64 / n as f64;
-            let u = 1.0 - t;
-            let (a, b, c, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
-            self.current.push([
-                a * x0 + b * x1 + c * x2 + d * x,
-                a * y0 + b * y1 + c * y2 + d * y,
-            ]);
-        }
     }
 
     /// End the current polygon (fills close it implicitly).
@@ -215,37 +163,10 @@ impl ShapeBuilder {
             *p = [quantize(p[0], grid), quantize(p[1], grid)];
         }
 
-        // Cut the edges (closing edge included) at the strip lines (tiny-skia only).
         let start = self.shape.points.len();
         let (mut y0, mut y1) = (f32::INFINITY, f32::NEG_INFINITY);
-        let strip = f64::from(STRIP);
-        let n = self.current.len();
-        for i in 0..n {
-            let [ax, ay] = self.current[i];
-            let [bx, by] = self.current[(i + 1) % n];
-            push_point(&mut self.shape.points, &mut y0, &mut y1, ax, ay);
-            let (sa, sb) = ((ay / strip).floor() as i64, (by / strip).floor() as i64);
-            if sa == sb || self.raster == Raster::Agg {
-                continue;
-            }
-            // Strip lines strictly between ay and by, in the direction of travel.
-            let (first, last, step) = if sb > sa {
-                (sa + 1, sb, 1)
-            } else {
-                (sa, sb + 1, -1)
-            };
-            let mut k = first;
-            loop {
-                let ly = k as f64 * strip;
-                if ly != ay && ly != by {
-                    let x = quantize(ax + (ly - ay) * (bx - ax) / (by - ay), grid);
-                    push_point(&mut self.shape.points, &mut y0, &mut y1, x, ly);
-                }
-                if k == last {
-                    break;
-                }
-                k += step;
-            }
+        for &[x, y] in &self.current {
+            push_point(&mut self.shape.points, &mut y0, &mut y1, x, y);
         }
         let end = self.shape.points.len();
         self.shape.contours.push(Contour {
@@ -333,51 +254,6 @@ pub fn clip_box(clip: Option<[f64; 4]>, width: u32, height: u32, kind: ClipKind)
 mod tests {
     use super::*;
 
-    #[cfg(feature = "skia")]
-    fn contour_points(shape: &Shape, i: usize) -> Vec<[f32; 2]> {
-        let c = shape.contours[i];
-        shape.points[c.start as usize..c.end as usize].to_vec()
-    }
-
-    #[test]
-    #[cfg(feature = "skia")]
-    fn edges_are_cut_at_strip_lines() {
-        let mut b = ShapeBuilder::new([0; 4], true, [0.0, 0.0, 100.0, 100.0], Raster::Skia);
-        b.move_to(10.0, 10.0);
-        b.line_to(20.0, 40.0);
-        b.line_to(30.0, 10.0);
-        let shape = b.finish().unwrap();
-        let pts = contour_points(&shape, 0);
-        // Down through 16 and 32, up through 32 and 16; the closing edge is horizontal.
-        let ys: Vec<f32> = pts.iter().map(|p| p[1]).collect();
-        assert_eq!(ys, vec![10.0, 16.0, 32.0, 40.0, 32.0, 16.0, 10.0]);
-        assert_eq!(pts[1][0], quantize(10.0 + 6.0 / 3.0, 1024.0) as f32);
-        for p in &pts {
-            assert_eq!(f64::from(p[0]), quantize(f64::from(p[0]), 1024.0));
-        }
-        assert_eq!((shape.y0, shape.y1), (10.0, 40.0));
-    }
-
-    #[test]
-    #[cfg(feature = "skia")]
-    fn clipping_keeps_the_inside() {
-        let mut b = ShapeBuilder::new([0; 4], true, [5.0, 0.0, 15.0, 100.0], Raster::Skia);
-        b.move_to(0.0, 1.0);
-        b.line_to(20.0, 1.0);
-        b.line_to(20.0, 3.0);
-        b.line_to(0.0, 3.0);
-        let shape = b.finish().unwrap();
-        let mut xs: Vec<f32> = contour_points(&shape, 0).iter().map(|p| p[0]).collect();
-        xs.sort_by(f32::total_cmp);
-        assert_eq!(xs, vec![5.0, 5.0, 15.0, 15.0]);
-        // Entirely outside: no shape.
-        let mut b = ShapeBuilder::new([0; 4], true, [5.0, 0.0, 15.0, 100.0], Raster::Skia);
-        b.move_to(20.0, 1.0);
-        b.line_to(30.0, 1.0);
-        b.line_to(30.0, 3.0);
-        assert!(b.finish().is_none());
-    }
-
     #[test]
     fn agg_clip_box_rounding() {
         let axes = Some([15.0, 15.0, 3615.0, 4815.0]);
@@ -402,17 +278,5 @@ mod tests {
     #[test]
     fn colors_round_like_agg() {
         assert_eq!(color8([0.7, 0.0, 1.0, 0.5]), [179, 0, 255, 128]);
-    }
-
-    #[test]
-    #[cfg(feature = "skia")]
-    fn flattening_stays_on_the_curve() {
-        let mut b = ShapeBuilder::new([0; 4], true, [0.0, 0.0, 100.0, 100.0], Raster::Skia);
-        b.move_to(0.0, 0.0);
-        b.quad_to(50.0, 100.0, 100.0, 0.0);
-        let shape = b.finish().unwrap();
-        // The apex of the quad is at (50, 50).
-        let top = shape.points.iter().map(|p| p[1]).fold(0.0_f32, f32::max);
-        assert!((top - 50.0).abs() < FLATTEN_TOLERANCE as f32 * 2.0, "{top}");
     }
 }

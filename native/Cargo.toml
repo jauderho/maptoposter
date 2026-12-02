@@ -12,9 +12,8 @@ name = "maptoposter_native"
 crate-type = ["cdylib"]
 
 [dependencies]
-# The renderer library (maptoposter-rs/): the PNG IDAT encoder (deflate with
-# zlib-rs, no C library). Without its default features: the Agg path only, no
-# tiny-skia and no text shaping.
-mtp-render = { path = "../maptoposter-rs", default-features = false }
+# The renderer library (maptoposter-rs/): the poster renderer and the PNG IDAT
+# encoder (deflate with zlib-rs, no C library).
+mtp-render = { path = "../maptoposter-rs" }
 # abi3-py315: one wheel per platform for CPython 3.15 and later.
 pyo3 = { version = "0.30.1", features = ["abi3-py315"] }
