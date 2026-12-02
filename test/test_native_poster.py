@@ -774,7 +774,7 @@ def _figure(venice: dict[str, Any], **changes: Any) -> tuple[Figure, native_post
     built: dict[str, Any] = {}
     save = poster._save_poster
 
-    def keep(fig: Figure, *args: Any) -> None:
+    def keep(fig: Figure, *args: Any, **_kwargs: Any) -> None:
         built["fig"], built["native"] = fig, args[-1]
 
     with pytest.MonkeyPatch.context() as mp:

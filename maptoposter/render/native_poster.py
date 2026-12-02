@@ -784,6 +784,55 @@ def capture(fig: Figure, facecolor: str, dpi: int, native: NativeMap) -> Capture
     return sink.capture
 
 
+@dataclass(frozen=True, slots=True)
+class NativeRender:
+    """A captured poster, ready for maptoposter_native.render_poster_png (the layout already JSON)."""
+
+    render_png: _RenderPosterPng
+    bundle_path: str
+    capture: Capture
+    layout_json: str
+
+    def render(self, output_file: str, threads: int, png_threads: int) -> None:
+        """Render and write the PNG. No Python work: safe on a worker thread (the extension releases the GIL)."""
+        self.render_png(
+            self.bundle_path, self.layout_json, self.capture.extras, output_file, png.png_software(), threads, png_threads,
+        )
+
+    def log_rendered(self) -> None:
+        layers = self.capture.layout["layers"]
+        logger.debug(
+            "Native render: %dx%d, %d map layers, %d bytes of extra records", self.capture.width, self.capture.height,
+            len(layers) if isinstance(layers, list) else 0, len(self.capture.extras),
+        )
+
+
+def log_render_failure(error: Exception) -> None:
+    """The warning of a failed native render (matplotlib draws the poster instead)."""
+    logger.warning("⚠ Native render failed (%s: %s); drawing with matplotlib", type(error).__name__, error)
+
+
+def capture_png(fig: Figure, facecolor: str, dpi: int, native: NativeMap) -> NativeRender | None:
+    """
+    The NativeRender of the poster PNG (see the module docstring), or None for matplotlib to draw it.
+
+    None if the extension is not available or the poster has a drawing that
+    the native renderer does not draw (debug log), or if the capture fails (warning).
+    """
+    render = _native_render_poster_png()
+    if render is None:
+        logger.debug("Native render: extension not available; drawing with matplotlib")
+        return None
+    try:
+        result = capture(fig, facecolor, dpi, native)
+        return NativeRender(render, native.bundle_path, result, json.dumps(result.layout))
+    except UnsupportedDrawError as e:
+        logger.debug("Native render: not supported (%s); drawing with matplotlib", e)
+    except Exception as e:  # noqa: BLE001 - never lose a poster: matplotlib draws it instead.
+        log_render_failure(e)
+    return None
+
+
 def save_png(fig: Figure, facecolor: str, output_file: str, dpi: int, native: NativeMap) -> bool:
     """
     Save the poster PNG with the native renderer (see the module docstring).
@@ -792,24 +841,13 @@ def save_png(fig: Figure, facecolor: str, output_file: str, dpi: int, native: Na
     not draw (debug log) or if the native render fails (warning): the caller
     then saves it with matplotlib (over a partly written file, if any).
     """
-    render = _native_render_poster_png()
-    if render is None:
-        logger.debug("Native render: extension not available; drawing with matplotlib")
+    captured = capture_png(fig, facecolor, dpi, native)
+    if captured is None:
         return False
     try:
-        result = capture(fig, facecolor, dpi, native)
-        render(
-            native.bundle_path, json.dumps(result.layout), result.extras, output_file, png.png_software(),
-            render_threads(), png.png_threads(),
-        )
-    except UnsupportedDrawError as e:
-        logger.debug("Native render: not supported (%s); drawing with matplotlib", e)
-        return False
+        captured.render(output_file, render_threads(), png.png_threads())
     except Exception as e:  # noqa: BLE001 - never lose a poster: matplotlib draws it instead.
-        logger.warning("⚠ Native render failed (%s: %s); drawing with matplotlib", type(e).__name__, e)
+        log_render_failure(e)
         return False
-    logger.debug(
-        "Native render: %dx%d, %d map layers, %d bytes of extra records", result.width, result.height,
-        len(result.layout["layers"]) if isinstance(result.layout["layers"], list) else 0, len(result.extras),
-    )
+    captured.log_rendered()
     return True

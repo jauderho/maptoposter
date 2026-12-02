@@ -10,6 +10,7 @@ modules are lazy imports, used only when that option is on.
 import logging
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 lazy from pyproj import Transformer
@@ -89,7 +90,42 @@ def get_crop_limits(
     )
 
 
-def render_poster(prepared: PreparedData, theme: Theme, output_file: str, options: RenderOptions) -> None:
+@dataclass(slots=True)
+class NativeJob:
+    """
+    A poster captured for the native renderer, not yet rendered (render_poster with defer_native).
+
+    render runs on any thread; finish runs on the thread that called
+    render_poster, after render: on a render error it logs the warning and
+    draws the poster with matplotlib from the same figure, as save_png's
+    fallback does.
+    """
+
+    output_file: str
+    native_render: native_poster.NativeRender
+    fallback: Callable[[], None]
+    render_start: float
+
+    def render(self, threads: int, png_threads: int) -> None:
+        self.native_render.render(self.output_file, threads, png_threads)
+
+    def finish(self, error: Exception | None) -> None:
+        if error is None:
+            self.native_render.log_rendered()
+        else:
+            native_poster.log_render_failure(error)
+            self.fallback()
+        _log_done(self.output_file, self.render_start)
+
+
+def _log_done(output_file: str, render_start: float) -> None:
+    logger.info("✓ Done! Poster saved as %s", output_file)
+    logger.debug("Render stage took %.2fs", time.perf_counter() - render_start)
+
+
+def render_poster(
+    prepared: PreparedData, theme: Theme, output_file: str, options: RenderOptions, *, defer_native: bool = False
+) -> NativeJob | None:
     """
     Render a complete map poster (roads, polygon/line layers, typography) from
     prepared data.
@@ -102,6 +138,9 @@ def render_poster(prepared: PreparedData, theme: Theme, output_file: str, option
         theme: Theme dict (as returned by load_theme()).
         output_file: Path where poster will be saved.
         options: The render settings of the run (RenderOptions), the same for every theme.
+        defer_native: For a poster the native renderer draws, return its NativeJob
+            after the capture instead of rendering it (--all-themes renders it on a
+            thread). Every other poster is saved here, and None is returned.
     """
     # --svg-layers: gid (SVG group id) and layer label of each artist.
     svg_layers = options.svg_layers and options.output_format.lower() == "svg"
@@ -189,10 +228,13 @@ def render_poster(prepared: PreparedData, theme: Theme, output_file: str, option
         _add_text_artists(ax, theme, options.point, display_city, display_country, options.fonts, scale_factor, svg_gid)
     _add_attribution_artist(ax, theme, options.terrain_grid, svg_gid)
 
-    _save_poster(fig, theme, output_file, options.output_format, svg_layers, svg_labels, options.dpi, native)
-
-    logger.info("✓ Done! Poster saved as %s", output_file)
-    logger.debug("Render stage took %.2fs", time.perf_counter() - render_start)
+    captured = _save_poster(
+        fig, theme, output_file, options.output_format, svg_layers, svg_labels, options.dpi, native, defer_native=defer_native
+    )
+    if captured is not None:
+        return NativeJob(output_file, captured, lambda: _save_png_matplotlib(fig, theme, output_file, options.dpi, native), render_start)
+    _log_done(output_file, render_start)
+    return None
 
 
 def _new_figure(theme: Theme, width: float, height: float, svg_gid: Callable[[str, str], str | None]) -> tuple[Figure, Axes]:
@@ -245,12 +287,16 @@ def _save_poster(
     svg_labels: dict[str, str],
     dpi: int,
     native: native_poster.NativeMap | None = None,
-) -> None:
+    *,
+    defer_native: bool = False,
+) -> native_poster.NativeRender | None:
     """
     Save the figure: an RGB PNG (opaque background) or matplotlib's PNG, SVG (with --svg-layers post-processing) or PDF.
 
     With native (an eligible PNG poster), the native renderer draws the PNG;
     matplotlib draws it if that is not supported or fails (native_poster.save_png).
+    With defer_native, a poster the native renderer can draw is captured, not
+    rendered: its NativeRender is returned. Otherwise None.
     """
     # 5. Save
     logger.info("Saving to %s...", output_file)
@@ -266,22 +312,13 @@ def _save_poster(
         # avoids pyplot's post-save draw_idle() redraw.
         fig.set_dpi(dpi)
         if native is not None:
-            if native_poster.save_png(fig, theme["bg"], output_file, dpi, native):
-                return
-            native.fill_paths()
-        bbox = fig.get_tightbbox().padded(0.05)
-        if mcolors.to_rgba(theme["bg"])[3] == 1.0:
-            # Opaque background: every pixel is opaque, so an RGB PNG is lossless.
-            png._save_png_rgb(fig, output_file, theme["bg"], bbox, dpi)
-        else:
-            fig.savefig(
-                output_file,
-                format=fmt,
-                facecolor=theme["bg"],
-                bbox_inches=bbox,
-                dpi=dpi,
-                pil_kwargs={"compress_level": png.PNG_COMPRESS_LEVEL},
-            )
+            if defer_native:
+                captured = native_poster.capture_png(fig, theme["bg"], dpi, native)
+                if captured is not None:
+                    return captured
+            elif native_poster.save_png(fig, theme["bg"], output_file, dpi, native):
+                return None
+        _save_png_matplotlib(fig, theme, output_file, dpi, native)
     else:
         if svg_layers:
             # Draw each image (fade) on its own, with its gid: the SVG backend
@@ -298,3 +335,23 @@ def _save_poster(
         )
         if svg_layers:
             _add_svg_layers(output_file, svg_labels)
+    return None
+
+
+def _save_png_matplotlib(fig: Figure, theme: Theme, output_file: str, dpi: int, native: native_poster.NativeMap | None) -> None:
+    """Save the PNG drawn by matplotlib (fig at dpi): native's stand-in paths filled first, if any."""
+    if native is not None:
+        native.fill_paths()
+    bbox = fig.get_tightbbox().padded(0.05)
+    if mcolors.to_rgba(theme["bg"])[3] == 1.0:
+        # Opaque background: every pixel is opaque, so an RGB PNG is lossless.
+        png._save_png_rgb(fig, output_file, theme["bg"], bbox, dpi)
+    else:
+        fig.savefig(
+            output_file,
+            format="png",
+            facecolor=theme["bg"],
+            bbox_inches=bbox,
+            dpi=dpi,
+            pil_kwargs={"compress_level": png.PNG_COMPRESS_LEVEL},
+        )
