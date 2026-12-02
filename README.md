@@ -74,7 +74,7 @@ The extension is not in `uv.lock`: `uv sync` removes it, so install it again aft
 
 What it does now:
 
-- It draws PNG posters (`maptoposter-rs/`, a Rust port of matplotlib's Agg rasterizer): the map layers from the prepared bundle file, then the fades, the text (glyph bitmaps from matplotlib's own font rendering) and the divider, on up to 4 threads. The file is byte-identical to the one matplotlib draws with the extension's PNG encoder, in less time and memory (Tokyo `-d 18000`: 0.35 s less wall time, 0.14 s less CPU, 90 MiB less peak memory). It draws `--topo` posters (the hillshade and the contour lines) and `--gpx` routes too. It draws `--road-render separate` posters (`--max-quality`) too, one path per road edge. Posters it does not draw are drawn by matplotlib, as without the extension: SVG and PDF, a theme with a transparent background, and data that is not in the bundle cache (a failed layer fetch). If the native drawing fails, maptoposter logs a warning and matplotlib draws the poster.
+- It draws PNG posters (`maptoposter-rs/`, a Rust port of matplotlib's Agg rasterizer): the map layers from the prepared bundle file, then the fades, the text (glyph bitmaps from matplotlib's own font rendering) and the divider, on up to 4 threads. The file is byte-identical to the one matplotlib draws with the extension's PNG encoder, in less time and memory (Tokyo `-d 18000`: 0.35 s less wall time, 0.14 s less CPU, 90 MiB less peak memory). It draws `--topo` posters (the hillshade and the contour lines) and `--gpx` routes too. It draws `--road-render separate` posters (`--max-quality`) too, one path per road edge. With `--all-themes` it draws the PNG posters of all themes in one process, one render thread per poster and one poster per CPU at a time (Boston: 1.5 s less wall time and 11 s less CPU than the worker processes, 1.0 GiB less peak memory in total). Posters it does not draw are drawn by matplotlib, as without the extension: SVG and PDF, a theme with a transparent background, and data that is not in the bundle cache (a failed layer fetch). If the native drawing fails, maptoposter logs a warning and matplotlib draws the poster.
 - It encodes the PNG image data (opaque backgrounds) on up to 4 threads, without a full-size copy of the image. The pixels are the same; the file bytes are not (the file is about 0.1% larger).
 - It does the per-pixel work of the `--topo` hillshade and of the gradient fades on the PNG canvas, with the same pixels.
 
@@ -517,7 +517,7 @@ map_poster/
 ├── maptoposter/            # Package
 │   ├── __main__.py         # python -m maptoposter
 │   ├── cli.py              # Command line: options, checks, main() flow, --dryrun
-│   ├── parallel.py         # --all-themes process-pool worker
+│   ├── parallel.py         # --all-themes: native render threads, process-pool worker
 │   ├── fonts.py            # Font loading and Google Fonts integration
 │   ├── themes.py           # Theme loading and the theme list
 │   ├── layers.py           # layers.json types, loader and embedded default
@@ -581,7 +581,7 @@ The script is a three-stage pipeline, built for speed on repeat runs:
 └──────────────────┘   └───────────────────────┘   └──────────────────────┘
 ```
 
-Warm runs (cached prepared bundle) skip stages 1-2 entirely — they never even import osmnx/geopandas. `--all-themes` prepares once and renders every theme in parallel worker processes. Delete `cache/` (or set `CACHE_DIR`) to force a refetch.
+Warm runs (cached prepared bundle) skip stages 1-2 entirely — they never even import osmnx/geopandas. `--all-themes` prepares once and renders every theme in parallel: with the native extension, the PNG posters in one process (each figure captured on the main thread, the native renders on a thread pool); the other posters in parallel worker processes. Delete `cache/` (or set `CACHE_DIR`) to force a refetch.
 
 ### Key Functions
 
@@ -691,7 +691,7 @@ G = ox.graph_from_point(point, dist=dist, network_type='walk')   # pedestrian
 - **PNG:** written with filter type 0 and zlib-ng at level 1. Same pixels as Pillow's encoder, about 3x faster to encode, and smaller files.
 - **Cache writes are atomic** (temporary file, then rename), so an interrupted run never leaves a broken cache entry. No fsync: the cache can always be rebuilt.
 - **Disk IO:** on an SSD, no stage is IO-bound. Bundle and PNG IO take milliseconds; the time is CPU (draw, PNG compression, imports).
-- **`--all-themes`** prepares the data once and renders all themes in parallel worker processes.
+- **`--all-themes`** prepares the data once and renders all themes in parallel. With the native extension, PNG posters are rendered in one process: the main thread builds and captures each figure (about 15 ms per poster), and a thread pool runs the native renders, one thread each and one per CPU, so the captures overlap the renders. At most two captures wait for a thread. The other posters (SVG, PDF, a transparent background, no extension) are rendered in parallel worker processes.
 - **Overpass JSON:** responses and osmnx cache files are parsed and written with msgspec, not `json`: about 2x faster to parse and 4x faster to write (first poster only).
 - **Large `dist` values** (>20 km) mean slow downloads and high memory use.
 - Use `network_type='drive'` instead of `'all'` for faster renders.
