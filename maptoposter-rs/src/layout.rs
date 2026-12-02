@@ -11,8 +11,11 @@ use crate::cleanup::Snap;
 use crate::scene::MAX_SIDE;
 
 pub const FORMAT: &str = "maptoposter-layout";
-/// Version 2 adds `extras_at`; version 1 layouts are still read.
-pub const VERSION: u32 = 2;
+/// Version 2 adds `extras_at`, version 3 the `roads_separate` geometry;
+/// version 1 and 2 layouts are still read.
+pub const VERSION: u32 = 3;
+/// Road classes in the bundle (`ROAD_CLASSES`, bundle.rs `LAYOUT`).
+pub const ROAD_CLASSES: usize = 6;
 
 #[derive(Debug, Error)]
 pub enum LayoutError {
@@ -55,6 +58,14 @@ pub enum Geometry {
     /// The combined path of one road class (render/roads.py
     /// `_combined_road_paths`): `road_class` indexes ROAD_CLASSES.
     Roads { road_class: u8, twins: Twins },
+    /// Version 3: one path per road edge in edge order (render/roads.py,
+    /// `--road-render separate`), each drawn with the stroke and width of
+    /// its class (indexed by road class; null stroke: line width 0).
+    RoadsSeparate {
+        twins: Twins,
+        strokes: Vec<Option<[f64; 4]>>,
+        stroke_widths: Vec<f64>,
+    },
 }
 
 /// `--road-twins`.
@@ -186,13 +197,29 @@ impl Layout {
             if !(layer.stroke_width.is_finite() && layer.stroke_width >= 0.0) {
                 return Err(fail("stroke width is not finite and >= 0"));
             }
-            if let Geometry::Path {
-                vertices,
-                codes: Some(codes),
-            } = &layer.geometry
-                && codes.len() != vertices.len()
-            {
-                return Err(fail("path codes and vertices differ in length"));
+            match &layer.geometry {
+                Geometry::Path {
+                    vertices,
+                    codes: Some(codes),
+                } if codes.len() != vertices.len() => {
+                    return Err(fail("path codes and vertices differ in length"));
+                }
+                Geometry::RoadsSeparate {
+                    strokes,
+                    stroke_widths,
+                    ..
+                } => {
+                    if layout.version < 3 {
+                        return Err(fail("roads_separate needs layout version 3"));
+                    }
+                    if strokes.len() != ROAD_CLASSES || stroke_widths.len() != ROAD_CLASSES {
+                        return Err(fail("not one stroke and stroke width per road class"));
+                    }
+                    if !stroke_widths.iter().all(|w| w.is_finite() && *w >= 0.0) {
+                        return Err(fail("class stroke widths are not finite and >= 0"));
+                    }
+                }
+                _ => {}
             }
         }
         Ok(layout)
@@ -250,7 +277,7 @@ mod tests {
             Layout::parse(&text).unwrap_err().to_string()
         };
         assert!(bad("maptoposter-layout", "x").contains("not a layout"));
-        assert!(bad(r#""version": 1"#, r#""version": 3"#).contains("version 3"));
+        assert!(bad(r#""version": 1"#, r#""version": 4"#).contains("version 4"));
         assert!(bad(r#""version": 1"#, r#""version": 0"#).contains("version 0"));
         assert!(bad(r#""version": 1"#, r#""version": 1, "extras_at": [2]"#).contains("version 2"));
         let v2 = |at: &str| {
@@ -281,5 +308,79 @@ mod tests {
         assert!(bad(r#""cap": "butt""#, r#""cap": "flat""#).contains("JSON"));
         assert!(bad(r#""snap": null,"#, r#""snap": null, "extra": 1,"#).contains("JSON"));
         assert!(Layout::parse("{").is_err());
+    }
+
+    /// GOOD as version 3, its road layer `roads_separate` with these class strokes and widths.
+    fn separate(strokes: &str, widths: &str) -> String {
+        GOOD.replacen(r#""version": 1"#, r#""version": 3"#, 1).replacen(
+            r#"{"kind": "roads", "road_class": 5, "twins": "drop"}"#,
+            &format!(
+                r#"{{"kind": "roads_separate", "twins": "keep", "strokes": {strokes}, "stroke_widths": {widths}}}"#
+            ),
+            1,
+        )
+    }
+
+    const STROKES: &str =
+        "[[1, 0, 0, 1], [0, 1, 0, 1], null, [0, 0, 1, 0.5], [1, 1, 1, 1], [0, 0, 0, 1]]";
+    const WIDTHS: &str = "[4.5, 3.25, 0, 1, 0.5, 0.25]";
+
+    #[test]
+    fn parses_separate_roads() {
+        let layout = Layout::parse(&separate(STROKES, WIDTHS)).expect("layout");
+        assert_eq!(
+            layout.layers[1].geometry,
+            Geometry::RoadsSeparate {
+                twins: Twins::Keep,
+                strokes: vec![
+                    Some([1.0, 0.0, 0.0, 1.0]),
+                    Some([0.0, 1.0, 0.0, 1.0]),
+                    None,
+                    Some([0.0, 0.0, 1.0, 0.5]),
+                    Some([1.0, 1.0, 1.0, 1.0]),
+                    Some([0.0, 0.0, 0.0, 1.0]),
+                ],
+                stroke_widths: vec![4.5, 3.25, 0.0, 1.0, 0.5, 0.25],
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_separate_roads() {
+        let error = |text: &str| Layout::parse(text).unwrap_err().to_string();
+        // Version 1 and 2 layouts have no roads_separate.
+        for version in [1, 2] {
+            let text = separate(STROKES, WIDTHS).replacen(
+                r#""version": 3"#,
+                &format!(r#""version": {version}"#),
+                1,
+            );
+            assert!(error(&text).contains("needs layout version 3"), "{version}");
+        }
+        // One stroke and one width per road class.
+        assert!(error(&separate("[null]", WIDTHS)).contains("per road class"));
+        assert!(error(&separate(STROKES, "[1, 2, 3, 4, 5, 6, 7]")).contains("per road class"));
+        assert!(error(&separate("[]", "[]")).contains("per road class"));
+        assert!(error(&separate(STROKES, "[1, 2, 3, 4, 5, -1]")).contains("finite"));
+        assert!(error(&separate(STROKES, "[1, 2, 3, 4, 5, 1e999]")).contains("JSON"));
+        assert!(
+            error(&separate(
+                "[[1, 0, 0], null, null, null, null, null]",
+                WIDTHS
+            ))
+            .contains("JSON")
+        );
+        let missing = separate(STROKES, WIDTHS).replacen(
+            r#", "stroke_widths": [4.5, 3.25, 0, 1, 0.5, 0.25]"#,
+            "",
+            1,
+        );
+        assert!(error(&missing).contains("JSON"));
+        let road_class = separate(STROKES, WIDTHS).replacen(
+            r#""twins": "keep""#,
+            r#""twins": "keep", "road_class": 1"#,
+            1,
+        );
+        assert!(error(&road_class).contains("JSON"));
     }
 }

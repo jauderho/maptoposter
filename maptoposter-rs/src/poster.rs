@@ -302,6 +302,41 @@ mod tests {
         }
     }
 
+    /// The layout as version 3, its roads drawn as `roads_separate` (one path per edge).
+    fn separate_layout_json() -> String {
+        layout_json()
+            .replacen("\"version\": 1", "\"version\": 3", 1)
+            .replacen(
+                r#"{"kind": "roads", "road_class": 5, "twins": "keep"}"#,
+                r#"{"kind": "roads_separate", "twins": "keep", "strokes": [[0.9, 0.5, 0.1, 1],
+                [0.2, 0.8, 0.3, 0.5], null, null, null, [0.9, 0.5, 0.1, 1]],
+                "stroke_widths": [2.5, 4, 0, 0, 0, 2.5]}"#,
+                1,
+            )
+    }
+
+    #[test]
+    fn separate_roads_render_the_same_bytes_for_any_thread_and_band_count() {
+        let layout = separate_layout_json();
+        let extras = extras(100, 100);
+        let one = render_with(&layout, &extras, 1, 1).expect("one thread");
+        // The class 0 and 1 edges are drawn too: not the combined class 5 path alone.
+        assert!(one != render(1, 1).expect("combined"));
+        for (threads, bands) in [(2, 2), (4, 16), (3, 7), (8, 5)] {
+            assert!(
+                render_with(&layout, &extras, threads, bands).expect("threads") == one,
+                "{threads} threads, {bands} bands"
+            );
+        }
+        // A version 2 layout cannot have roads_separate: an invalid input.
+        let v2 = layout.replacen("\"version\": 3", "\"version\": 2", 1);
+        let error = render_with(&v2, &extras, 1, 1).unwrap_err();
+        assert!(
+            error.is_invalid_input() && error.to_string().contains("version 3"),
+            "{error}"
+        );
+    }
+
     #[test]
     fn bad_inputs_are_invalid_input_errors() {
         let mut out = Vec::new();
