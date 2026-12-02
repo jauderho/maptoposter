@@ -363,7 +363,8 @@ def _metadata_only(meta: bytes) -> bytes:
     return header + meta
 
 
-@pytest.mark.parametrize("stack_mib", [0, 512], ids=["default-stack", "large-stack"])
+# 128 MiB parses the nesting without RecursionError; Windows allows thread stacks below 256 MiB only.
+@pytest.mark.parametrize("stack_mib", [0, 128], ids=["default-stack", "large-stack"])
 def test_deeply_nested_metadata_is_rejected(stack_mib: int) -> None:
     """Rejected whether json.loads hits the C stack limit (RecursionError) or parses it (a large stack, as on Linux)."""
     data = _metadata_only(b"[" * 100_000 + b"]" * 100_000)
