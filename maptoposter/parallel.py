@@ -1,30 +1,75 @@
 """
---all-themes worker: renders one theme in a process-pool worker.
+--all-themes: one poster per theme, rendered in parallel (render_all_themes).
 
-maptoposter.cli submits _render_worker to a ProcessPoolExecutor, with
-maptoposter.log._init_worker_logging as the initializer. The "spawn" start
+The posters that the native renderer draws (render.native_poster: PNG, an
+opaque background, the extension installed) are rendered in this process:
+the main thread builds and captures each figure (matplotlib, which holds the
+GIL), and a thread pool runs the native renders (the extension releases the
+GIL), so the captures of the next themes overlap the renders. The figure
+build and capture take about 15 ms per Boston poster, the render about
+210 ms on one thread, so the renders set the pace.
+
+The other posters (SVG, PDF, a non-opaque background, no extension,
+MAPTOPOSTER_NATIVE_RENDER=0) are rendered by _render_worker in a process
+pool, as matplotlib draws them on one core. The process pool gets
+maptoposter.log._init_worker_logging as its initializer. The "spawn" start
 method (macOS, Windows) pickles the worker by reference, so it stays a
 module-level function of this importable module.
 """
 
+from collections.abc import Generator, Iterator, Sequence
+from concurrent.futures import (
+    FIRST_COMPLETED,
+    Executor,
+    Future,
+    ProcessPoolExecutor,
+    ThreadPoolExecutor,
+    wait,
+)
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
+
 import matplotlib
 
 from maptoposter.bundle import load_prepared
+from maptoposter.log import _init_worker_logging
 from maptoposter.options import RenderOptions
 from maptoposter.prepare import PreparedData
-from maptoposter.render.poster import render_poster
+from maptoposter.render import bands, native_poster
+from maptoposter.render.poster import NativeJob, render_poster
 from maptoposter.themes import Theme
 
 # As in maptoposter.cli: a spawned worker of python -m maptoposter does not
 # import the cli module, so set the backend here too.
 matplotlib.use("Agg")
 
+# Render and PNG threads of each native render of render_all_themes: one, and
+# one render per CPU at a time. Measured on an Apple M2 (8 CPUs), Boston: one
+# thread renders a poster in 224 ms CPU, four threads in 260 ms CPU, so
+# posters side by side use the least CPU time. The pixels do not depend on it.
+NATIVE_THREADS_PER_POSTER = 1
+# Captures waiting for a render thread at most: the main thread stops
+# capturing while this many wait, so at most (threads + this) captured
+# figures are held in memory.
+QUEUED_CAPTURES = 2
 
-# Per-worker-process memo of the prepared bundle, keyed by prepared_key. A
+
+# Per-process memo of the prepared bundle, keyed by prepared_key. A
 # ProcessPoolExecutor reuses each worker process across multiple submitted
 # tasks, so without this a worker handling several themes would map and
 # rebuild the prepared bundle (Path objects, line views) on every theme.
 _PREPARED_CACHE_MEMO: dict[str, PreparedData] = {}
+
+
+def _prepared(prepared_key: str) -> PreparedData:
+    """The prepared bundle of prepared_key, loaded from its cache file once per process."""
+    prepared = _PREPARED_CACHE_MEMO.get(prepared_key)
+    if prepared is None:
+        prepared = load_prepared(prepared_key)
+        if prepared is None:
+            raise RuntimeError(f"Prepared render cache '{prepared_key}' not found in worker process")
+        _PREPARED_CACHE_MEMO[prepared_key] = prepared
+    return prepared
 
 
 def _render_worker(theme: Theme, prepared_key: str, output_file: str, options: RenderOptions) -> str:
@@ -44,12 +89,88 @@ def _render_worker(theme: Theme, prepared_key: str, output_file: str, options: R
     already-parsed layers.json, passed through instead of re-read per worker.
     `options.terrain_grid` (--topo) is small (about 1 MB) and pickled into each task.
     """
-    prepared = _PREPARED_CACHE_MEMO.get(prepared_key)
-    if prepared is None:
-        prepared = load_prepared(prepared_key)
-        if prepared is None:
-            raise RuntimeError(f"Prepared render cache '{prepared_key}' not found in worker process")
-        _PREPARED_CACHE_MEMO[prepared_key] = prepared
-
-    render_poster(prepared, theme, output_file, options)
+    render_poster(_prepared(prepared_key), theme, output_file, options)
     return output_file
+
+
+@dataclass(frozen=True, slots=True)
+class ThemeJob:
+    """One poster of --all-themes: the loaded theme and its output file."""
+
+    theme: Theme
+    output_file: str
+
+
+@contextmanager
+def _shut_down_after[E: Executor](executor: E) -> Generator[E]:
+    """The executor, shut down on exit: waits for its work, or cancels the queued work first on an error."""
+    try:
+        yield executor
+    except BaseException:
+        executor.shutdown(wait=True, cancel_futures=True)
+        raise
+    executor.shutdown(wait=True)
+
+
+def _completed(pending: dict[Future[str] | Future[None], NativeJob | None], block: bool) -> Iterator[str]:
+    """
+    The output files of the done futures of pending (removed from it); with block, waits for at least one.
+
+    A process-pool error is raised again here. A native render error is not:
+    NativeJob.finish logs it and draws that poster with matplotlib.
+    """
+    done, _ = wait(pending, timeout=None if block else 0, return_when=FIRST_COMPLETED)
+    for future in done:
+        native_job = pending.pop(future)
+        if native_job is None:
+            output_file = future.result()
+            assert output_file is not None
+            yield output_file
+            continue
+        error = future.exception()
+        if error is not None and not isinstance(error, Exception):
+            raise error
+        native_job.finish(error)
+        yield native_job.output_file
+
+
+def render_all_themes(prepared_key: str, jobs: Sequence[ThemeJob], options: RenderOptions, verbose: bool) -> Generator[str]:
+    """
+    Render the posters of jobs from the cached prepared bundle of prepared_key; yields each output file when it is saved.
+
+    See the module docstring: native posters on a thread pool of this process
+    (at most QUEUED_CAPTURES captures waiting), the others in a process pool,
+    both at the same time. On an error (or when the caller stops the
+    iteration), the queued work is cancelled and the running work is waited
+    for before the error is raised again.
+    """
+    prepared = _prepared(prepared_key)
+    native = [native_poster.ineligible_reason(prepared, job.theme, options) is None for job in jobs]
+    native_jobs = [job for job, eligible in zip(jobs, native, strict=True) if eligible]
+    pool_jobs = [job for job, eligible in zip(jobs, native, strict=True) if not eligible]
+    cpus = bands.thread_count()
+    # Each future maps to its NativeJob, or None for a process-pool worker.
+    pending: dict[Future[str] | Future[None], NativeJob | None] = {}
+    with ExitStack() as executors:
+        if pool_jobs:
+            processes = executors.enter_context(_shut_down_after(ProcessPoolExecutor(
+                max_workers=min(len(pool_jobs), cpus), initializer=_init_worker_logging, initargs=(verbose,)
+            )))
+            for job in pool_jobs:
+                pending[processes.submit(_render_worker, job.theme, prepared_key, job.output_file, options)] = None
+        if native_jobs:
+            renders = executors.enter_context(_shut_down_after(
+                ThreadPoolExecutor(max_workers=cpus, thread_name_prefix="maptoposter-render")
+            ))
+            for job in native_jobs:
+                yield from _completed(pending, block=False)
+                while sum(native_job is not None for native_job in pending.values()) >= cpus + QUEUED_CAPTURES:
+                    yield from _completed(pending, block=True)
+                native_job = render_poster(prepared, job.theme, job.output_file, options, defer_native=True)
+                if native_job is None:
+                    # Drawn and saved by matplotlib here (a drawing the native renderer does not draw).
+                    yield job.output_file
+                    continue
+                pending[renders.submit(native_job.render, NATIVE_THREADS_PER_POSTER, NATIVE_THREADS_PER_POSTER)] = native_job
+        while pending:
+            yield from _completed(pending, block=True)

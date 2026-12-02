@@ -132,7 +132,6 @@ import math
 import sys
 import time
 import traceback
-from concurrent.futures import as_completed
 from datetime import datetime
 from pathlib import Path
 from collections.abc import Callable, Sequence, Set as AbstractSet
@@ -143,8 +142,8 @@ from typing import TYPE_CHECKING, cast
 # render_poster) uses none of them. Transformer: --format stl with --gpx only.
 # Never use these names at module level: that would import them eagerly.
 lazy from pyproj import Transformer
-# Also lazy: modules that only the fetch/build path uses. tqdm and
-# ProcessPoolExecutor are imported in main(), where --all-themes uses them.
+# Also lazy: modules that only the fetch/build path uses. tqdm is imported
+# in main(), where --all-themes uses it.
 # --ocean only.
 lazy from maptoposter.fetch.ocean import WATER_POLYGONS_ZIP_NAME
 # --topo and --format stl only: elevation tiles.
@@ -155,8 +154,8 @@ lazy from maptoposter import model3d
 lazy from maptoposter.geocode import get_coordinates
 # --gpx only.
 lazy from maptoposter.gpx import GpxError, load_gpx
-# --all-themes only: the process-pool worker.
-lazy from maptoposter.parallel import _render_worker
+# --all-themes only.
+lazy from maptoposter.parallel import ThemeJob, render_all_themes
 
 from maptoposter import config
 from maptoposter.cache import (
@@ -171,7 +170,7 @@ from maptoposter.cache import (
     cache_get,
 )
 from maptoposter.layers import LayersConfig, _layers_config_hash, load_layers_config
-from maptoposter.log import _init_worker_logging, configure_logging
+from maptoposter.log import configure_logging
 from maptoposter.options import RenderOptions
 from maptoposter.prepare import PreparedData, prepare_render_data
 from maptoposter.render.poster import get_crop_limits, render_poster
@@ -1057,29 +1056,23 @@ Examples:
                 render_poster(prepared, load_theme(theme_name), output_file, options)
                 logger.info("✓ Rendered %s", output_file)
         elif args.all_themes:
-            from concurrent.futures import ProcessPoolExecutor
-
             from tqdm import tqdm
 
             logger.info("Rendering %d themes in parallel...", len(themes_to_generate))
-            # Load every theme JSON once in the parent process and pass the dict
-            # itself to each worker, instead of a theme name each worker would
-            # have to re-read from disk.
-            theme_objs = {theme_name: load_theme(theme_name) for theme_name in themes_to_generate}
-            with ProcessPoolExecutor(initializer=_init_worker_logging, initargs=(args.verbose,)) as executor:
-                futures = []
-                for theme_name in themes_to_generate:
-                    output_file = generate_output_filename(args.city, theme_name, args.format)
-                    futures.append(executor.submit(_render_worker, theme_objs[theme_name], prepared_key, output_file, options))
-
-                for future in tqdm(
-                    as_completed(futures),
-                    total=len(futures),
-                    desc="Rendering themes",
-                    unit="theme",
-                ):
-                    result_file = future.result()
-                    logger.info("✓ Rendered %s", result_file)
+            # Load every theme JSON once in this process and pass the dict
+            # itself to each render (and process-pool worker), instead of a
+            # theme name each would have to re-read from disk.
+            jobs = [
+                ThemeJob(load_theme(theme_name), generate_output_filename(args.city, theme_name, args.format))
+                for theme_name in themes_to_generate
+            ]
+            for result_file in tqdm(
+                render_all_themes(prepared_key, jobs, options, args.verbose),
+                total=len(jobs),
+                desc="Rendering themes",
+                unit="theme",
+            ):
+                logger.info("✓ Rendered %s", result_file)
         else:
             theme = load_theme(args.theme)
             output_file = generate_output_filename(args.city, args.theme, args.format)

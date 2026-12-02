@@ -10,12 +10,15 @@ import logging
 import multiprocessing
 import socket
 import struct
-from collections.abc import Callable, Iterator
-from concurrent.futures import ProcessPoolExecutor
-from dataclasses import replace
+import threading
+import time
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import Future, ProcessPoolExecutor
+from dataclasses import dataclass, replace
+from dataclasses import field as dataclass_field
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, ClassVar, override
 
 import geopandas as gpd
 import networkx as nx
@@ -728,6 +731,241 @@ def test_all_themes_worker_draws_natively_on_one_thread(
     monkeypatch.setenv(native_poster.NATIVE_RENDER_ENV, "0")
     poster.render_poster(read_bundle(venice["bundle"]), theme, str(tmp_path / "m.png"), options)
     assert (tmp_path / "w.png").read_bytes() == (tmp_path / "m.png").read_bytes()
+
+
+# --- --all-themes in one process (parallel.render_all_themes) ------------------------
+
+ALL_THEMES = ("noir", "terracotta", "forest", "blueprint", "neon_cyberpunk")
+
+
+@dataclass(slots=True)
+class _RenderSpy:
+    """Wraps the extension's render_poster_png: records each call's thread, thread counts and output; can fail or wait."""
+
+    real: Callable[..., None]
+    fail_for: str | None = None
+    delay: float = 0.0
+    calls: list[tuple[str, int, int, str]] = dataclass_field(default_factory=list)
+    finished: int = 0
+    lock: threading.Lock = dataclass_field(default_factory=threading.Lock)
+
+    def __call__(self, bundle_path: str, layout_json: str, extras: bytes, out_path: str, software: bytes | None,
+                 threads: int, png_threads: int) -> None:
+        with self.lock:
+            self.calls.append((threading.current_thread().name, threads, png_threads, out_path))
+        time.sleep(self.delay)
+        if out_path == self.fail_for:
+            raise RuntimeError("renderer exploded")
+        self.real(bundle_path, layout_json, extras, out_path, software, threads, png_threads)
+        with self.lock:
+            self.finished += 1
+
+
+def _spy_render(monkeypatch: pytest.MonkeyPatch, native: ModuleType, **kwargs: Any) -> _RenderSpy:
+    spy = _RenderSpy(native.render_poster_png, **kwargs)
+    _fake_extension(monkeypatch, spy)
+    return spy
+
+
+@pytest.fixture
+def venice_cache(venice: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> str:
+    """The Venice bundle's cache key, its cache dir set for this process and spawned workers; a fresh bundle memo."""
+    monkeypatch.setattr(config, "CACHE_DIR", venice["cache"])
+    monkeypatch.setenv("CACHE_DIR", str(venice["cache"]))
+    monkeypatch.setattr(parallel, "_PREPARED_CACHE_MEMO", {})
+    key: str = venice["bundle"].stem
+    return key
+
+
+def _jobs(tmp_path: Path, themes: Sequence[str | Theme], prefix: str = "all") -> list[parallel.ThemeJob]:
+    jobs = []
+    for i, theme in enumerate(themes):
+        loaded = theme_lib.load_theme(theme) if isinstance(theme, str) else theme
+        jobs.append(parallel.ThemeJob(loaded, str(tmp_path / f"{prefix}-{i}.png")))
+    return jobs
+
+
+def _matplotlib_posters(venice: dict[str, Any], monkeypatch: pytest.MonkeyPatch, jobs: Sequence[parallel.ThemeJob],
+                        options: RenderOptions) -> list[bytes]:
+    """The posters of jobs drawn one by one by matplotlib (MAPTOPOSTER_NATIVE_RENDER=0), in job order."""
+    with monkeypatch.context() as mp:
+        mp.setenv(native_poster.NATIVE_RENDER_ENV, "0")
+        posters = []
+        for i, job in enumerate(jobs):
+            out = Path(job.output_file).with_name(f"reference-{i}.png")
+            poster.render_poster(read_bundle(venice["bundle"]), job.theme, str(out), options)
+            posters.append(out.read_bytes())
+    return posters
+
+
+class _NoProcessPool:
+    def __init__(self, *_args: object, **_kwargs: object) -> None:
+        raise AssertionError("the process pool is not used for native posters")
+
+
+def test_all_themes_renders_native_posters_on_threads_of_this_process(
+    native: ModuleType, venice: dict[str, Any], venice_cache: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every poster native, rendered on the render threads (one thread each), no process pool; same bytes as matplotlib."""
+    spy = _spy_render(monkeypatch, native)
+    monkeypatch.setattr(parallel, "ProcessPoolExecutor", _NoProcessPool)
+    jobs, options = _jobs(tmp_path, ALL_THEMES), _options(venice)
+    done = list(parallel.render_all_themes(venice_cache, jobs, options, verbose=False))
+    assert sorted(done) == sorted(job.output_file for job in jobs)
+    assert sorted(out for _, _, _, out in spy.calls) == sorted(done)
+    assert all(name.startswith("maptoposter-render") and (threads, png_threads) == (1, 1)
+               for name, threads, png_threads, _ in spy.calls), spy.calls
+    want = _matplotlib_posters(venice, monkeypatch, jobs, options)
+    assert [Path(job.output_file).read_bytes() for job in jobs] == want
+
+
+def test_all_themes_is_byte_identical_to_the_sequential_native_render(
+    native: ModuleType, venice: dict[str, Any], venice_cache: str, tmp_path: Path
+) -> None:
+    jobs, options = _jobs(tmp_path, ALL_THEMES), _options(venice, road_render="separate")
+    list(parallel.render_all_themes(venice_cache, jobs, options, verbose=False))
+    for i, job in enumerate(jobs):
+        sequential = tmp_path / f"sequential-{i}.png"
+        poster.render_poster(read_bundle(venice["bundle"]), job.theme, str(sequential), options)
+        assert Path(job.output_file).read_bytes() == sequential.read_bytes(), job.theme["name"]
+
+
+class _RecordingProcessPool(ProcessPoolExecutor):
+    """A spawn ProcessPoolExecutor that records the output file of each submitted render."""
+
+    submitted: ClassVar[list[str]] = []
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, mp_context=multiprocessing.get_context("spawn"), **kwargs)
+
+    @override
+    def submit(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Future[Any]:
+        _RecordingProcessPool.submitted.append(args[2])
+        return super().submit(fn, *args, **kwargs)
+
+
+def test_all_themes_sends_ineligible_posters_to_the_process_pool(
+    native: ModuleType, venice: dict[str, Any], venice_cache: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A theme with a translucent background goes to the process pool, the others are rendered here; same bytes."""
+    spy = _spy_render(monkeypatch, native)
+    monkeypatch.setattr(_RecordingProcessPool, "submitted", [])
+    monkeypatch.setattr(parallel, "ProcessPoolExecutor", _RecordingProcessPool)
+    translucent: Theme = {**theme_lib.load_theme("noir"), "bg": "#20304080"}
+    jobs, options = _jobs(tmp_path, ["terracotta", translucent, "forest"]), _options(venice)
+    done = list(parallel.render_all_themes(venice_cache, jobs, options, verbose=False))
+    assert sorted(done) == sorted(job.output_file for job in jobs)
+    assert _RecordingProcessPool.submitted == [jobs[1].output_file]
+    assert sorted(out for _, _, _, out in spy.calls) == sorted([jobs[0].output_file, jobs[2].output_file])
+    want = _matplotlib_posters(venice, monkeypatch, jobs, options)
+    assert [Path(job.output_file).read_bytes() for job in jobs] == want
+
+
+def test_all_themes_svg_uses_only_the_process_pool(
+    venice: dict[str, Any], venice_cache: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No native poster (SVG): every theme goes to the process pool, as before, and no render thread is started."""
+    monkeypatch.setattr(_RecordingProcessPool, "submitted", [])
+    monkeypatch.setattr(parallel, "ProcessPoolExecutor", _RecordingProcessPool)
+
+    def no_threads(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("no render threads without native posters")
+
+    monkeypatch.setattr(parallel, "ThreadPoolExecutor", no_threads)
+    jobs = [parallel.ThemeJob(job.theme, job.output_file.replace(".png", ".svg")) for job in _jobs(tmp_path, ("noir", "forest"))]
+    done = list(parallel.render_all_themes(venice_cache, jobs, _options(venice, output_format="svg"), verbose=False))
+    assert sorted(done) == sorted(_RecordingProcessPool.submitted) == sorted(job.output_file for job in jobs)
+    assert all(Path(job.output_file).read_bytes().lstrip().startswith(b"<?xml") for job in jobs)
+
+
+def test_all_themes_native_error_falls_back_for_that_theme_only(
+    native: ModuleType, venice: dict[str, Any], venice_cache: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    jobs, options = _jobs(tmp_path, ALL_THEMES), _options(venice)
+    spy = _spy_render(monkeypatch, native, fail_for=jobs[2].output_file)
+    with caplog.at_level(logging.DEBUG, logger=LOGGER), caplog.at_level(logging.DEBUG, logger="maptoposter.render.poster"):
+        done = list(parallel.render_all_themes(venice_cache, jobs, options, verbose=False))
+    assert sorted(done) == sorted(job.output_file for job in jobs)
+    assert len(spy.calls) == len(jobs)
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings == ["⚠ Native render failed (RuntimeError: renderer exploded); drawing with matplotlib"]
+    assert caplog.text.count("map layers") == len(jobs) - 1  # the debug line of each native success
+    assert caplog.text.count("✓ Done! Poster saved as") == len(jobs)
+    want = _matplotlib_posters(venice, monkeypatch, jobs, options)
+    assert [Path(job.output_file).read_bytes() for job in jobs] == want
+
+
+def test_all_themes_holds_a_bounded_number_of_captures(
+    native: ModuleType, venice: dict[str, Any], venice_cache: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With slow renders on one thread, the main thread stops capturing at 1 + QUEUED_CAPTURES unfinished captures."""
+    monkeypatch.setattr(parallel.bands, "thread_count", lambda: 1)
+    spy = _spy_render(monkeypatch, native, delay=0.05)
+    in_flight: list[int] = []
+    real_render_poster = parallel.render_poster
+
+    def counting(*args: Any, **kwargs: Any) -> poster.NativeJob | None:
+        job = real_render_poster(*args, **kwargs)
+        with spy.lock:
+            # Captures made (this one included) minus renders finished.
+            in_flight.append(len(in_flight) + 1 - spy.finished)
+        return job
+
+    monkeypatch.setattr(parallel, "render_poster", counting)
+    jobs = _jobs(tmp_path, ALL_THEMES * 2)
+    assert len(list(parallel.render_all_themes(venice_cache, jobs, _options(venice), verbose=False))) == len(jobs)
+    assert max(in_flight) == 1 + parallel.QUEUED_CAPTURES, in_flight
+
+
+def _render_threads() -> list[threading.Thread]:
+    return [t for t in threading.enumerate() if t.name.startswith("maptoposter-render")]
+
+
+def test_all_themes_error_stops_cleanly(
+    native: ModuleType, venice: dict[str, Any], venice_cache: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A theme that raises: the error comes out, queued renders are cancelled, no render thread is left, no hang."""
+    monkeypatch.setattr(parallel.bands, "thread_count", lambda: 1)
+    spy = _spy_render(monkeypatch, native, delay=0.05)
+    real_render_poster = parallel.render_poster
+    jobs = _jobs(tmp_path, ALL_THEMES)
+
+    def raising(prepared: PreparedData, theme: Theme, output_file: str, options: RenderOptions, **kwargs: Any) -> poster.NativeJob | None:
+        if output_file == jobs[3].output_file:
+            raise ValueError("bad theme")
+        return real_render_poster(prepared, theme, output_file, options, **kwargs)
+
+    monkeypatch.setattr(parallel, "render_poster", raising)
+    result: list[BaseException | None] = []
+
+    def run() -> None:
+        try:
+            list(parallel.render_all_themes(venice_cache, jobs, _options(venice), verbose=False))
+            result.append(None)
+        except BaseException as e:  # noqa: BLE001 - the test inspects it.
+            result.append(e)
+
+    runner = threading.Thread(target=run)
+    runner.start()
+    runner.join(timeout=60)
+    assert not runner.is_alive(), "render_all_themes hung after an error"
+    assert len(result) == 1 and isinstance(result[0], ValueError) and str(result[0]) == "bad theme"
+    # Captured before the error: themes 0-2; on one thread, at most the running one finishes after it.
+    assert len(spy.calls) <= 3
+    assert not _render_threads()
+
+
+def test_all_themes_stopped_by_the_caller_does_not_hang(
+    native: ModuleType, venice: dict[str, Any], venice_cache: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Closing the iteration early (as a KeyboardInterrupt in the caller's loop does) waits for running renders and returns."""
+    monkeypatch.setattr(parallel.bands, "thread_count", lambda: 1)
+    _spy_render(monkeypatch, native, delay=0.05)
+    renders = parallel.render_all_themes(venice_cache, _jobs(tmp_path, ALL_THEMES), _options(venice), verbose=False)
+    next(renders)
+    renders.close()
+    assert not _render_threads()
 
 
 # --- Deferred road and line geometry -----------------------------------------------
