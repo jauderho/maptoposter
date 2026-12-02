@@ -749,6 +749,7 @@ class _RenderSpy:
     real: Callable[..., None]
     fail_for: str | None = None
     delay: float = 0.0
+    gate: threading.Event | None = None
     calls: list[tuple[str, int, int, str]] = dataclass_field(default_factory=list)
     finished: int = 0
     lock: threading.Lock = dataclass_field(default_factory=threading.Lock)
@@ -757,6 +758,8 @@ class _RenderSpy:
                  threads: int, png_threads: int) -> None:
         with self.lock:
             self.calls.append((threading.current_thread().name, threads, png_threads, out_path))
+        if self.gate is not None:
+            self.gate.wait()
         time.sleep(self.delay)
         if out_path == self.fail_for:
             raise RuntimeError("renderer exploded")
@@ -907,11 +910,14 @@ def test_all_themes_native_error_falls_back_for_that_theme_only(
 def test_all_themes_holds_a_bounded_number_of_captures(
     native: ModuleType, venice: dict[str, Any], venice_cache: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With slow renders on one thread, the main thread stops capturing at 1 + QUEUED_CAPTURES unfinished captures."""
+    """On one thread, the main thread stops capturing at 1 + QUEUED_CAPTURES unfinished captures."""
     monkeypatch.setattr(bands, "thread_count", lambda: 1)
-    spy = _spy_render(monkeypatch, native, delay=0.05)
+    # Renders wait until the main thread first waits for one: until then, no render finishes.
+    gate = threading.Event()
+    spy = _spy_render(monkeypatch, native, gate=gate)
     in_flight: list[int] = []
     real_render_poster = poster.render_poster
+    real_completed = parallel._completed
 
     def counting(*args: Any, **kwargs: Any) -> poster.NativeJob | None:
         job = real_render_poster(*args, **kwargs)
@@ -920,10 +926,17 @@ def test_all_themes_holds_a_bounded_number_of_captures(
             in_flight.append(len(in_flight) + 1 - spy.finished)
         return job
 
+    def gated(pending: dict[Future[str], poster.NativeJob | None], block: bool) -> Iterator[str]:
+        if block:
+            gate.set()
+        yield from real_completed(pending, block)
+
     monkeypatch.setattr(parallel, "render_poster", counting)
+    monkeypatch.setattr(parallel, "_completed", gated)
     jobs = _jobs(tmp_path, ALL_THEMES * 2)
     assert len(list(parallel.render_all_themes(venice_cache, jobs, _options(venice), verbose=False))) == len(jobs)
     assert max(in_flight) == 1 + parallel.QUEUED_CAPTURES, in_flight
+    assert in_flight[: 1 + parallel.QUEUED_CAPTURES] == list(range(1, 2 + parallel.QUEUED_CAPTURES)), in_flight
 
 
 def _render_threads() -> list[threading.Thread]:
