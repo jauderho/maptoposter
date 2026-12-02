@@ -22,7 +22,9 @@
 //!
 //! No simplification (matplotlib does not simplify `draw_path_collection`).
 //! The rules were checked against `Path.cleaned` with random paths
-//! (`tests/fixtures/cleanup_cases.json`) and against recorded poster scenes.
+//! (`tests/fixtures/cleanup_cases.json`: macOS arm64 results, plus the Linux
+//! x86_64 results of the sheared cases where these differ) and against
+//! recorded poster scenes.
 
 use thiserror::Error;
 
@@ -438,6 +440,9 @@ mod tests {
         codes: Option<Vec<u8>>,
         expect_xy: Vec<[Option<f64>; 2]>,
         expect_codes: Vec<u8>,
+        /// The result where matplotlib does not fuse multiply-adds, if it differs.
+        expect_xy_unfused: Option<Vec<[Option<f64>; 2]>>,
+        expect_codes_unfused: Option<Vec<u8>>,
     }
 
     fn flat(xy: &[[Option<f64>; 2]]) -> Vec<f64> {
@@ -476,8 +481,19 @@ mod tests {
             cleanup
                 .run(&flat(&case.xy), case.codes.as_deref(), &mut xy, &mut codes)
                 .expect("cleanup");
-            assert_eq!(codes, case.expect_codes, "{}: codes", case.name);
-            let want = flat(&case.expect_xy);
+            let (expect_xy, expect_codes) = if crate::arith::FUSED {
+                (&case.expect_xy, &case.expect_codes)
+            } else {
+                (
+                    case.expect_xy_unfused.as_ref().unwrap_or(&case.expect_xy),
+                    case.expect_codes_unfused
+                        .as_ref()
+                        .unwrap_or(&case.expect_codes),
+                )
+            };
+            assert_eq!(&codes, expect_codes, "{}: codes", case.name);
+            let want = flat(expect_xy);
+            assert_eq!(xy.len(), want.len(), "{}: length", case.name);
             for (i, (&got, &want)) in xy.iter().zip(&want).enumerate() {
                 assert!(same(got, want), "{}: value {i}: {got} != {want}", case.name);
             }
