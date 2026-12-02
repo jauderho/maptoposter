@@ -5,6 +5,11 @@ poster, in draw order, written by `export_scene.py` (recorder: `recorder.py`,
 reference reader and writer: `scene_format.py`). `replay_check.py` redraws it
 with matplotlib's own Agg primitives and compares it to the poster PNG.
 
+The native renderer uses the same format for the extra records of a poster
+(the records after the map, LAYOUT.md): `maptoposter/render/native_poster.py`
+writes them (float64 coordinates, one layer named `extras`, no IMAGE
+records) and `src/poster.rs` renders them after the map.
+
 ## Conventions
 
 - Little-endian. No alignment padding beyond what is listed. No compression.

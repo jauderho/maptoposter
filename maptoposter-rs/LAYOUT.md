@@ -3,15 +3,18 @@
 The layout tells the Rust renderer how to draw the map part of a poster from
 a prepared bundle (`maptoposter/BUNDLE_FORMAT.md`): the canvas, and for each
 map layer in draw order, where its paths come from, the data-to-pixel affine
-and the Agg drawing style. `export_layout.py` writes it from the real
-matplotlib figure of a CLI run (nothing is drawn); `src/layout.rs` reads it;
-`src/map.rs` builds the paths and `src/cleanup.rs` cleans them as Agg does.
-The built paths are scene PATH records (FORMAT.md), equal to the recorded
-ones (`mtp-render check-bundle`).
+and the Agg drawing style. `maptoposter/render/native_poster.py` writes it
+from the real matplotlib figure of a poster, as its savefig draws it
+(nothing is drawn); `export_layout.py` writes that layout to a file.
+`src/layout.rs` reads it; `src/map.rs` builds the paths and
+`src/cleanup.rs` cleans them as Agg does. The built paths are scene PATH
+records (FORMAT.md), equal to the recorded ones (`mtp-render check-bundle`).
 
 The map part is the start of the display list: figure background, axes
 background, then the axes' polygon, road and line collections by zorder.
-Fades (zorder 10), text (11) and the attribution are not in the layout.
+Everything after it (fades, text, the divider, the attribution) is in the
+extra records, a scene (FORMAT.md) that `native_poster.py` writes with the
+layout; `src/poster.rs` renders the map and then the extra records.
 
 ## Top level
 
@@ -24,7 +27,8 @@ Fades (zorder 10), text (11) and the attribution are not in the layout.
 | `layers` | array | the map layers in draw order (below) |
 | `crop_inches` | [4 floats] | information: the savefig `bbox_inches` (figure inches, y up) |
 | `bundle` | string | information: the bundle file of the run |
-| `cli_args` | [strings] | information: the maptoposter CLI arguments |
+| `cli_args` | [strings] | information (`export_layout.py`): the maptoposter CLI arguments |
+| `png_software` | string | `export_layout.py`: the PNG tEXt "Software" text that `mtp-render from-bundle` writes |
 
 The crop is in the affines: they map data coordinates to pixels of the
 cropped canvas, origin top-left, y down (matplotlib's transform, then
@@ -35,7 +39,7 @@ JSON numbers are Python `repr` floats, so they read back bit for bit.
 
 | Key | Type | Meaning |
 |---|---|---|
-| `label` | string | information (`water`, `roads residential`, `rail`, ...) |
+| `label` | string | information (`path 0` for a background, `water`, `roads residential`, `rail`, ...) |
 | `geometry` | object | the paths (below) |
 | `source` | string | `draw_path` (a patch) or `draw_path_collection` |
 | `affine` | [6 floats] | `[a, b, c, d, e, f]`: `x' = a x + c y + e`, `y' = b x + d y + f` (matplotlib matrix `[[a, c, e], [b, d, f]]`) |
@@ -49,7 +53,7 @@ JSON numbers are Python `repr` floats, so they read back bit for bit.
 | `snap` | bool or null | `gc.get_snap()`: null is auto |
 | `simplify` | bool | Agg would simplify the path; must be false (not implemented) |
 
-Every path of a layer has the layer's style (`export_layout.py` refuses a
+Every path of a layer has the layer's style (`native_poster.py` refuses a
 collection with per-path colors, widths, transforms or dashes).
 
 ### Geometry
@@ -70,8 +74,13 @@ algorithm for `path`-with-codes, `polygons` and `roads`, the fast one for
 `fill` is null; snap (auto: at most 1024 source vertices and only
 horizontal or vertical LINETO segments).
 
-## Not supported (export_layout.py exits 1)
+## Not supported (matplotlib draws the poster)
 
-`--road-render separate`, `--topo`, `--gpx`, a non-opaque theme background,
-dashed lines, hatches, clip paths, per-path styles inside a collection, and
-any other artist below zorder 10.
+`native_poster.ineligible_reason` sends these posters to matplotlib before
+any capture: SVG and PDF, `--road-render separate`, `--topo`, `--gpx`, a
+non-opaque theme background, data that is not in a bundle file. The capture
+refuses (UnsupportedDrawError: matplotlib draws the poster) dashed lines,
+hatches, clip paths, curves after the map, per-path styles inside a
+collection, a collection that is not a map layer of the bundle, a map
+layer after the fades or text, images other than the fades, mathtext and
+rotated text. `export_layout.py` exits 1 for all of them.
