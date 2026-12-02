@@ -36,3 +36,27 @@ def blend_fade(region: Buffer, tables: Buffer, starts: Buffer, band_rows: int, t
     released while it works; do not use region during the call. Raises
     ValueError for a bad argument.
     """
+
+def render_poster_png(
+    bundle_path: str,
+    layout_json: str,
+    extras: bytes,
+    out_path: str,
+    software: bytes | None,
+    threads: int,
+    png_threads: int,
+) -> None:
+    """
+    Render a poster and write it as an RGB PNG to out_path: the map layers of
+    layout_json (maptoposter-rs/LAYOUT.md) built from the prepared bundle file
+    bundle_path (memory-mapped), then the records of extras (a
+    maptoposter-rs/FORMAT.md scene for the same canvas: fades, glyph bitmaps,
+    other paths), drawn as matplotlib's Agg draws them. The PNG has the chunks
+    of maptoposter.render.png: IHDR, a tEXt "Software" chunk with the Latin-1
+    bytes software (None: no chunk), pHYs at the layout dpi, IDAT, IEND. The
+    map is rendered on threads threads and the PNG compressed on png_threads
+    threads; the bytes do not depend on either. The GIL is released while it
+    works. Raises ValueError for an invalid layout, bundle, extras or thread
+    count, OSError when a file cannot be read or written, RuntimeError for a
+    failure in the renderer (a panic included).
+    """
