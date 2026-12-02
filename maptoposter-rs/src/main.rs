@@ -5,6 +5,9 @@
 //!   mtp-render SCENE_DIR OUT.png [--threads N] [--bands N] [--text shaped|bitmaps]
 //!              [--raster skia|agg] [--verbose]
 //!   mtp-render bundle-info BUNDLE.mtpb
+//!   mtp-render check-bundle BUNDLE.mtpb LAYOUT.json SCENE_DIR [--threads N]
+//!   mtp-render from-bundle BUNDLE.mtpb LAYOUT.json SCENE_DIR OUT.png [--threads N]
+//!              [--bands N] [--verbose]
 //!
 //!   SCENE_DIR          directory with scene.bin (export_scene.py output)
 //!   OUT.png            output file (8-bit RGB, pHYs at the scene dpi)
@@ -21,9 +24,17 @@
 //!                      to stderr
 //!   bundle-info        validate a prepared render bundle (maptoposter/BUNDLE_FORMAT.md)
 //!                      and print its array table and metadata
+//!   check-bundle       build the map records from the bundle and the layout
+//!                      (LAYOUT.md, export_layout.py) and compare them with the
+//!                      first records of the recorded scene: same count, codes and
+//!                      styles, vertices within 1e-9 px; exit 1 on a difference
+//!   from-bundle        render the map records built from the bundle, then the
+//!                      scene's other records (fades, glyph bitmaps), with Agg
 //!
 //! Relative font paths in the scene are read from the working directory, else
 //! from the repository root.
+
+mod from_bundle;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -44,7 +55,7 @@ struct Args {
     verbose: bool,
 }
 
-const USAGE: &str = "usage: mtp-render SCENE_DIR OUT.png [--threads N] [--bands N] [--text shaped|bitmaps] [--raster skia|agg] [--verbose]\n       mtp-render bundle-info BUNDLE.mtpb";
+const USAGE: &str = "usage: mtp-render SCENE_DIR OUT.png [--threads N] [--bands N] [--text shaped|bitmaps] [--raster skia|agg] [--verbose]\n       mtp-render bundle-info BUNDLE.mtpb\n       mtp-render check-bundle BUNDLE.mtpb LAYOUT.json SCENE_DIR [--threads N]\n       mtp-render from-bundle BUNDLE.mtpb LAYOUT.json SCENE_DIR OUT.png [--threads N] [--bands N] [--verbose]";
 
 fn parse_args() -> Result<Args> {
     let mut positional = Vec::new();
@@ -130,10 +141,82 @@ fn bundle_info(mut args: impl Iterator<Item = String>) -> Result<()> {
     Ok(())
 }
 
+/// Positional arguments and `--threads N`, `--bands N`, `--verbose` of the bundle commands.
+fn bundle_command_args(
+    args: impl Iterator<Item = String>,
+) -> Result<(Vec<PathBuf>, usize, u32, bool)> {
+    let mut it = args;
+    let (mut positional, mut threads, mut bands, mut verbose) = (Vec::new(), None, None, false);
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--threads" => {
+                threads = Some(
+                    it.next()
+                        .context("--threads needs a value")?
+                        .parse::<usize>()
+                        .context("--threads")?,
+                );
+            }
+            "--bands" => {
+                bands = Some(
+                    it.next()
+                        .context("--bands needs a value")?
+                        .parse::<u32>()
+                        .context("--bands")?,
+                );
+            }
+            "--verbose" | "-v" => verbose = true,
+            s if s.starts_with('-') => bail!("unknown option {s}\n{USAGE}"),
+            _ => positional.push(PathBuf::from(arg)),
+        }
+    }
+    let threads =
+        threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from));
+    let bands = bands.unwrap_or(threads as u32);
+    if threads == 0 || bands == 0 {
+        bail!("--threads and --bands must be at least 1");
+    }
+    Ok((positional, threads, bands, verbose))
+}
+
+/// `check-bundle` and `from-bundle` (from_bundle.rs).
+fn bundle_command(command: &str, args: impl Iterator<Item = String>) -> Result<()> {
+    let (positional, threads, bands, verbose) = bundle_command_args(args)?;
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build_global()
+        .context("cannot start the thread pool")?;
+    if command == "check-bundle" {
+        let [bundle, layout, scene_dir]: [PathBuf; 3] = positional
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("expected BUNDLE LAYOUT SCENE_DIR\n{USAGE}"))?;
+        if !from_bundle::check(&bundle, &layout, &scene_dir)? {
+            bail!("the map records differ from the scene");
+        }
+        return Ok(());
+    }
+    let [bundle, layout, scene_dir, out]: [PathBuf; 4] = positional
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("expected BUNDLE LAYOUT SCENE_DIR OUT.png\n{USAGE}"))?;
+    from_bundle::render_png(&from_bundle::RenderArgs {
+        bundle,
+        layout,
+        scene_dir,
+        out,
+        threads,
+        bands,
+        verbose,
+    })
+}
+
 fn main() -> Result<()> {
     let start = Instant::now();
-    if std::env::args().nth(1).as_deref() == Some("bundle-info") {
-        return bundle_info(std::env::args().skip(2));
+    match std::env::args().nth(1).as_deref() {
+        Some("bundle-info") => return bundle_info(std::env::args().skip(2)),
+        Some(command @ ("check-bundle" | "from-bundle")) => {
+            return bundle_command(command, std::env::args().skip(2));
+        }
+        _ => {}
     }
     let args = parse_args()?;
     rayon::ThreadPoolBuilder::new()

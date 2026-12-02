@@ -37,7 +37,17 @@ pub struct Coords<'a> {
     wide: bool,
 }
 
-impl Coords<'_> {
+impl<'a> Coords<'a> {
+    /// Coordinates held as f64 values in memory (the bundle reader already
+    /// requires a little-endian target).
+    #[must_use]
+    pub fn from_f64(values: &'a [f64]) -> Self {
+        Self {
+            bytes: bytemuck::cast_slice(values),
+            wide: true,
+        }
+    }
+
     /// Value `i` as f64. Panics if `i >= len()` (callers index within the parsed length).
     #[must_use]
     pub fn get(&self, i: usize) -> f64 {

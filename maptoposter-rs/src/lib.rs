@@ -12,8 +12,11 @@
 
 pub mod agg;
 pub mod bundle;
+pub mod cleanup;
 pub mod geom;
 pub mod idat;
+pub mod layout;
+pub mod map;
 pub mod png;
 pub mod prepare;
 pub mod render;

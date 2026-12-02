@@ -112,25 +112,43 @@ pub fn prepare<'a>(
     mode: TextMode,
     raster: Raster,
 ) -> Result<Vec<Op<'a>>> {
-    let ops: Vec<Vec<Op<'a>>> = scene
-        .records
+    prepare_records(
+        &scene.records,
+        scene.width,
+        scene.height,
+        fonts,
+        mode,
+        raster,
+    )
+}
+
+/// The operations of `records` on a `width` x `height` canvas, in draw order.
+pub fn prepare_records<'a>(
+    records: &'a [Record<'a>],
+    width: u32,
+    height: u32,
+    fonts: &Fonts,
+    mode: TextMode,
+    raster: Raster,
+) -> Result<Vec<Op<'a>>> {
+    let ops: Vec<Vec<Op<'a>>> = records
         .par_iter()
         .enumerate()
         .map(|(i, record)| {
-            record_ops(scene, record, fonts, mode, raster).with_context(|| format!("record {i}"))
+            record_ops([width, height], record, fonts, mode, raster)
+                .with_context(|| format!("record {i}"))
         })
         .collect::<Result<_>>()?;
     Ok(ops.into_iter().flatten().collect())
 }
 
 fn record_ops<'a>(
-    scene: &Scene<'_>,
+    [w, h]: [u32; 2],
     record: &'a Record<'a>,
     #[cfg_attr(not(feature = "shaped-text"), allow(unused_variables))] fonts: &Fonts,
     mode: TextMode,
     raster: Raster,
 ) -> Result<Vec<Op<'a>>> {
-    let (w, h) = (scene.width, scene.height);
     let mut ops = Vec::new();
     match record {
         Record::Path(p) => {
