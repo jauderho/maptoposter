@@ -398,7 +398,7 @@ def bundle_to_prepared(arrays: dict[str, np.ndarray], meta: object) -> PreparedD
 
 
 def read_bundle(path: Path) -> PreparedData:
-    """Map a bundle file and rebuild PreparedData; arrays are read-only views of the mapping."""
+    """Map a bundle file and rebuild PreparedData (with its bundle_path); arrays are read-only views of the mapping."""
     with path.open("rb") as f:
         size = path.stat().st_size
         if size < HEADER_SIZE:
@@ -416,6 +416,7 @@ def read_bundle(path: Path) -> PreparedData:
         arrays = {}
         buf.close()
         raise
+    prepared["bundle_path"] = str(path)
     return prepared
 
 
@@ -439,10 +440,12 @@ def load_prepared(key: str) -> PreparedData | None:
     return prepared
 
 
-def store_prepared(key: str, prepared: PreparedData) -> None:
-    """Write the prepared bundle of a cache key atomically. Raises CacheError on failure."""
+def store_prepared(key: str, prepared: PreparedData) -> str:
+    """Write the prepared bundle of a cache key atomically; returns the file path. Raises CacheError on failure."""
+    path = _prepared_path(key)
     try:
         arrays, meta = bundle_arrays(prepared)
-        _atomic_write(Path(_prepared_path(key)), lambda f: write_bundle(f, arrays, meta))
+        _atomic_write(Path(path), lambda f: write_bundle(f, arrays, meta))
     except (BundleError, OSError, ValueError, TypeError) as e:
         raise CacheError(f"Cache write failed: {e}") from e
+    return path

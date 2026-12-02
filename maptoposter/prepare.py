@@ -10,7 +10,7 @@ the fetch or build modules: they are lazy imports, used on a cache miss only.
 
 import logging
 import time
-from typing import TYPE_CHECKING, Any, TypedDict
+from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 
 lazy import geopandas as gpd
 lazy import osmnx as ox
@@ -59,6 +59,10 @@ class PreparedData(TypedDict):
     # numpy coordinate arrays, same shape as one road edge above.
     lines: dict[str, list[np.ndarray] | None]
     crs: Any
+    # The prepared bundle file that holds this data (read from or written to
+    # the cache); absent if it is in memory only (a failed layer fetch or
+    # cache write). The native PNG renderer maps this file (render.native_poster).
+    bundle_path: NotRequired[str]
 
 
 def _polygon_paths(gdf: GeoDataFrame | None, crs: Any) -> list[MplPath] | None:
@@ -336,7 +340,7 @@ def prepare_render_data(
 
     logger.debug("Prepare stage took %.2fs", time.perf_counter() - prepare_start)
     try:
-        store_prepared(key, bundle)
+        bundle["bundle_path"] = store_prepared(key, bundle)
     except CacheError as e:
         logger.warning("%s", e)
 

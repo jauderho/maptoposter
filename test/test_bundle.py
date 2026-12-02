@@ -86,8 +86,11 @@ def venice(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
 
 
 def _assert_same(got: PreparedData, want: PreparedData) -> None:
-    """Every field equal: arrays exact with the same dtype and shape, Path attributes, layer order, CRS."""
-    assert list(got) == list(want)
+    """Every data field equal: arrays exact with the same dtype and shape, Path attributes, layer order, CRS.
+
+    bundle_path is where the data is stored, not data: test_bundle_path_is_the_cache_file checks it.
+    """
+    assert [k for k in got if k != "bundle_path"] == [k for k in want if k != "bundle_path"]
     for field in ROAD_FIELDS:
         assert got[field].dtype == want[field].dtype, field
         assert got[field].shape == want[field].shape, field
@@ -158,6 +161,16 @@ def test_round_trip_every_field_equal(venice: dict[str, Any]) -> None:
 
     assert venice["builds"]["streets"] == 1, "second run loads the bundle"
     _assert_same(loaded, built)
+
+
+def test_bundle_path_is_the_cache_file(venice: dict[str, Any]) -> None:
+    """The prepared data names the bundle file it was written to or read from (render.native_poster maps it)."""
+    built = _build(venice)
+    assert built.get("bundle_path") == str(_bundle_file(venice))
+    loaded = bundle.load_prepared(venice["key"])
+    assert loaded is not None and loaded.get("bundle_path") == str(_bundle_file(venice))
+    assert bundle.read_bundle(SMALL_FIXTURE).get("bundle_path") == str(SMALL_FIXTURE)
+    assert "bundle_path" not in bundle.bundle_arrays(built)[1], "not stored in the metadata"
 
 
 def test_loaded_arrays_are_read_only(venice: dict[str, Any]) -> None:

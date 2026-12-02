@@ -105,6 +105,7 @@ def _stdout_logging() -> Iterator[None]:
         logging.getLogger("maptoposter.fetch.osm"), logging.getLogger("maptoposter.fetch.ocean"),
         logging.getLogger("maptoposter.prepare"), logging.getLogger("maptoposter.render.roads"),
         logging.getLogger("maptoposter.render.routes"), logging.getLogger("maptoposter.render.poster"),
+        logging.getLogger("maptoposter.render.native_poster"),
     )
     for log in loggers:
         for handler in list(log.handlers):

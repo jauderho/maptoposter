@@ -478,9 +478,11 @@ def _random_network(seed: int) -> tuple[list[NDArray[np.float64]], list[str]]:
 def test_prepared_v5_bundle_round_trip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(config, "CACHE_DIR", tmp_path)
     prepared = _prepared(*_random_network(5))
-    bundle.store_prepared("prepared_v5_test", prepared)
+    path = bundle.store_prepared("prepared_v5_test", prepared)
     loaded = bundle.load_prepared("prepared_v5_test")
-    assert isinstance(loaded, dict) and loaded.keys() == prepared.keys()
+    # The loaded data also names its file (bundle_path).
+    assert isinstance(loaded, dict) and loaded.keys() == {*prepared.keys(), "bundle_path"}
+    assert loaded.get("bundle_path") == path == str(tmp_path / "prepared_v5_test.mtpb")
     for key in ("road_coords", "road_offsets", "road_classes", "road_twins"):
         assert loaded[key].dtype == prepared[key].dtype and np.array_equal(loaded[key], prepared[key]), key
     assert pickle_cache.PREPARED_CACHE_VERSION == "prepared_v5"

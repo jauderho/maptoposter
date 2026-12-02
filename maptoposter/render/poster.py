@@ -23,15 +23,14 @@ lazy from maptoposter.render.routes import _add_route_artists
 import matplotlib
 import matplotlib.colors as mcolors
 from matplotlib.axes import Axes
-from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 
 from maptoposter.options import RenderOptions
 from maptoposter.prepare import PreparedData
-from maptoposter.render import png
-from maptoposter.render.areas import _add_line_artists, _add_polygon_artists
+from maptoposter.render import native_poster, png
+from maptoposter.render.areas import _add_line_artists, _add_polygon_artists, _fill_line_segments
 from maptoposter.render.fades import _add_fade_artists
-from maptoposter.render.roads import _add_road_artists, _road_layer_id
+from maptoposter.render.roads import _add_road_artists, _fill_combined_road_paths, _road_layer_id
 from maptoposter.render.text import _add_attribution_artist, _add_text_artists
 from maptoposter.road_classes import ROAD_CLASSES
 from maptoposter.themes import Theme
@@ -118,10 +117,14 @@ def render_poster(prepared: PreparedData, theme: Theme, output_file: str, option
     render_start = time.perf_counter()
     logger.info("Rendering '%s' poster for %s, %s...", theme.get("name", "theme"), options.city, options.country)
     logger.debug("Render: format=%s size=%sx%s in output=%s", options.output_format, options.width, options.height, output_file)
+    # The native PNG renderer (render.native_poster) or matplotlib's Agg.
+    native_reason = native_poster.ineligible_reason(prepared, theme, options)
+    if native_reason is not None:
+        logger.debug("Native render: off (%s)", native_reason)
 
     fig, ax = _new_figure(theme, options.width, options.height, svg_gid)
 
-    _add_polygon_artists(ax, prepared, theme, options.layers_config, svg_gid)
+    polygon_artists = _add_polygon_artists(ax, prepared, theme, options.layers_config, svg_gid)
 
     # Calculate scale factor based on smaller dimension (reference 12 inches).
     # Used both for text sizing and for road/line-layer linewidth scaling (issue #125).
@@ -135,11 +138,27 @@ def render_poster(prepared: PreparedData, theme: Theme, output_file: str, option
         )
 
     # Layer 2: Roads with hierarchy coloring
-    _add_road_artists(ax, prepared, theme, scale_factor, options.road_render, options.road_twins, svg_layers)
+    # For the native renderer, the road and line collections get stand-in
+    # paths: it builds them from the bundle. fill_paths sets the real ones
+    # if matplotlib draws the poster after all.
+    defer_paths = native_reason is None
+    road_artists = _add_road_artists(
+        ax, prepared, theme, scale_factor, options.road_render, options.road_twins, svg_layers, defer_paths
+    )
     for road_class in ROAD_CLASSES:
         svg_gid(_road_layer_id(road_class), f"Roads: {road_class}")
 
-    _add_line_artists(ax, prepared, theme, options.layers_config, scale_factor, svg_gid)
+    line_artists = _add_line_artists(ax, prepared, theme, options.layers_config, scale_factor, svg_gid, defer_paths)
+    native = None
+    if defer_paths:
+
+        def fill_paths() -> None:
+            _fill_combined_road_paths(prepared, options.road_twins, road_artists)
+            _fill_line_segments(prepared, line_artists)
+
+        native = native_poster.native_map(
+            prepared, options.road_twins, polygon_artists, road_artists, line_artists, fill_paths
+        )
 
     crop_xlim, crop_ylim = _set_map_limits(ax, fig, prepared, options.point, options.dist)
 
@@ -155,7 +174,7 @@ def render_poster(prepared: PreparedData, theme: Theme, output_file: str, option
         _add_text_artists(ax, theme, options.point, display_city, display_country, options.fonts, scale_factor, svg_gid)
     _add_attribution_artist(ax, theme, options.terrain_grid, svg_gid)
 
-    _save_poster(fig, theme, output_file, options.output_format, svg_layers, svg_labels, options.dpi)
+    _save_poster(fig, theme, output_file, options.output_format, svg_layers, svg_labels, options.dpi, native)
 
     logger.info("✓ Done! Poster saved as %s", output_file)
     logger.debug("Render stage took %.2fs", time.perf_counter() - render_start)
@@ -165,8 +184,9 @@ def _new_figure(theme: Theme, width: float, height: float, svg_gid: Callable[[st
     """The poster figure on an Agg canvas and its map axes (full figure, no ticks, spines or margins)."""
     # A Figure on an Agg canvas, not pyplot: same figure as plt.subplots with
     # the Agg backend, without importing pyplot or keeping a figure manager.
+    # PosterCanvas is FigureCanvasAgg plus the capture of the native renderer.
     fig = Figure(figsize=(width, height), facecolor=theme["bg"])
-    FigureCanvasAgg(fig)
+    native_poster.PosterCanvas(fig)
     ax = fig.add_subplot()
     ax.set_facecolor(theme["bg"])
     ax.set_position((0.0, 0.0, 1.0, 1.0))
@@ -209,8 +229,14 @@ def _save_poster(
     svg_layers: bool,
     svg_labels: dict[str, str],
     dpi: int,
+    native: native_poster.NativeMap | None = None,
 ) -> None:
-    """Save the figure: an RGB PNG (opaque background) or matplotlib's PNG, SVG (with --svg-layers post-processing) or PDF."""
+    """
+    Save the figure: an RGB PNG (opaque background) or matplotlib's PNG, SVG (with --svg-layers post-processing) or PDF.
+
+    With native (an eligible PNG poster), the native renderer draws the PNG;
+    matplotlib draws it if that is not supported or fails (native_poster.save_png).
+    """
     # 5. Save
     logger.info("Saving to %s...", output_file)
 
@@ -224,6 +250,10 @@ def _save_poster(
         # Calling fig.savefig() directly (instead of plt.savefig()) also
         # avoids pyplot's post-save draw_idle() redraw.
         fig.set_dpi(dpi)
+        if native is not None:
+            if native_poster.save_png(fig, theme["bg"], output_file, dpi, native):
+                return
+            native.fill_paths()
         bbox = fig.get_tightbbox().padded(0.05)
         if mcolors.to_rgba(theme["bg"])[3] == 1.0:
             # Opaque background: every pixel is opaque, so an RGB PNG is lossless.

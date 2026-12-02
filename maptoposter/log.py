@@ -29,6 +29,7 @@ _PROGRAM_LOGGERS: tuple[str, ...] = (
     "maptoposter.fetch.osm",
     "maptoposter.fetch.ocean",
     "maptoposter.prepare",
+    "maptoposter.render.native_poster",
     "maptoposter.render.poster",
     "maptoposter.render.roads",
     "maptoposter.render.routes",

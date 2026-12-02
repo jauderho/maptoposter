@@ -52,6 +52,11 @@ _TWIN_DROP_WIDTH_SCALE: frozendict[str, float] = frozendict({
 })
 
 
+# The stand-in path of a road collection whose geometry the native renderer
+# builds from the bundle (defer_paths, render.native_poster): no vertices.
+_NO_PATH = MplPath(np.zeros((0, 2)))
+
+
 def _theme_road_colors(theme: Theme) -> dict[str, str]:
     """Map road-class labels to this theme's colors."""
     return {
@@ -113,6 +118,29 @@ def _combined_road_paths(
     return paths
 
 
+def _combined_road_classes(offsets: np.ndarray, classes: np.ndarray, edges: NDArray[np.bool_]) -> list[str]:
+    """The road classes of _combined_road_paths (same arguments), in the same order, without building the paths."""
+    drawn = classes[edges & (np.diff(offsets) > 0)]
+    present = np.bincount(drawn, minlength=len(ROAD_CLASSES)) > 0
+    return [c for c in _COMBINED_ROAD_ORDER if present[ROAD_CLASSES.index(c)]]
+
+
+def _road_draw_mask(prepared: PreparedData, road_twins: RoadTwins) -> NDArray[np.bool_]:
+    """True for the road edges drawn with road_twins (all, or not the twins)."""
+    classes = prepared["road_classes"]
+    return ~prepared["road_twins"] if road_twins == "drop" else np.ones(len(classes), dtype=bool)
+
+
+def _fill_combined_road_paths(
+    prepared: PreparedData, road_twins: RoadTwins, collections: list[tuple[str, PathCollection]]
+) -> None:
+    """Give the collections of _add_road_artists(defer_paths=True) their road paths, as without defer_paths."""
+    draw = _road_draw_mask(prepared, road_twins)
+    paths = dict(_combined_road_paths(prepared["road_coords"], prepared["road_offsets"], prepared["road_classes"], draw))
+    for road_class, collection in collections:
+        collection.set_paths([paths[road_class]])
+
+
 def _add_road_artists(
     ax: Axes,
     prepared: PreparedData,
@@ -121,7 +149,8 @@ def _add_road_artists(
     road_render: RoadRender,
     road_twins: RoadTwins,
     svg_layers: bool = False,
-) -> None:
+    defer_paths: bool = False,
+) -> list[tuple[str, PathCollection]]:
     """
     Add the road layer at zorder 1.
 
@@ -142,29 +171,40 @@ def _add_road_artists(
     agg.path.chunksize does not apply to collections.
 
     svg_layers sets the gid of each per-class artist to _road_layer_id(class).
+
+    Returns (road class, collection) of each "combined" collection, in draw
+    order; nothing for "separate".
+
+    defer_paths ("combined" only): each collection gets a stand-in path with
+    no vertices, not its road path; for the native renderer, which builds
+    the paths from the bundle. _fill_combined_road_paths sets the road paths
+    if the poster is drawn by matplotlib after all.
     """
     road_colors_by_class = _theme_road_colors(theme)
     widths = {c: w * (_TWIN_DROP_WIDTH_SCALE[c] if road_twins == "drop" else 1.0) for c, w in _BASE_ROAD_WIDTHS.items()}
     classes = prepared["road_classes"]
-    draw = ~prepared["road_twins"] if road_twins == "drop" else np.ones(len(classes), dtype=bool)
+    draw = _road_draw_mask(prepared, road_twins)
     logger.debug("Road edges: drawing %d of %d (road twins: %s)", int(draw.sum()), len(classes), road_twins)
     if road_render == "combined":
-        paths = _combined_road_paths(prepared["road_coords"], prepared["road_offsets"], classes, draw)
+        if defer_paths:
+            paths = [(c, _NO_PATH) for c in _combined_road_classes(prepared["road_offsets"], classes, draw)]
+        else:
+            paths = _combined_road_paths(prepared["road_coords"], prepared["road_offsets"], classes, draw)
+        added: list[tuple[str, PathCollection]] = []
         for road_class, path in paths:
-            ax.add_collection(
-                PathCollection(
-                    [path],
-                    facecolors="none",
-                    edgecolors=road_colors_by_class[road_class],
-                    linewidths=widths[road_class] * scale_factor,
-                    # A PathCollection defaults to patch.antialiased, a LineCollection to lines.antialiased.
-                    antialiaseds=matplotlib.rcParams["lines.antialiased"],
-                    zorder=1,
-                    gid=_road_layer_id(road_class) if svg_layers else None,
-                ),
-                autolim=False,
+            collection = PathCollection(
+                [path],
+                facecolors="none",
+                edgecolors=road_colors_by_class[road_class],
+                linewidths=widths[road_class] * scale_factor,
+                # A PathCollection defaults to patch.antialiased, a LineCollection to lines.antialiased.
+                antialiaseds=matplotlib.rcParams["lines.antialiased"],
+                zorder=1,
+                gid=_road_layer_id(road_class) if svg_layers else None,
             )
-        return
+            ax.add_collection(collection, autolim=False)
+            added.append((road_class, collection))
+        return added
 
     edges = None if road_twins == "keep" else np.flatnonzero(draw)
     if svg_layers:
@@ -183,7 +223,7 @@ def _add_road_artists(
                     ),
                     autolim=False,
                 )
-        return
+        return []
 
     edge_classes = classes if edges is None else classes[edges]
     # One RGBA row per edge from the class colors: to_rgba_array converts each
@@ -197,3 +237,4 @@ def _add_road_artists(
     # calls both.
     line_collection.set_linewidth(edge_widths)
     ax.add_collection(line_collection, autolim=False)
+    return []

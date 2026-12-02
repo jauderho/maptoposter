@@ -113,8 +113,7 @@ def _save_png_rgb(fig: Figure, output_file: str, facecolor: str, bbox: Bbox, dpi
         raise RuntimeError(f"raw buffer is {buf.view.nbytes} bytes, expected {width}x{height} RGBA")
     encode_idat = _native_encode_idat()
     if encode_idat is not None:
-        threads = min(bands.thread_count(), PNG_MAX_THREADS)
-        idat = encode_idat(buf.view, width, height, PNG_COMPRESS_LEVEL, threads)
+        idat = encode_idat(buf.view, width, height, PNG_COMPRESS_LEVEL, png_threads())
         del buf
     else:
         raw = np.frombuffer(buf.view, dtype=np.uint8).reshape(height, 4 * width)  # No copy.
@@ -130,12 +129,11 @@ def _save_png_rgb(fig: Figure, output_file: str, facecolor: str, bbox: Bbox, dpi
         del raw, rgba
         idat = [zlib_ng.compress(scanlines, PNG_COMPRESS_LEVEL)]
         del scanlines
-    software = f"Matplotlib version{matplotlib.__version__}, https://matplotlib.org/"
     pixels_per_meter = int(dpi / 0.0254 + 0.5)  # Same rounding as Pillow's pHYs chunk.
     with Path(output_file).open("wb") as f:
         f.write(_PNG_SIGNATURE)
         f.write(_png_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)))  # 8-bit RGB
-        f.write(_png_chunk(b"tEXt", b"Software\0" + software.encode("latin-1")))
+        f.write(_png_chunk(b"tEXt", b"Software\0" + png_software()))
         f.write(_png_chunk(b"pHYs", struct.pack(">IIB", pixels_per_meter, pixels_per_meter, 1)))  # 1: per meter
         for data in idat:  # One IDAT chunk per part of the zlib stream.
             f.write(_png_chunk(b"IDAT", data))
@@ -143,6 +141,16 @@ def _save_png_rgb(fig: Figure, output_file: str, facecolor: str, bbox: Bbox, dpi
 
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+
+def png_software() -> bytes:
+    """The text of the tEXt "Software" chunk (Latin-1), as matplotlib's PNG writer writes it."""
+    return f"Matplotlib version{matplotlib.__version__}, https://matplotlib.org/".encode("latin-1")
+
+
+def png_threads() -> int:
+    """Threads of the native PNG encoder: bands.thread_count(), at most PNG_MAX_THREADS."""
+    return min(bands.thread_count(), PNG_MAX_THREADS)
 
 
 def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
