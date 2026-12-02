@@ -4,15 +4,18 @@ Pickle cache: cache keys and paths, atomic cache_get/cache_set.
 Entries are pickle files in config.CACHE_DIR, one per key. cache_get maps the
 module names of entries written before the move into the maptoposter package
 (_PICKLE_MODULE_RENAMES), so old caches load with no rebuild.
+
+The prepared render bundle is not a pickle: maptoposter.bundle writes and reads
+it (BUNDLE_FORMAT.md) at _prepared_path(key), through _atomic_write.
 """
 
 import logging
 import os
 import pickle
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import override
+from typing import BinaryIO, override
 
 from maptoposter import config
 
@@ -23,7 +26,8 @@ class CacheError(Exception):
     """Raised when a cache operation fails."""
 
 
-PREPARED_CACHE_VERSION = "prepared_v4"
+# Bump whenever the bundle format (maptoposter.bundle) or a PreparedData field changes.
+PREPARED_CACHE_VERSION = "prepared_v5"
 # Bump whenever a street_network.StreetNetwork field changes.
 STREETS_CACHE_VERSION = "streets_v1"
 
@@ -40,6 +44,12 @@ def _cache_path(key: str) -> str:
     """
     safe = key.replace(os.sep, "_")
     return str(Path(config.CACHE_DIR) / f"{safe}.pkl")
+
+
+def _prepared_path(key: str) -> str:
+    """Path of a prepared render bundle (maptoposter.bundle format, not a pickle) for a _prepared_key."""
+    safe = key.replace(os.sep, "_")
+    return str(Path(config.CACHE_DIR) / f"{safe}.mtpb")
 
 
 def _coords_key(city: str, country: str) -> str:
@@ -146,17 +156,25 @@ def cache_set(key: str, value: object) -> None:
         CacheError: If cache write operation fails
     """
     try:
-        if not Path(config.CACHE_DIR).exists():
-            Path(config.CACHE_DIR).mkdir(parents=True, exist_ok=True)
-        path = Path(_cache_path(key))
-        # Unique per process and thread; not a .pkl name, so never read as an entry.
-        tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-        try:
-            with tmp.open("wb") as f:
-                pickle.dump(value, f, protocol=pickle.HIGHEST_PROTOCOL)
-            tmp.replace(path)
-        except BaseException:
-            tmp.unlink(missing_ok=True)
-            raise
+        _atomic_write(Path(_cache_path(key)), lambda f: pickle.dump(value, f, protocol=pickle.HIGHEST_PROTOCOL))
     except Exception as e:
         raise CacheError(f"Cache write failed: {e}") from e
+
+
+def _atomic_write(path: Path, write: Callable[[BinaryIO], None]) -> None:
+    """
+    Write a cache file atomically: write(f) fills a temporary file in the same
+    directory, which then replaces path (os.replace). Creates the cache
+    directory if needed. A failed write leaves no file behind.
+    """
+    if not path.parent.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+    # Unique per process and thread; a dot name that no cache lookup reads.
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        with tmp.open("wb") as f:
+            write(f)
+        tmp.replace(path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise

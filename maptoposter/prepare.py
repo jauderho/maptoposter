@@ -1,7 +1,8 @@
 """
 Theme-independent render data: projection, road classification, the flat road
 arrays and their reverse twin flags, and the polygon and line layers as
-matplotlib-native data, cached as one "prepared_v4" bundle (PreparedData).
+matplotlib-native data, cached as one "prepared_v5" bundle file (PreparedData;
+format: maptoposter.bundle, BUNDLE_FORMAT.md).
 
 A warm run loads the cached bundle in prepare_render_data and uses none of
 the fetch or build modules: they are lazy imports, used on a cache miss only.
@@ -9,7 +10,7 @@ the fetch or build modules: they are lazy imports, used on a cache miss only.
 
 import logging
 import time
-from typing import TYPE_CHECKING, Any, TypedDict, cast
+from typing import TYPE_CHECKING, Any, TypedDict
 
 lazy import geopandas as gpd
 lazy import osmnx as ox
@@ -23,7 +24,8 @@ import numpy as np
 from matplotlib.path import Path as MplPath
 from numpy.typing import NDArray
 
-from maptoposter.cache import CacheError, _prepared_key, cache_get, cache_set
+from maptoposter.bundle import load_prepared, store_prepared
+from maptoposter.cache import CacheError, _prepared_key
 from maptoposter.layers import LayersConfig, _layers_config_hash
 from maptoposter.road_classes import ROAD_CLASSES, _classify_highway
 
@@ -68,7 +70,7 @@ def _polygon_paths(gdf: GeoDataFrame | None, crs: Any) -> list[MplPath] | None:
     This exactly mirrors how geopandas builds polygon patches internally
     (geopandas.plotting._PolygonPatch / _plot_polygon_collection), so the
     rendered fill is identical, but the result is a plain list of `Path`
-    objects: pickling/unpickling it and drawing it via `PathCollection` never
+    objects: storing it in the bundle and drawing it via `PathCollection` never
     needs geopandas to be imported, unlike a GeoDataFrame.
 
     Returns None if there's nothing to draw.
@@ -246,7 +248,7 @@ def prepare_render_data(
     """
     Build (or load from cache) the theme-independent data needed to render a poster.
 
-    On a warm run this loads a single pickled bundle and does no networkx unpickling,
+    On a warm run this maps a single bundle file and does no networkx unpickling,
     no ox.project_graph, no ox.plot_graph, and no geopandas import (water/parks are
     stored as plain matplotlib Path lists, not GeoDataFrames). If the prepared cache
     is missing but the raw street network/water/parks caches exist, this rebuilds the bundle
@@ -276,10 +278,10 @@ def prepare_render_data(
     """
     layers_hash = _layers_config_hash(layers_config)
     key = _prepared_key(point, dist, layers_hash, ocean)
-    cached = cache_get(key)
+    cached = load_prepared(key)
     if cached is not None:
         logger.info("✓ Using cached prepared render data")
-        return cast(PreparedData, cached)
+        return cached
 
     fetch_start = time.perf_counter()
     fetched = fetch_layers(point, dist, layers_config)
@@ -334,7 +336,7 @@ def prepare_render_data(
 
     logger.debug("Prepare stage took %.2fs", time.perf_counter() - prepare_start)
     try:
-        cache_set(key, bundle)
+        store_prepared(key, bundle)
     except CacheError as e:
         logger.warning("%s", e)
 

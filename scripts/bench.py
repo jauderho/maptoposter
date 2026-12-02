@@ -190,7 +190,7 @@ def main(argv: list[str] | None = None) -> int:
             prep: tuple[list[float], list[float]] = ([], [])
             rend: tuple[list[float], list[float]] = ([], [])
             for i in range(args.reps):
-                for f in cache_tmp.glob(f"{pickle_cache.PREPARED_CACHE_VERSION}_*.pkl"):
+                for f in cache_tmp.glob(f"{pickle_cache.PREPARED_CACHE_VERSION}_*.mtpb"):
                     f.unlink()
                 w0, c0 = time.perf_counter(), time.process_time()
                 prepared = prepare_render_data(point, dist, layers)

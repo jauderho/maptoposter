@@ -108,7 +108,7 @@ def test_dryrun_with_cached_coordinates_writes_nothing(env: _Env, capsys: pytest
     assert code == 0
     assert "Dry run" in out
     assert f"Coordinates: {POINT[0]}, {POINT[1]}" in out
-    assert "Prepared bundle: missing (prepared_v4)" in out
+    assert "Prepared bundle: missing (prepared_v5)" in out
     assert f"_{POINT[0]}_{POINT[1]}_" not in out, "no cache key (it has the coordinates) in the log"
     assert "Would fetch (network): street network" in out
     assert os.path.join("posters", "venice_noir_") in out
@@ -226,7 +226,7 @@ def test_verbose_emits_debug_lines_and_default_does_not(env: _Env, capsys: pytes
         "Layers config hash:",
         "cache miss: streets_v1",
         "cache miss: graph",
-        "cache miss: prepared_v4",
+        "cache miss: prepared_v5",
         "cache miss: feature layer",
         "Fetch stage took",
         "Prepare stage took",
@@ -498,7 +498,7 @@ def test_bad_gpx_is_a_one_line_error(
 
 # Modules that a warm run (cached coordinates and prepared bundle) must not
 # import. pyproj is not here: get_crop_limits projects the map center with it,
-# and the bundle holds a pickled pyproj CRS. xml.etree is for --gpx and --svg-layers only.
+# and the bundle holds a pyproj CRS. xml.etree is for --gpx and --svg-layers only.
 COLD_PATH_MODULES = frozenset({
     "geopandas", "geopy", "matplotlib.pyplot", "maptoposter.model3d", "networkx", "osmnx", "pandas", "pyogrio",
     "requests", "scipy", "shapely", "maptoposter.fetch.street_network", "maptoposter.terrain", "tqdm", "urllib3", "xml.etree.ElementTree",

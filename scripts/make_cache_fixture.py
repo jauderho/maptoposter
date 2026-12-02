@@ -15,9 +15,9 @@ reference the module paths of the code as it is now (for example
 only to refresh the fixture on purpose: the point of the fixture is to keep
 pickles written BEFORE the module move.
 
-Entries: one geocoded center (coords key), one StreetNetwork built from the
-offline Venice Overpass fixture (streets_v1 key), and one prepared render
-bundle (prepared_v4 key) built from that network with no other layer data.
+Entries: one geocoded center (coords key) and one StreetNetwork built from the
+offline Venice Overpass fixture (streets_v1 key). The prepared render bundle is
+not a pickle (maptoposter.bundle), so it is not part of this fixture.
 No network access. The program's cache dir is never touched.
 
 CLI switches
@@ -30,14 +30,11 @@ OUTPUT_DIR    Directory to write the .pkl entries into (positional, required).
 import argparse
 import importlib.util
 import sys
-import tempfile
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 from unittest import mock
-
-import geopandas as gpd
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -54,8 +51,6 @@ COUNTRY = "Italy"
 COORDS_VALUE: tuple[float, float] = VENICE_POINT
 # Small radius: the offline response covers 666 m, but only the inner part keeps the pickles small.
 FIXTURE_DIST = 120.0
-# Fixed, so an edit of layers.json does not rename the prepared entry.
-FIXTURE_LAYERS_HASH = "fixture"
 
 
 def _load_venice_overpass() -> dict[str, Any]:
@@ -83,35 +78,11 @@ def _cache_dir(path: Path) -> Generator[None]:
         yield
 
 
-def _build_prepared(streets: street_network.StreetNetwork) -> tuple[str, Any]:
-    """(cache key, bundle) of prepare_render_data on the Venice network, with empty layers."""
-    from maptoposter import layers as layers_lib
-    from maptoposter import prepare
-    from maptoposter.fetch import osm
-
-    layers = layers_lib.load_layers_config()
-
-    def fake_streets(point: tuple[float, float], dist: float) -> street_network.StreetNetwork:
-        return streets
-
-    def fake_features(point: tuple[float, float], dist: float, tags: dict[str, Any], name: str) -> gpd.GeoDataFrame:
-        return gpd.GeoDataFrame(geometry=[], crs="EPSG:4326")
-
-    key = pickle_cache._prepared_key(VENICE_POINT, FIXTURE_DIST, FIXTURE_LAYERS_HASH, False)
-    with tempfile.TemporaryDirectory(prefix="mtp-fixture-") as scratch, _cache_dir(Path(scratch)):
-        with mock.patch.object(osm, "fetch_streets", fake_streets), mock.patch.object(osm, "fetch_features", fake_features):
-            bundle = prepare.prepare_render_data(VENICE_POINT, FIXTURE_DIST, layers)
-    return key, bundle
-
-
 def build_entries() -> dict[str, object]:
     """Cache key -> value of every fixture entry, built from the committed inputs."""
-    streets = _build_streets()
-    prepared_key, bundle = _build_prepared(streets)
     return {
         pickle_cache._coords_key(CITY, COUNTRY): COORDS_VALUE,
-        pickle_cache._streets_key(VENICE_POINT, FIXTURE_DIST): streets,
-        prepared_key: bundle,
+        pickle_cache._streets_key(VENICE_POINT, FIXTURE_DIST): _build_streets(),
     }
 
 

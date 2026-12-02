@@ -107,15 +107,5 @@ def test_street_network_entry(fixture_cache: Path, expected: dict[str, object]) 
     assert int(got.edge_offsets[-1]) == len(got.edge_coords)
 
 
-def test_prepared_entry(fixture_cache: Path, expected: dict[str, object]) -> None:
-    key = next(k for k in expected if k.startswith(pickle_cache.PREPARED_CACHE_VERSION))
-    got: Any = pickle_cache.cache_get(key)
-    assert set(got) == {"road_coords", "road_offsets", "road_classes", "road_twins", "polygons", "lines", "crs"}
-    assert len(got["road_classes"]) > 0
-    assert int(got["road_offsets"][-1]) == len(got["road_coords"])
-    assert all(v is None for v in got["polygons"].values())
-    assert all(v is None for v in got["lines"].values())
-
-
 def test_fixture_stays_small() -> None:
     assert sum(p.stat().st_size for p in FIXTURE_DIR.iterdir()) < 200_000

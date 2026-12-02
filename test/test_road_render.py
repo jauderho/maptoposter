@@ -13,6 +13,7 @@ from matplotlib.path import Path as MplPath
 from numpy.typing import NDArray
 from pyproj import Transformer
 
+from maptoposter import bundle
 from maptoposter import cache as pickle_cache
 from maptoposter import config
 from maptoposter import layers as layers_lib
@@ -454,7 +455,7 @@ def test_render_poster_road_twins(tmp_path: Path) -> None:
     assert dropped == render("no_twins", [street, oneway], "drop")
 
 
-# --- prepared_v4 bundle ---
+# --- prepared_v5 bundle ---
 
 
 def _random_network(seed: int) -> tuple[list[NDArray[np.float64]], list[str]]:
@@ -474,16 +475,16 @@ def _random_network(seed: int) -> tuple[list[NDArray[np.float64]], list[str]]:
     return segments, classes
 
 
-def test_prepared_v4_bundle_round_trip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_prepared_v5_bundle_round_trip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(config, "CACHE_DIR", tmp_path)
     prepared = _prepared(*_random_network(5))
-    pickle_cache.cache_set("prepared_v4_test", prepared)
-    loaded = pickle_cache.cache_get("prepared_v4_test")
+    bundle.store_prepared("prepared_v5_test", prepared)
+    loaded = bundle.load_prepared("prepared_v5_test")
     assert isinstance(loaded, dict) and loaded.keys() == prepared.keys()
     for key in ("road_coords", "road_offsets", "road_classes", "road_twins"):
         assert loaded[key].dtype == prepared[key].dtype and np.array_equal(loaded[key], prepared[key]), key
-    assert pickle_cache.PREPARED_CACHE_VERSION == "prepared_v4"
-    assert pickle_cache._prepared_key((1.0, 2.0), 3.0, "h", False).startswith("prepared_v4_")
+    assert pickle_cache.PREPARED_CACHE_VERSION == "prepared_v5"
+    assert pickle_cache._prepared_key((1.0, 2.0), 3.0, "h", False).startswith("prepared_v5_")
 
 
 @pytest.mark.parametrize("road_render", roads.ROAD_RENDER_MODES)

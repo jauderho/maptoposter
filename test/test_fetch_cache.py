@@ -126,7 +126,7 @@ def test_success_is_cached(monkeypatch: pytest.MonkeyPatch, cache_dir: Path) -> 
 
 
 def _prepared_files(cache_dir: Path) -> list[Path]:
-    return sorted(cache_dir.glob(f"{pickle_cache.PREPARED_CACHE_VERSION}_*.pkl"))
+    return sorted(cache_dir.glob(f"{pickle_cache.PREPARED_CACHE_VERSION}_*.mtpb"))
 
 
 def _patch_prepare_inputs(monkeypatch: pytest.MonkeyPatch, failed: set[str]) -> None:

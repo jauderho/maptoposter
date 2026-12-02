@@ -132,7 +132,7 @@ def load_layers_config() -> LayersConfig:
 def _layers_config_hash(layers_config: Mapping[str, object]) -> str:
     """
     Short stable hash of the layers config, used in the prepared cache key so
-    editing layers.json invalidates prepared_v4 bundles built from the old config.
+    editing layers.json invalidates prepared bundles built from the old config.
     """
     canonical = json.dumps(layers_config, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:8]

@@ -17,7 +17,7 @@ Rendering pipeline (for performance):
                                extraction, road classification and reverse twin flags as
                                flat road arrays, polygon layers converted to matplotlib
                                Path objects, line layers converted to Nx2 coordinate
-                               arrays), cached as a single "prepared_v4" bundle
+                               arrays), cached as a single "prepared_v5" bundle file
                                (keyed in part by a hash of layers.json) so warm runs skip
                                networkx/osmnx/geopandas work entirely.
   3. render_poster()        - pure matplotlib rendering (one PathCollection per road
@@ -166,6 +166,7 @@ from maptoposter.cache import (
     _features_key,
     _graph_key,
     _prepared_key,
+    _prepared_path,
     _streets_key,
     cache_get,
 )
@@ -346,7 +347,7 @@ def _dry_run_report(
     else:
         logger.info("Coordinates: %s, %s", point[0], point[1])
         prepared_key = _prepared_key(point, compensated_dist, layers_hash, args.ocean)
-        prepared_state = _cache_state(prepared_key)
+        prepared_state = "cached" if Path(_prepared_path(prepared_key)).exists() else "missing"
         logger.info("Prepared bundle: %s (%s)", prepared_state, _cache_kind(prepared_key))
         # fetch_streets reads either key; a legacy graph pickle needs no download.
         streets_keys = (_streets_key(point, compensated_dist), _graph_key(point, compensated_dist))
@@ -1046,7 +1047,7 @@ Examples:
             dpi=args.dpi,
         )
 
-        if args.all_themes and not Path(_cache_path(prepared_key)).exists():
+        if args.all_themes and not Path(_prepared_path(prepared_key)).exists():
             # Workers load the bundle from the cache file, which is not written
             # when a layer fetch failed (or the cache write failed). Render from
             # the in-memory bundle in this process instead.
