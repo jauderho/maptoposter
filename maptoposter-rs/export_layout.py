@@ -12,7 +12,7 @@ export_scene.py):
 Everything after `--` goes to the maptoposter CLI unchanged. One theme and
 PNG output; the poster must be one the native renderer draws
 (render.native_poster.ineligible_reason: opaque theme background,
---road-render combined, no --gpx, a cached prepared bundle). The
+--road-render combined, a cached prepared bundle). The
 script does not use the network itself; for an offline run use a warm
 CACHE_DIR (and a network block). It writes no poster.
 

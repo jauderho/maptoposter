@@ -80,11 +80,11 @@ horizontal or vertical LINETO segments).
 ## Not supported (matplotlib draws the poster)
 
 `native_poster.ineligible_reason` sends these posters to matplotlib before
-any capture: SVG and PDF, `--road-render separate`, `--gpx`, a
-non-opaque theme background, data that is not in a bundle file. The capture
+any capture: SVG and PDF, `--road-render separate`, a non-opaque theme background, data that is not in a bundle file. The capture
 refuses (UnsupportedDrawError: matplotlib draws the poster) dashed lines,
 hatches, clip paths, curves after the map, per-path styles inside a
-collection (the `--topo` contours excepted: a PATH extra record per
-path), a collection that is not a map layer of the bundle or the contours,
+collection (the `--topo` contours and the `--gpx` routes excepted: a
+PATH extra record per path), a collection that is not a map layer of the
+bundle, the contours or the routes,
 images other than the fades and the hillshade, mathtext and
 rotated text. `export_layout.py` exits 1 for all of them.

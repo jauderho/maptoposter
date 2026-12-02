@@ -26,6 +26,7 @@ from matplotlib.backends.backend_agg import RendererAgg
 from matplotlib.collections import LineCollection
 from matplotlib.contour import ContourSet
 from matplotlib.figure import Figure
+from numpy.typing import NDArray
 from pyproj import Transformer
 from shapely.geometry import LineString
 
@@ -166,7 +167,6 @@ def _noop_render(*_args: object) -> None:
         ({"output_format": "svg"}, "format svg"),
         ({"output_format": "pdf"}, "format pdf"),
         ({"road_render": "separate"}, "--road-render separate"),
-        ({"routes": [np.zeros((2, 2))]}, "--gpx"),
     ],
 )
 def test_unsupported_options_are_ineligible(
@@ -323,6 +323,56 @@ def test_topo_capture_puts_the_hillshade_below_the_map_layers(native: ModuleType
     assert all(kind == "polygons" for kind in kinds[2:first_road])
     # Everything after the map (fades, text, divider) stays after every layer.
     assert at[-1] == len(layers)
+
+
+def _route(points: int, lat_span: float, lon_span: float, phase: float = 0.0) -> NDArray[np.float64]:
+    """A wavy (lat, lon) route of points points around POINT; spans in degrees."""
+    t = np.linspace(-1.0, 1.0, points)
+    return np.column_stack((POINT[0] + lat_span * t, POINT[1] + lon_span * np.sin(3.0 * t + phase)))
+
+
+def test_gpx_is_eligible(venice: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_extension(monkeypatch, _noop_render)
+    prepared, theme = _prepared_with(str(venice["bundle"])), theme_lib.load_theme("noir")
+    assert native_poster.ineligible_reason(prepared, theme, _options(venice, routes=[_route(50, 0.004, 0.004)])) is None
+
+
+@pytest.mark.parametrize(
+    ("theme", "routes", "changes"),
+    [
+        ("noir", [_route(200, 0.004, 0.004)], {}),
+        # Two routes, one far past the map edge (clipped), at 150 dpi.
+        ("terracotta", [_route(200, 0.004, 0.004), _route(300, 0.05, 0.05, 1.0)], {"dpi": 150}),
+        # One point (Agg draws nothing) and two points.
+        ("blueprint", [_route(1, 0.0, 0.0), _route(2, 0.003, 0.0)], {}),
+        # With --topo: the routes are drawn after the contours and the map.
+        ("noir", [_route(120, 0.004, 0.002)], {"topo": True}),
+    ],
+    ids=["one-route", "two-routes-clipped-150dpi", "one-and-two-points", "with-topo"],
+)
+def test_native_gpx_poster_is_byte_identical(
+    native: ModuleType, venice: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture, theme: str, routes: list[NDArray[np.float64]], changes: dict[str, Any],
+) -> None:
+    if changes.pop("topo", False):
+        changes["terrain_grid"] = _terrain(venice)
+    native_bytes, matplotlib_bytes, log = _render_both(venice, tmp_path, monkeypatch, caplog, theme, routes=routes, **changes)
+    assert "Native render: " in log and "map layers" in log, log
+    assert native_bytes == matplotlib_bytes
+
+
+def test_gpx_capture_puts_the_routes_after_the_map_and_before_the_fades(native: ModuleType, venice: dict[str, Any]) -> None:
+    """One PATH record per route, after every map layer and before the first FADE record."""
+    routes = [_route(100, 0.004, 0.004), _route(80, 0.003, 0.002, 0.5)]
+    fig, native_map = _figure(venice, routes=routes)
+    capture = native_poster.capture(fig, "#000000", 100, native_map)
+    layers = _layers(capture)
+    tags = _record_tags(capture.extras)
+    at = capture.layout["extras_at"]
+    assert isinstance(at, list) and len(tags) == len(at)
+    first_fade = tags.index(3)
+    assert tags[first_fade - len(routes):first_fade] == [1] * len(routes)
+    assert all(a == len(layers) for a in at[first_fade - len(routes):])
 
 
 def test_unsupported_contours_fall_back_quietly(

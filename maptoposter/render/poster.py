@@ -166,7 +166,11 @@ def render_poster(prepared: PreparedData, theme: Theme, output_file: str, option
 
     # Layer 2c: --gpx routes
     if options.routes:
-        _add_route_artists(ax, options.routes, prepared["crs"], theme, scale_factor, crop_xlim, crop_ylim, svg_gid("route", "Route"))
+        route_artist = _add_route_artists(
+            ax, options.routes, prepared["crs"], theme, scale_factor, crop_xlim, crop_ylim, svg_gid("route", "Route")
+        )
+        if native is not None:
+            native.add_path_records(route_artist)
 
     # Layer 3: Gradients (Top and Bottom)
     _add_fade_artists(ax, theme, svg_gid)

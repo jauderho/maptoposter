@@ -31,9 +31,9 @@ def _add_route_artists(
     xlim: tuple[float, float],
     ylim: tuple[float, float],
     gid: str | None = None,
-) -> None:
+) -> LineCollection:
     """
-    Add the --gpx routes ((lat, lon) arrays from load_gpx) as one LineCollection at ROUTE_ZORDER.
+    Add the --gpx routes ((lat, lon) arrays from load_gpx) as one LineCollection at ROUTE_ZORDER; returns it.
 
     Color: theme "route", else theme "text". Logs a warning when no route point
     is inside xlim/ylim (the map area); the routes are still drawn.
@@ -47,15 +47,14 @@ def _add_route_artists(
     if not inside.any():
         logger.warning("⚠ No GPX route point is inside the map area; check the map center and --distance.")
     segments = np.split(np.column_stack((x, y)), np.cumsum([len(route) for route in routes])[:-1])
-    ax.add_collection(
-        LineCollection(
-            segments,
-            colors=theme.get("route") or theme["text"],
-            linewidths=ROUTE_LINEWIDTH * scale_factor,
-            capstyle="round",
-            joinstyle="round",
-            zorder=ROUTE_ZORDER,
-            gid=gid,
-        ),
-        autolim=False,
+    collection = LineCollection(
+        segments,
+        colors=theme.get("route") or theme["text"],
+        linewidths=ROUTE_LINEWIDTH * scale_factor,
+        capstyle="round",
+        joinstyle="round",
+        zorder=ROUTE_ZORDER,
+        gid=gid,
     )
+    ax.add_collection(collection, autolim=False)
+    return collection

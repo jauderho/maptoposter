@@ -14,10 +14,10 @@ pixel buffer, which keeps every drawing call in order:
   style; Rust rebuilds the paths from the bundle file (memory-mapped);
 - everything else becomes the extra records, a scene in the
   maptoposter-rs/FORMAT.md layout: the --topo hillshade (HillshadeBlend),
-  the --topo contours (one PATH record per contour path), the fades
-  (fades.FadeBlend), the glyph bitmaps of each text (matplotlib's own
-  FreeType rendering in RendererAgg.draw_text) and the other paths (the
-  divider), cleaned by matplotlib's Path.cleaned (the C++ code of Agg's
+  the --topo contours (one PATH record per contour path), the --gpx
+  routes (one PATH record per route), the fades (fades.FadeBlend), the
+  glyph bitmaps of each text (matplotlib's own FreeType rendering in
+  RendererAgg.draw_text) and the other paths (the divider), cleaned by matplotlib's Path.cleaned (the C++ code of Agg's
   draw_path). The layout's extras_at keeps the order: for each extra
   record, the map layers drawn before it (the hillshade is drawn after the
   backgrounds, the contours after the polygon layers).
@@ -197,7 +197,7 @@ class NativeMap:
     bundle_path: str
     fill_paths: Callable[[], None] = _nothing_to_fill
     layers: dict[int, MapLayer] = field(default_factory=dict)
-    # Other collections (the --topo contours), drawn as PATH extra records, one per path.
+    # Other collections (the --topo contours, the --gpx routes), drawn as PATH extra records, one per path.
     path_records: set[int] = field(default_factory=set)
     # The collections, kept alive so that their ids stay unique.
     _artists: list[Collection] = field(default_factory=list)
@@ -225,8 +225,6 @@ def ineligible_reason(prepared: PreparedData, theme: Theme, options: RenderOptio
         return "theme background is not opaque"
     if options.road_render != "combined":
         return f"--road-render {options.road_render}"
-    if options.routes:
-        return "--gpx"
     bundle_path = prepared.get("bundle_path")
     if bundle_path is None:
         return "the prepared data is not in a bundle file (not cached)"
