@@ -142,15 +142,54 @@ pub fn prepare_records<'a>(
     mode: TextMode,
     raster: Raster,
 ) -> Result<Vec<Op<'a>>> {
-    let ops: Vec<Vec<Op<'a>>> = records
+    let ops = prepare_each(records, width, height, fonts, mode, raster)?;
+    Ok(ops.into_iter().flatten().collect())
+}
+
+/// The operations of each of `records`, in order (as `prepare_records`, not joined).
+pub fn prepare_each<'a>(
+    records: &'a [Record<'a>],
+    width: u32,
+    height: u32,
+    fonts: &Fonts,
+    mode: TextMode,
+    raster: Raster,
+) -> Result<Vec<Vec<Op<'a>>>> {
+    records
         .par_iter()
         .enumerate()
         .map(|(i, record)| {
             record_ops([width, height], record, fonts, mode, raster)
                 .with_context(|| format!("record {i}"))
         })
-        .collect::<Result<_>>()?;
-    Ok(ops.into_iter().flatten().collect())
+        .collect()
+}
+
+/// The fill and stroke operations of a PATH record on a `width` x `height`
+/// canvas. They do not borrow the record.
+pub fn path_ops<'b>(p: &PathRecord<'_>, width: u32, height: u32, raster: Raster) -> Vec<Op<'b>> {
+    let mut ops = Vec::new();
+    let clip = clip_box(p.clip, width, height, ClipKind::Geometry);
+    if let Some(fill) = p.fill {
+        let mut b = ShapeBuilder::new(color8(fill), p.antialiased, clip, raster);
+        fill_polygons(p, &mut b);
+        if let Some(shape) = b.finish() {
+            ops.push(Op {
+                kind: OpKind::Fill(shape),
+                text: false,
+            });
+        }
+    }
+    if let Some(stroke) = p.stroke
+        && p.stroke_width > 0.0
+        && let Some(shape) = stroke_shape(p, color8(stroke), clip, raster)
+    {
+        ops.push(Op {
+            kind: OpKind::Fill(shape),
+            text: false,
+        });
+    }
+    ops
 }
 
 fn record_ops<'a>(
@@ -162,28 +201,7 @@ fn record_ops<'a>(
 ) -> Result<Vec<Op<'a>>> {
     let mut ops = Vec::new();
     match record {
-        Record::Path(p) => {
-            let clip = clip_box(p.clip, w, h, ClipKind::Geometry);
-            if let Some(fill) = p.fill {
-                let mut b = ShapeBuilder::new(color8(fill), p.antialiased, clip, raster);
-                fill_polygons(p, &mut b);
-                if let Some(shape) = b.finish() {
-                    ops.push(Op {
-                        kind: OpKind::Fill(shape),
-                        text: false,
-                    });
-                }
-            }
-            if let Some(stroke) = p.stroke
-                && p.stroke_width > 0.0
-                && let Some(shape) = stroke_shape(p, color8(stroke), clip, raster)
-            {
-                ops.push(Op {
-                    kind: OpKind::Fill(shape),
-                    text: false,
-                });
-            }
-        }
+        Record::Path(p) => ops = path_ops(p, w, h, raster),
         Record::Fade(f) => ops.push(Op {
             kind: OpKind::Fade(f),
             text: false,

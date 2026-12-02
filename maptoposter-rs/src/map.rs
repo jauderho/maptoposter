@@ -272,6 +272,16 @@ fn has_codes(geometry: &Geometry) -> bool {
 
 /// The map paths of every layer, in draw order (paths cleaned in parallel).
 pub fn build(bundle: &Bundle, layout: &Layout) -> Result<Vec<MapPath>, MapError> {
+    build_each(bundle, layout, |path| path)
+}
+
+/// `each` of every map path, in draw order: each path is cleaned and handed
+/// to `each` in one parallel job, so the cleaned paths need not all be kept.
+pub fn build_each<T: Send>(
+    bundle: &Bundle,
+    layout: &Layout,
+    each: impl Fn(MapPath) -> T + Sync,
+) -> Result<Vec<T>, MapError> {
     let canvas = [f64::from(layout.width), f64::from(layout.height)];
     let mut jobs = Vec::new();
     for (index, layer) in layout.layers.iter().enumerate() {
@@ -304,7 +314,7 @@ pub fn build(bundle: &Bundle, layout: &Layout) -> Result<Vec<MapPath>, MapError>
                     label: layer.label.clone(),
                     source,
                 })?;
-            Ok(MapPath {
+            Ok(each(MapPath {
                 layer: index,
                 fill: layer.fill,
                 stroke: stroke.color,
@@ -323,7 +333,7 @@ pub fn build(bundle: &Bundle, layout: &Layout) -> Result<Vec<MapPath>, MapError>
                 clip: layer.clip_rect,
                 xy: out_xy,
                 codes: out_codes,
-            })
+            }))
         })
         .collect()
 }

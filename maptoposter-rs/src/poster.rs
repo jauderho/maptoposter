@@ -15,9 +15,9 @@ use crate::geom::Raster;
 use crate::layout::{Layout, LayoutError};
 use crate::map::{self, MapError};
 use crate::png::{self, PngError};
-use crate::prepare::{self, Fonts, TextMode};
+use crate::prepare::{self, Fonts, Op, TextMode};
 use crate::render::{self, RenderError};
-use crate::scene::{self, Record};
+use crate::scene;
 
 /// How to render and encode a poster.
 #[derive(Clone, Copy, Debug)]
@@ -79,32 +79,34 @@ impl PosterError {
     }
 }
 
-/// The map paths and the extra records in draw order: each extra record
-/// after the paths of the first `extras_at[i]` layers (all of them without
-/// `extras_at`).
-fn draw_order<'a>(
-    paths: &'a [map::MapPath],
-    extras: Vec<Record<'a>>,
-    layout: &Layout,
-) -> Result<Vec<Record<'a>>, PosterError> {
-    let layers = layout.layers.len();
-    let at: Vec<usize> = match &layout.extras_at {
-        Some(at) if at.len() != extras.len() => {
-            return Err(PosterError::ExtrasCount(at.len(), extras.len()));
-        }
-        Some(at) => at.clone(),
-        None => vec![layers; extras.len()],
-    };
-    let mut records = Vec::with_capacity(paths.len() + extras.len());
-    let mut extras = extras.into_iter().zip(at).peekable();
-    for path in paths {
-        while let Some((record, _)) = extras.next_if(|&(_, at)| at <= path.layer) {
-            records.push(record);
-        }
-        records.push(Record::Path(path.record()));
+/// For each of `count` extra records, the map layers drawn before it
+/// (`extras_at`; all of them without it).
+fn extras_at(layout: &Layout, count: usize) -> Result<Vec<usize>, PosterError> {
+    match &layout.extras_at {
+        Some(at) if at.len() != count => Err(PosterError::ExtrasCount(at.len(), count)),
+        Some(at) => Ok(at.clone()),
+        None => Ok(vec![layout.layers.len(); count]),
     }
-    records.extend(extras.map(|(record, _)| record));
-    Ok(records)
+}
+
+/// The operations of the map paths (layer, operations of one path, in draw
+/// order) and of the extra records in draw order: each extra record after
+/// the paths of the first `at[i]` layers.
+fn draw_order<'a>(
+    paths: Vec<(usize, Vec<Op<'a>>)>,
+    extras: Vec<Vec<Op<'a>>>,
+    at: Vec<usize>,
+) -> Vec<Op<'a>> {
+    let mut ops = Vec::with_capacity(paths.len() + extras.len());
+    let mut extras = extras.into_iter().zip(at).peekable();
+    for (layer, path) in paths {
+        while let Some((record, _)) = extras.next_if(|&(_, at)| at <= layer) {
+            ops.extend(record);
+        }
+        ops.extend(path);
+    }
+    ops.extend(extras.flat_map(|(record, _)| record));
+    ops
 }
 
 /// The straight-alpha RGBA pixels of the poster: map and extra records.
@@ -123,19 +125,28 @@ fn render_rgba(
             layout.height,
         ));
     }
+    let at = extras_at(layout, scene.records.len())?;
     let fonts = Fonts::load(&scene, TextMode::Bitmaps).map_err(PosterError::Prepare)?;
-    let paths = map::build(bundle, layout)?;
-    let records = draw_order(&paths, scene.records, layout)?;
-    let ops = prepare::prepare_records(
-        &records,
-        layout.width,
-        layout.height,
+    let (width, height) = (layout.width, layout.height);
+    // Each map path is prepared in the job that cleans it: the cleaned paths
+    // (one per road edge with --road-render separate) are not all kept.
+    let paths = map::build_each(bundle, layout, |path| {
+        (
+            path.layer,
+            prepare::path_ops(&path.record(), width, height, Raster::Agg),
+        )
+    })?;
+    let extra_ops = prepare::prepare_each(
+        &scene.records,
+        width,
+        height,
         &fonts,
         TextMode::Bitmaps,
         Raster::Agg,
     )
     .map_err(PosterError::Prepare)?;
-    let (rgba, _) = render::render(&ops, layout.width, layout.height, bands, Raster::Agg)?;
+    let ops = draw_order(paths, extra_ops, at);
+    let (rgba, _) = render::render(&ops, width, height, bands, Raster::Agg)?;
     Ok(rgba)
 }
 
