@@ -244,6 +244,10 @@ def read_table(buf: mmap.mmap | bytes) -> tuple[list[ArrayEntry], object]:
         meta = json.loads(bytes(buf[meta_offset:data_start]).decode())
     except (ValueError, RecursionError) as e:  # UnicodeDecodeError and JSONDecodeError are ValueErrors
         raise BundleError(f"bad metadata: {e}") from e
+    # The metadata is a JSON object (BUNDLE_FORMAT.md). Deep nesting raises
+    # RecursionError only where the C stack is small, so check the type too.
+    if not isinstance(meta, dict):
+        raise BundleError(f"bad metadata: a JSON {type(meta).__name__}, expected an object")
     entries: list[ArrayEntry] = []
     seen: set[str] = set()
     for i in range(count):

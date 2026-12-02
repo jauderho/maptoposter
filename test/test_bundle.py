@@ -9,6 +9,7 @@ import logging
 import pickle
 import socket
 import struct
+import threading
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -333,14 +334,45 @@ def test_invalid_file_is_a_miss_and_is_rebuilt(
     _corrupt_and_check_rebuild(venice, CORRUPTIONS[name], caplog)
 
 
-def test_deeply_nested_metadata_is_rejected() -> None:
-    meta = b"[" * 100_000 + b"]" * 100_000
+def _metadata_only(meta: bytes) -> bytes:
+    """A bundle with no arrays and the given metadata bytes."""
     header = struct.pack(
         "<8sIIQIIQQQQQQ", bundle.MAGIC, bundle.FORMAT_VERSION, bundle.HEADER_SIZE, bundle.LAYOUT_FINGERPRINT, 0, 0,
         bundle.HEADER_SIZE, bundle.HEADER_SIZE, 0, bundle.HEADER_SIZE, len(meta), bundle.HEADER_SIZE + len(meta),
     )
-    with pytest.raises(bundle.BundleError, match="bad metadata"):
-        bundle.read_table(header + meta)
+    return header + meta
+
+
+@pytest.mark.parametrize("stack_mib", [0, 512], ids=["default-stack", "large-stack"])
+def test_deeply_nested_metadata_is_rejected(stack_mib: int) -> None:
+    """Rejected whether json.loads hits the C stack limit (RecursionError) or parses it (a large stack, as on Linux)."""
+    data = _metadata_only(b"[" * 100_000 + b"]" * 100_000)
+    errors: list[BaseException] = []
+
+    def read() -> None:
+        try:
+            bundle.read_table(data)
+        except BaseException as e:  # noqa: BLE001 - checked below, in the test thread.
+            errors.append(e)
+
+    if stack_mib:
+        previous = threading.stack_size(stack_mib * 1024 * 1024)
+        try:
+            thread = threading.Thread(target=read)
+            thread.start()
+        finally:
+            threading.stack_size(previous)
+        thread.join()
+    else:
+        read()
+    assert len(errors) == 1 and isinstance(errors[0], bundle.BundleError), errors
+    assert "bad metadata" in str(errors[0])
+
+
+@pytest.mark.parametrize("meta", [b"[]", b"1", b'"x"', b"null"])
+def test_metadata_that_is_not_an_object_is_rejected(meta: bytes) -> None:
+    with pytest.raises(bundle.BundleError, match="bad metadata: a JSON .*, expected an object"):
+        bundle.read_table(_metadata_only(meta))
 
 
 def test_empty_file_is_a_miss(venice: dict[str, Any], caplog: pytest.LogCaptureFixture) -> None:
