@@ -6,7 +6,7 @@
 //!              [--raster skia|agg] [--verbose]
 //!   mtp-render bundle-info BUNDLE.mtpb
 //!   mtp-render check-bundle BUNDLE.mtpb LAYOUT.json SCENE_DIR [--threads N]
-//!   mtp-render from-bundle BUNDLE.mtpb LAYOUT.json SCENE_DIR OUT.png [--threads N]
+//!   mtp-render from-bundle BUNDLE.mtpb LAYOUT.json EXTRAS.bin OUT.png [--threads N]
 //!              [--bands N] [--verbose]
 //!
 //!   SCENE_DIR          directory with scene.bin (export_scene.py output)
@@ -28,8 +28,11 @@
 //!                      (LAYOUT.md, export_layout.py) and compare them with the
 //!                      first records of the recorded scene: same count, codes and
 //!                      styles, vertices within 1e-9 px; exit 1 on a difference
-//!   from-bundle        render the map records built from the bundle, then the
-//!                      scene's other records (fades, glyph bitmaps), with Agg
+//!   from-bundle        render the poster as maptoposter's native extension does
+//!                      (poster.rs): the map records built from the bundle, then
+//!                      the extra records (fades, glyph bitmaps, other paths) of
+//!                      EXTRAS.bin, a scene file; export_layout.py writes LAYOUT.json
+//!                      and EXTRAS.bin
 //!
 //! Relative font paths in the scene are read from the working directory, else
 //! from the repository root.
@@ -55,7 +58,7 @@ struct Args {
     verbose: bool,
 }
 
-const USAGE: &str = "usage: mtp-render SCENE_DIR OUT.png [--threads N] [--bands N] [--text shaped|bitmaps] [--raster skia|agg] [--verbose]\n       mtp-render bundle-info BUNDLE.mtpb\n       mtp-render check-bundle BUNDLE.mtpb LAYOUT.json SCENE_DIR [--threads N]\n       mtp-render from-bundle BUNDLE.mtpb LAYOUT.json SCENE_DIR OUT.png [--threads N] [--bands N] [--verbose]";
+const USAGE: &str = "usage: mtp-render SCENE_DIR OUT.png [--threads N] [--bands N] [--text shaped|bitmaps] [--raster skia|agg] [--verbose]\n       mtp-render bundle-info BUNDLE.mtpb\n       mtp-render check-bundle BUNDLE.mtpb LAYOUT.json SCENE_DIR [--threads N]\n       mtp-render from-bundle BUNDLE.mtpb LAYOUT.json EXTRAS.bin OUT.png [--threads N] [--bands N] [--verbose]";
 
 fn parse_args() -> Result<Args> {
     let mut positional = Vec::new();
@@ -195,13 +198,13 @@ fn bundle_command(command: &str, args: impl Iterator<Item = String>) -> Result<(
         }
         return Ok(());
     }
-    let [bundle, layout, scene_dir, out]: [PathBuf; 4] = positional
+    let [bundle, layout, extras, out]: [PathBuf; 4] = positional
         .try_into()
-        .map_err(|_| anyhow::anyhow!("expected BUNDLE LAYOUT SCENE_DIR OUT.png\n{USAGE}"))?;
+        .map_err(|_| anyhow::anyhow!("expected BUNDLE LAYOUT EXTRAS OUT.png\n{USAGE}"))?;
     from_bundle::render_png(&from_bundle::RenderArgs {
         bundle,
         layout,
-        scene_dir,
+        extras,
         out,
         threads,
         bands,
@@ -242,7 +245,7 @@ fn main() -> Result<()> {
 
     let t = Instant::now();
     let parts = png::encode(&rgba, scene.width, scene.height, args.threads)?;
-    let bytes = png::file_bytes(&parts, scene.width, scene.height, scene.dpi)?;
+    let bytes = png::file_bytes(&parts, scene.width, scene.height, f64::from(scene.dpi))?;
     let encode_time = t.elapsed();
 
     let t = Instant::now();

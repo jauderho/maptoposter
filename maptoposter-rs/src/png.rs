@@ -1,6 +1,9 @@
-//! PNG file: 8-bit RGB, pHYs at the dpi, the IDAT parts of `idat::encode`
-//! (the encoder that the Python extension in native/ also uses), IEND.
-//! The chunks are those of maptoposter/render/png.py (without its tEXt chunk).
+//! PNG file: 8-bit RGB, an optional tEXt "Software" chunk, pHYs at the dpi,
+//! the IDAT parts of `idat::encode` (the encoder that the Python extension in
+//! native/ also uses), IEND. The chunks are those of
+//! maptoposter/render/png.py, in the same order.
+
+use std::io::Write;
 
 use thiserror::Error;
 
@@ -19,15 +22,17 @@ pub enum PngError {
     Encoder(IdatError),
     #[error("PNG chunk of {0} bytes is too large")]
     ChunkTooLarge(usize),
+    #[error("cannot write the PNG file: {0}")]
+    Io(#[from] std::io::Error),
 }
 
-fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) -> Result<(), PngError> {
+fn chunk(out: &mut impl Write, kind: &[u8; 4], data: &[u8]) -> Result<(), PngError> {
     let len = u32::try_from(data.len()).map_err(|_| PngError::ChunkTooLarge(data.len()))?;
-    out.extend_from_slice(&len.to_be_bytes());
-    out.extend_from_slice(kind);
-    out.extend_from_slice(data);
+    out.write_all(&len.to_be_bytes())?;
+    out.write_all(kind)?;
+    out.write_all(data)?;
     let crc = zlib_rs::crc32::crc32(zlib_rs::crc32::crc32(0, kind), data);
-    out.extend_from_slice(&crc.to_be_bytes());
+    out.write_all(&crc.to_be_bytes())?;
     Ok(())
 }
 
@@ -52,27 +57,44 @@ pub fn file_bytes(
     parts: &[Vec<u8>],
     width: u32,
     height: u32,
-    dpi: f32,
+    dpi: f64,
 ) -> Result<Vec<u8>, PngError> {
     let mut out = Vec::with_capacity(parts.iter().map(|p| p.len() + 12).sum::<usize>() + 64);
-    out.extend_from_slice(SIGNATURE);
+    write(&mut out, parts, width, height, dpi, None)?;
+    Ok(out)
+}
+
+/// Write the PNG file around the IDAT parts. `software`: the text of a tEXt
+/// chunk with the keyword "Software" (Latin-1 bytes), as png.py writes it.
+pub fn write(
+    out: &mut impl Write,
+    parts: &[Vec<u8>],
+    width: u32,
+    height: u32,
+    dpi: f64,
+    software: Option<&[u8]>,
+) -> Result<(), PngError> {
+    out.write_all(SIGNATURE)?;
     let mut ihdr = Vec::with_capacity(13);
     ihdr.extend_from_slice(&width.to_be_bytes());
     ihdr.extend_from_slice(&height.to_be_bytes());
     ihdr.extend_from_slice(&[8, 2, 0, 0, 0]); // 8-bit RGB, deflate, adaptive filters, no interlace.
-    chunk(&mut out, b"IHDR", &ihdr)?;
+    chunk(out, b"IHDR", &ihdr)?;
+    if let Some(text) = software {
+        chunk(out, b"tEXt", &[b"Software\0", text].concat())?;
+    }
     // Same rounding as Pillow's (and png.py's) pHYs chunk; unit 1: per meter.
-    let ppm = (f64::from(dpi) / 0.0254 + 0.5) as u32;
+    let ppm = (dpi / 0.0254 + 0.5) as u32;
     let mut phys = Vec::with_capacity(9);
     phys.extend_from_slice(&ppm.to_be_bytes());
     phys.extend_from_slice(&ppm.to_be_bytes());
     phys.push(1);
-    chunk(&mut out, b"pHYs", &phys)?;
+    chunk(out, b"pHYs", &phys)?;
     for part in parts {
-        chunk(&mut out, b"IDAT", part)?;
+        chunk(out, b"IDAT", part)?;
     }
-    chunk(&mut out, b"IEND", &[])?;
-    Ok(out)
+    chunk(out, b"IEND", &[])?;
+    Ok(())
 }
 
 #[cfg(test)]

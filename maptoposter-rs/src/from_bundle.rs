@@ -1,19 +1,18 @@
 //! The `check-bundle` and `from-bundle` commands: the map part of the
 //! display list built from a prepared bundle and a layout (map.rs), checked
-//! against a recorded scene or rendered with the rest of a recorded scene.
+//! against a recorded scene, or the whole poster rendered with the extra
+//! records (poster.rs).
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 
 use mtp_render::bundle::Bundle;
-use mtp_render::geom::Raster;
 use mtp_render::layout::Layout;
-use mtp_render::map::{self, MapPath};
-use mtp_render::prepare::{self, Fonts, TextMode};
+use mtp_render::map;
+use mtp_render::poster::{self, PosterOptions};
 use mtp_render::scene::{self, Record};
-use mtp_render::{png, render};
 
 /// Largest vertex deviation (px) that `check-bundle` accepts.
 pub const MAX_VERTEX_DEVIATION: f64 = 1e-9;
@@ -161,89 +160,54 @@ pub fn check(bundle_path: &Path, layout_path: &Path, scene_dir: &Path) -> Result
 pub struct RenderArgs {
     pub bundle: PathBuf,
     pub layout: PathBuf,
-    pub scene_dir: PathBuf,
+    pub extras: PathBuf,
     pub out: PathBuf,
     pub threads: usize,
     pub bands: u32,
     pub verbose: bool,
 }
 
-/// `mtp-render from-bundle`: the map from the bundle, then the scene's
-/// records after its map part (fades, text), with Agg and glyph bitmaps.
+/// The text of the tEXt "Software" chunk: the layout's `png_software` (export_layout.py), Latin-1.
+fn png_software(layout_json: &str) -> Result<Option<Vec<u8>>> {
+    let value: serde_json::Value =
+        serde_json::from_str(layout_json).context("invalid layout JSON")?;
+    let Some(text) = value
+        .get("png_software")
+        .and_then(serde_json::Value::as_str)
+    else {
+        return Ok(None);
+    };
+    text.chars()
+        .map(|c| u8::try_from(u32::from(c)).ok())
+        .collect::<Option<Vec<u8>>>()
+        .map(Some)
+        .context("png_software is not Latin-1")
+}
+
+/// `mtp-render from-bundle`: the poster PNG as maptoposter's native extension
+/// renders it (poster.rs): the map from the bundle, then the extra records.
 pub fn render_png(args: &RenderArgs) -> Result<()> {
     let start = Instant::now();
-    let t = Instant::now();
-    let (bundle, layout) = open(&args.bundle, &args.layout)?;
-    let open_ms = ms(t);
-
-    let t = Instant::now();
-    let paths: Vec<MapPath> = map::build(&bundle, &layout)?;
-    let build_ms = ms(t);
-
-    let t = Instant::now();
-    let data = std::fs::read(args.scene_dir.join("scene.bin")).context("cannot read scene.bin")?;
-    let mut scene = scene::parse(&data).context("cannot parse scene.bin")?;
-    if scene.records.len() < paths.len()
-        || scene.records[..paths.len()]
-            .iter()
-            .any(|r| !matches!(r, Record::Path(_)))
-    {
-        bail!(
-            "the scene does not start with {} map PATH records",
-            paths.len()
-        );
-    }
-    let rest = scene.records.split_off(paths.len());
-    let records: Vec<Record<'_>> = paths
-        .iter()
-        .map(|p| Record::Path(p.record()))
-        .chain(rest)
-        .collect();
-    let scene_ms = ms(t);
-
-    let t = Instant::now();
-    let fonts = Fonts::load(&scene, TextMode::Bitmaps)?;
-    let ops = prepare::prepare_records(
-        &records,
-        layout.width,
-        layout.height,
-        &fonts,
-        TextMode::Bitmaps,
-        Raster::Agg,
-    )?;
-    let prepare_ms = ms(t);
-
-    let t = Instant::now();
-    let (rgba, _) = render::render(&ops, layout.width, layout.height, args.bands, Raster::Agg)?;
-    let raster_ms = ms(t);
-
-    let t = Instant::now();
-    let parts = png::encode(&rgba, layout.width, layout.height, args.threads)?;
-    let bytes = png::file_bytes(&parts, layout.width, layout.height, layout.dpi as f32)?;
-    let encode_ms = ms(t);
-    std::fs::write(&args.out, &bytes)
-        .with_context(|| format!("cannot write {}", args.out.display()))?;
-
+    let layout = std::fs::read_to_string(&args.layout)
+        .with_context(|| format!("cannot read {}", args.layout.display()))?;
+    let extras = std::fs::read(&args.extras)
+        .with_context(|| format!("cannot read {}", args.extras.display()))?;
+    let software = png_software(&layout)?;
+    let options = PosterOptions {
+        software: software.as_deref(),
+        threads: args.threads,
+        png_threads: args.threads,
+        bands: args.bands,
+    };
+    poster::render_png_file(&args.bundle, &layout, &extras, &options, &args.out)?;
     if args.verbose {
-        let vertices: usize = paths.iter().map(|p| p.codes.len()).sum();
         eprintln!(
-            "{}x{} @ {} dpi: {} layers, {} map records ({vertices} vertices) + {} scene records, {} threads, {} bands",
-            layout.width,
-            layout.height,
-            layout.dpi,
-            layout.layers.len(),
-            paths.len(),
-            records.len() - paths.len(),
+            "{}: {} threads, {} bands, {:.2} ms",
+            args.out.display(),
             args.threads,
-            args.bands
+            args.bands,
+            ms(start)
         );
-        eprintln!("open      {open_ms:8.2} ms  (bundle map, layout)");
-        eprintln!("build     {build_ms:8.2} ms  (map paths from the bundle)");
-        eprintln!("scene     {scene_ms:8.2} ms  (read the scene for fades and text)");
-        eprintln!("prepare   {prepare_ms:8.2} ms  (strokes, polygons)");
-        eprintln!("raster    {raster_ms:8.2} ms");
-        eprintln!("encode    {encode_ms:8.2} ms");
-        eprintln!("total     {:8.2} ms", ms(start));
     }
     Ok(())
 }

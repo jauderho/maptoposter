@@ -1,7 +1,8 @@
 //! maptoposter's renderer: the prepared bundle reader, the Agg rasterizer and
 //! stroker (pixel-identical to matplotlib's Agg), fades, glyph bitmaps, banded
-//! rendering and the PNG writer. The `mtp-render` binary and the `native/`
-//! Python extension both use this library.
+//! rendering and the PNG writer, and the whole poster PNG from a bundle
+//! (`poster`). The `mtp-render` binary and the `native/` Python extension
+//! both use this library.
 //!
 //! Cargo features (both on by default; the binary needs both):
 //!
@@ -18,6 +19,7 @@ pub mod idat;
 pub mod layout;
 pub mod map;
 pub mod png;
+pub mod poster;
 pub mod prepare;
 pub mod render;
 pub mod scene;
