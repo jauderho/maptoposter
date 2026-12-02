@@ -62,6 +62,7 @@ from numpy.typing import ArrayLike, NDArray
 from maptoposter.render import bands, png
 from maptoposter.render.fades import FadeBlend, FadeRecorder
 from maptoposter.render.native import native_module
+from maptoposter.render.roads import SEPARATE_ROADS
 from maptoposter.road_classes import ROAD_CLASSES
 
 if TYPE_CHECKING:
@@ -90,7 +91,8 @@ RENDER_MAX_THREADS = 4
 
 LAYOUT_FORMAT = "maptoposter-layout"
 # Version 2: extras_at (map layers drawn after extra records, LAYOUT.md).
-LAYOUT_VERSION = 2
+# Version 3: the roads_separate geometry (--road-render separate).
+LAYOUT_VERSION = 3
 
 # Scene file (maptoposter-rs/FORMAT.md): header, record header, record tags.
 _SCENE_MAGIC = b"MTPSCENE"
@@ -223,8 +225,6 @@ def ineligible_reason(prepared: PreparedData, theme: Theme, options: RenderOptio
         return f"format {options.output_format}"
     if mcolors.to_rgba(theme["bg"])[3] != 1.0:
         return "theme background is not opaque"
-    if options.road_render != "combined":
-        return f"--road-render {options.road_render}"
     bundle_path = prepared.get("bundle_path")
     if bundle_path is None:
         return "the prepared data is not in a bundle file (not cached)"
@@ -246,6 +246,8 @@ def native_map(
     The NativeMap of the collections that render_poster added (render.areas, render.roads, render.terrain).
 
     fill_paths gives stand-in road and line paths their real paths (NativeMap).
+    roads are (road class, collection) of --road-render combined, or
+    (SEPARATE_ROADS, collection) of --road-render separate.
     others (the --topo contours) are drawn from their own paths (PATH extra records).
     """
     bundle_path = prepared.get("bundle_path")
@@ -255,6 +257,10 @@ def native_map(
     for name, collection in polygons:
         native.add(collection, MapLayer(name, {"kind": "polygons", "layer": name}))
     for road_class, collection in roads:
+        if road_class == SEPARATE_ROADS:
+            # --road-render separate: one path per edge, with the style of its class.
+            native.add(collection, MapLayer("roads separate", {"kind": "roads_separate", "twins": road_twins}, paths=1))
+            continue
         native.add(collection, MapLayer(
             f"roads {road_class}",
             {"kind": "roads", "road_class": ROAD_CLASSES.index(road_class), "twins": road_twins},
@@ -541,8 +547,13 @@ class _CaptureRenderer(RendererAgg, FadeRecorder, HillshadeRecorder):
         aas = np.asarray(antialiaseds).ravel()
         if len(transforms):
             raise UnsupportedDrawError("per-path transforms are not supported")
-        for name, rows in (("offsets", offset_xy), ("face colors", faces), ("edge colors", edges),
-                           ("line widths", widths), ("antialiasing", aas)):
+        geometry = layer.geometry
+        uniform: list[tuple[str, NDArray[np.generic]]] = [("offsets", offset_xy), ("face colors", faces), ("antialiasing", aas)]
+        if geometry["kind"] == "roads_separate":
+            geometry = {**geometry, **self._road_class_strokes(faces, edges, widths)}
+        else:
+            uniform += [("edge colors", edges), ("line widths", widths)]
+        for name, rows in uniform:
             _uniform(name, rows)
         for dash in linestyles:
             _solid(dash)
@@ -563,9 +574,27 @@ class _CaptureRenderer(RendererAgg, FadeRecorder, HillshadeRecorder):
         antialiased = bool(aas[0]) if len(aas) else bool(gc.get_antialiased())
         self.layers.append({
             "label": layer.label,
-            "geometry": layer.geometry,
+            "geometry": geometry,
             **self._style(gc, transform, fill, stroke, linewidth, antialiased, "draw_path_collection"),
         })
+
+    def _road_class_strokes(self, faces: NDArray[np.float64], edges: NDArray[np.float64], widths: NDArray[np.float64]) -> Json:
+        """
+        The LAYOUT.md roads_separate keys of the stand-in collection (render.roads, defer_paths).
+
+        It has one edge color and line width per road class (ROAD_CLASSES
+        order): edge i of the poster gets those of its class, as Agg's
+        _draw_path_collection_generic gives path i those of row i of the
+        real collection.
+        """
+        if len(faces):
+            raise UnsupportedDrawError("separate roads with a fill")
+        if len(edges) != len(ROAD_CLASSES) or len(widths) != len(ROAD_CLASSES):
+            raise UnsupportedDrawError("separate roads without one edge color and line width per road class")
+        return {
+            "strokes": [list(_rgba(edge)) if float(width) != 0 else None for edge, width in zip(edges, widths, strict=True)],
+            "stroke_widths": [self._px(float(width)) for width in widths],
+        }
 
     def _path_records(
         self, gc: GraphicsContextBase, master_transform: Transform, paths: Sequence[MplPath], all_transforms: ArrayLike,

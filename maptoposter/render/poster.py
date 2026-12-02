@@ -30,7 +30,12 @@ from maptoposter.prepare import PreparedData
 from maptoposter.render import native_poster, png
 from maptoposter.render.areas import _add_line_artists, _add_polygon_artists, _fill_line_segments
 from maptoposter.render.fades import _add_fade_artists
-from maptoposter.render.roads import _add_road_artists, _fill_combined_road_paths, _road_layer_id
+from maptoposter.render.roads import (
+    _add_road_artists,
+    _fill_combined_road_paths,
+    _fill_separate_road_paths,
+    _road_layer_id,
+)
 from maptoposter.render.text import _add_attribution_artist, _add_text_artists
 from maptoposter.road_classes import ROAD_CLASSES
 from maptoposter.themes import Theme
@@ -154,7 +159,11 @@ def render_poster(prepared: PreparedData, theme: Theme, output_file: str, option
     if defer_paths:
 
         def fill_paths() -> None:
-            _fill_combined_road_paths(prepared, options.road_twins, road_artists)
+            if options.road_render == "separate":
+                for _, collection in road_artists:
+                    _fill_separate_road_paths(prepared, theme, scale_factor, options.road_twins, collection)
+            else:
+                _fill_combined_road_paths(prepared, options.road_twins, road_artists)
             _fill_line_segments(prepared, line_artists)
 
         native = native_poster.native_map(

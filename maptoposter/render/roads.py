@@ -10,7 +10,7 @@ import matplotlib
 import matplotlib.colors as mcolors
 import numpy as np
 from matplotlib.axes import Axes
-from matplotlib.collections import LineCollection, PathCollection
+from matplotlib.collections import Collection, LineCollection, PathCollection
 from matplotlib.path import Path as MplPath
 from numpy.typing import NDArray
 
@@ -55,6 +55,11 @@ _TWIN_DROP_WIDTH_SCALE: frozendict[str, float] = frozendict({
 # The stand-in path of a road collection whose geometry the native renderer
 # builds from the bundle (defer_paths, render.native_poster): no vertices.
 _NO_PATH = MplPath(np.zeros((0, 2)))
+# The same for the "separate" LineCollection: one segment with no vertices.
+_NO_SEGMENTS = [np.zeros((0, 2))]
+# The label of the "separate" collection in the result of _add_road_artists
+# (defer_paths); the "combined" ones are labelled with their road class.
+SEPARATE_ROADS = "separate"
 
 
 def _theme_road_colors(theme: Theme) -> dict[str, str]:
@@ -132,13 +137,49 @@ def _road_draw_mask(prepared: PreparedData, road_twins: RoadTwins) -> NDArray[np
 
 
 def _fill_combined_road_paths(
-    prepared: PreparedData, road_twins: RoadTwins, collections: list[tuple[str, PathCollection]]
+    prepared: PreparedData, road_twins: RoadTwins, collections: list[tuple[str, Collection]]
 ) -> None:
     """Give the collections of _add_road_artists(defer_paths=True) their road paths, as without defer_paths."""
     draw = _road_draw_mask(prepared, road_twins)
     paths = dict(_combined_road_paths(prepared["road_coords"], prepared["road_offsets"], prepared["road_classes"], draw))
     for road_class, collection in collections:
         collection.set_paths([paths[road_class]])
+
+
+def _road_widths(road_twins: RoadTwins) -> dict[str, float]:
+    """Road line widths (points, before scale_factor) by class: _BASE_ROAD_WIDTHS, scaled for --road-twins drop."""
+    return {c: w * (_TWIN_DROP_WIDTH_SCALE[c] if road_twins == "drop" else 1.0) for c, w in _BASE_ROAD_WIDTHS.items()}
+
+
+def _separate_class_styles(
+    theme: Theme, scale_factor: float, road_twins: RoadTwins
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """
+    The RGBA rows (6, 4) and line widths (6,) of the "separate" road edges, one per class in ROAD_CLASSES order.
+
+    Edge i has row classes[i] of each. to_rgba_array converts each class
+    color once, not once per edge.
+    """
+    colors = _theme_road_colors(theme)
+    widths = _road_widths(road_twins)
+    class_colors = mcolors.to_rgba_array([colors[c] for c in ROAD_CLASSES])
+    class_widths = np.array([widths[c] for c in ROAD_CLASSES]) * scale_factor
+    return class_colors, class_widths
+
+
+def _fill_separate_road_paths(
+    prepared: PreparedData, theme: Theme, scale_factor: float, road_twins: RoadTwins, collection: Collection
+) -> None:
+    """Give the collection of _add_road_artists("separate", defer_paths=True) its edges, colors and widths, as without defer_paths."""
+    if not isinstance(collection, LineCollection):
+        raise TypeError("the separate road collection is a LineCollection")
+    classes = prepared["road_classes"]
+    edges = None if road_twins == "keep" else np.flatnonzero(_road_draw_mask(prepared, road_twins))
+    edge_classes = classes if edges is None else classes[edges]
+    class_colors, class_widths = _separate_class_styles(theme, scale_factor, road_twins)
+    collection.set_segments(_road_segments(prepared, edges))
+    collection.set_color(class_colors[edge_classes])
+    collection.set_linewidth(class_widths[edge_classes])
 
 
 def _add_road_artists(
@@ -150,7 +191,7 @@ def _add_road_artists(
     road_twins: RoadTwins,
     svg_layers: bool = False,
     defer_paths: bool = False,
-) -> list[tuple[str, PathCollection]]:
+) -> list[tuple[str, Collection]]:
     """
     Add the road layer at zorder 1.
 
@@ -173,15 +214,20 @@ def _add_road_artists(
     svg_layers sets the gid of each per-class artist to _road_layer_id(class).
 
     Returns (road class, collection) of each "combined" collection, in draw
-    order; nothing for "separate".
+    order; nothing for "separate", or (SEPARATE_ROADS, collection) with
+    defer_paths.
 
-    defer_paths ("combined" only): each collection gets a stand-in path with
-    no vertices, not its road path; for the native renderer, which builds
-    the paths from the bundle. _fill_combined_road_paths sets the road paths
-    if the poster is drawn by matplotlib after all.
+    defer_paths: for the native renderer, which builds the paths from the
+    bundle. "combined": each collection gets a stand-in path with no
+    vertices, not its road path; _fill_combined_road_paths sets the road
+    paths if the poster is drawn by matplotlib after all. "separate"
+    (without svg_layers): the collection gets one stand-in segment with no
+    vertices and one color and width per road class
+    (_separate_class_styles), not per edge; _fill_separate_road_paths sets
+    the edges, colors and widths.
     """
     road_colors_by_class = _theme_road_colors(theme)
-    widths = {c: w * (_TWIN_DROP_WIDTH_SCALE[c] if road_twins == "drop" else 1.0) for c, w in _BASE_ROAD_WIDTHS.items()}
+    widths = _road_widths(road_twins)
     classes = prepared["road_classes"]
     draw = _road_draw_mask(prepared, road_twins)
     logger.debug("Road edges: drawing %d of %d (road twins: %s)", int(draw.sum()), len(classes), road_twins)
@@ -190,7 +236,7 @@ def _add_road_artists(
             paths = [(c, _NO_PATH) for c in _combined_road_classes(prepared["road_offsets"], classes, draw)]
         else:
             paths = _combined_road_paths(prepared["road_coords"], prepared["road_offsets"], classes, draw)
-        added: list[tuple[str, PathCollection]] = []
+        added: list[tuple[str, Collection]] = []
         for road_class, path in paths:
             collection = PathCollection(
                 [path],
@@ -225,16 +271,20 @@ def _add_road_artists(
                 )
         return []
 
-    edge_classes = classes if edges is None else classes[edges]
-    # One RGBA row per edge from the class colors: to_rgba_array converts each
-    # class color once, not once per edge.
-    edge_colors = mcolors.to_rgba_array([road_colors_by_class[c] for c in ROAD_CLASSES])[edge_classes]
-    edge_widths = np.array([widths[c] for c in ROAD_CLASSES])[edge_classes] * scale_factor
+    class_colors, class_widths = _separate_class_styles(theme, scale_factor, road_twins)
+    if defer_paths:
+        # One empty path; colors and widths one row per road class (in
+        # ROAD_CLASSES order), not per edge.
+        line_collection = LineCollection(_NO_SEGMENTS, colors=class_colors, zorder=1)
+        line_collection.set_linewidth(class_widths.tolist())
+        ax.add_collection(line_collection, autolim=False)
+        return [(SEPARATE_ROADS, line_collection)]
 
-    line_collection = LineCollection(_road_segments(prepared, edges), colors=edge_colors, zorder=1)
+    edge_classes = classes if edges is None else classes[edges]
+    line_collection = LineCollection(_road_segments(prepared, edges), colors=class_colors[edge_classes], zorder=1)
     # Set after construction: the collection scales the dash pattern once per
     # linewidth at each set_linewidth/set_linestyle call; the constructor
     # calls both.
-    line_collection.set_linewidth(edge_widths)
+    line_collection.set_linewidth(class_widths[edge_classes])
     ax.add_collection(line_collection, autolim=False)
     return []

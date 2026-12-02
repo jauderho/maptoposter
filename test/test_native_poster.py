@@ -33,7 +33,7 @@ from shapely.geometry import LineString
 from maptoposter import config, parallel, prepare
 from maptoposter import layers as layers_lib
 from maptoposter import themes as theme_lib
-from maptoposter.bundle import read_bundle
+from maptoposter.bundle import bundle_arrays, read_bundle, write_bundle
 from maptoposter.fetch import osm
 from maptoposter.options import RenderOptions
 from maptoposter.prepare import PreparedData
@@ -41,6 +41,7 @@ from maptoposter.render import native_poster, poster, roads
 from maptoposter.render import native as render_native
 from maptoposter.render import terrain as render_terrain
 from maptoposter.render.native_poster import UnsupportedDrawError
+from maptoposter.render.roads import RoadTwins
 from maptoposter.terrain import TerrainGrid
 from maptoposter.themes import Theme
 
@@ -166,7 +167,6 @@ def _noop_render(*_args: object) -> None:
     [
         ({"output_format": "svg"}, "format svg"),
         ({"output_format": "pdf"}, "format pdf"),
-        ({"road_render": "separate"}, "--road-render separate"),
     ],
 )
 def test_unsupported_options_are_ineligible(
@@ -242,13 +242,173 @@ def test_native_poster_has_every_map_layer(native: ModuleType, venice: dict[str,
     assert struct.unpack_from("<I", capture.extras, 28)[0] == 7
 
 
-def test_separate_roads_are_drawn_by_matplotlib(
+# --- --road-render separate: one path per road edge -----------------------------------
+
+
+def _class_colored_theme() -> Theme:
+    """noir with a distinct color per road class, one of them translucent (overlapping edges blend twice)."""
+    return {
+        **theme_lib.load_theme("noir"),
+        "road_motorway": "#ff3030", "road_primary": "#30ff30", "road_secondary": "#3030ff",
+        "road_tertiary": "#ffff30", "road_residential": "#30ffff80", "road_default": "#ff30ff",
+    }
+
+
+def test_separate_roads_are_eligible(venice: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_extension(monkeypatch, _noop_render)
+    prepared, theme = _prepared_with(str(venice["bundle"])), theme_lib.load_theme("noir")
+    for twins in ("keep", "drop"):
+        options = _options(venice, road_render="separate", road_twins=twins)
+        assert native_poster.ineligible_reason(prepared, theme, options) is None
+
+
+@pytest.mark.parametrize(
+    ("theme", "changes"),
+    [
+        ("noir", {}),
+        ("noir", {"road_twins": "keep"}),
+        ("class-colored", {"road_twins": "keep"}),
+        ("class-colored", {}),
+        ("blueprint", {"dpi": 150}),
+    ],
+    ids=["noir-drop", "noir-keep", "class-colors-keep", "class-colors-drop", "blueprint-150dpi"],
+)
+def test_native_separate_poster_is_byte_identical(
     native: ModuleType, venice: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, theme: str, changes: dict[str, Any],
 ) -> None:
-    native_bytes, matplotlib_bytes, log = _render_both(venice, tmp_path, monkeypatch, caplog, road_render="separate")
-    assert "Native render: off (--road-render separate)" in log
+    loaded = _class_colored_theme() if theme == "class-colored" else theme
+    native_bytes, matplotlib_bytes, log = _render_both(
+        venice, tmp_path, monkeypatch, caplog, loaded, road_render="separate", **changes
+    )
+    assert "Native render: " in log and "map layers" in log, log
     assert native_bytes == matplotlib_bytes
+
+
+def test_separate_capture_has_one_road_layer_with_the_class_strokes(native: ModuleType, venice: dict[str, Any]) -> None:
+    """One roads_separate layer (a stand-in path) with one stroke and width per road class, in pixels."""
+    fig, native_map = _figure(venice, road_render="separate", road_twins="keep")
+    capture = native_poster.capture(fig, "#000000", 100, native_map)
+    assert capture.layout["version"] == native_poster.LAYOUT_VERSION == 3
+    road_layers = [layer for layer in _layers(capture) if layer["geometry"]["kind"].startswith("roads")]
+    assert len(road_layers) == 1
+    geometry = road_layers[0]["geometry"]
+    assert geometry["kind"] == "roads_separate" and geometry["twins"] == "keep"
+    colors, widths = roads._separate_class_styles(theme_lib.load_theme("noir"), 3.0 / 12.0, "keep")
+    assert geometry["strokes"] == colors.tolist()
+    assert geometry["stroke_widths"] == [w * 100 / 72 for w in widths.tolist()]
+
+
+def _odd_edges_bundle(venice: dict[str, Any], tmp_path: Path) -> PreparedData:
+    """
+    The Venice bundle with odd road edges first: 0 and 1 points, NaN vertices.
+
+    The odd edges reuse vertices of the first real edges (so they are on the
+    map), in every road class, twins and not.
+    """
+    prepared = read_bundle(venice["bundle"])
+    arrays, meta = bundle_arrays(prepared)
+    coords, offsets = prepared["road_coords"], prepared["road_offsets"]
+    base = np.asarray(coords[: offsets[min(6, len(offsets) - 1)]], dtype=np.float64)
+    assert len(base) >= 6
+    nan = np.array([np.nan, np.nan])
+    odd = [
+        base[:0],  # no points
+        base[:1],  # one point
+        np.vstack([base[:2], nan, base[2:5]]),  # a NaN inside: two strokes
+        np.vstack([nan, base[:4]]),  # a NaN first
+        np.vstack([base[:3], nan]),  # a NaN last
+        np.vstack([nan, nan]),  # only NaNs
+        np.vstack([base[:1], [base[1][0], np.nan], base[2:4]]),  # one NaN coordinate
+        np.vstack([base[:1], nan, base[1:2]]),  # two single points split by a NaN
+    ]
+    odd_offsets = np.concatenate([[0], np.cumsum([len(e) for e in odd])]).astype(np.int64)
+    arrays["road_coords"] = np.vstack([*odd, coords])
+    arrays["road_offsets"] = np.concatenate([odd_offsets, offsets[1:] + odd_offsets[-1]]).astype(np.int64)
+    arrays["road_classes"] = np.concatenate([np.arange(len(odd)) % 6, prepared["road_classes"]]).astype(np.uint8)
+    arrays["road_twins"] = np.concatenate([np.arange(len(odd)) % 3 == 2, prepared["road_twins"]])
+    path = tmp_path / "odd.mtpb"
+    with path.open("wb") as f:
+        write_bundle(f, arrays, meta)
+    return read_bundle(path)
+
+
+@pytest.mark.parametrize("twins", ["keep", "drop"])
+def test_native_separate_roads_with_odd_edges_are_byte_identical(
+    native: ModuleType, venice: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture, twins: str,
+) -> None:
+    """Edges of 0 and 1 points draw nothing; NaN vertices break an edge as Agg breaks it."""
+    theme = _class_colored_theme()
+    options = _options(venice, road_render="separate", road_twins=twins)
+    with caplog.at_level(logging.DEBUG, logger=LOGGER):
+        poster.render_poster(_odd_edges_bundle(venice, tmp_path), theme, str(tmp_path / "native.png"), options)
+    assert "Native render: " in caplog.text and "map layers" in caplog.text, caplog.text
+    monkeypatch.setenv(native_poster.NATIVE_RENDER_ENV, "0")
+    poster.render_poster(_odd_edges_bundle(venice, tmp_path), theme, str(tmp_path / "matplotlib.png"), options)
+    assert (tmp_path / "native.png").read_bytes() == (tmp_path / "matplotlib.png").read_bytes()
+
+
+@pytest.mark.parametrize("twins", ["keep", "drop"])
+def test_a_failing_native_separate_render_falls_back_with_a_warning(
+    venice: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    twins: str,
+) -> None:
+    """The extension raising: a warning, and matplotlib draws the same poster (the stand-in edges filled in)."""
+    theme = _class_colored_theme()
+    monkeypatch.setenv(native_poster.NATIVE_RENDER_ENV, "0")
+    reference = _render(venice, tmp_path / "reference.png", theme, road_render="separate", road_twins=twins)
+    monkeypatch.delenv(native_poster.NATIVE_RENDER_ENV)
+    layouts: list[str] = []
+
+    def failing(bundle_path: str, layout_json: str, *_args: object) -> None:
+        layouts.append(layout_json)
+        raise RuntimeError("renderer exploded")
+
+    _fake_extension(monkeypatch, failing)
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        assert _render(venice, tmp_path / "fallback.png", theme, road_render="separate", road_twins=twins) == reference
+    assert len(layouts) == 1 and '"kind": "roads_separate"' in layouts[0]
+    assert "Native render failed (RuntimeError: renderer exploded); drawing with matplotlib" in caplog.text
+
+
+@pytest.mark.parametrize("twins", ["keep", "drop"])
+def test_separate_stand_in_is_filled_as_without_defer_paths(venice: dict[str, Any], twins: RoadTwins) -> None:
+    """_fill_separate_road_paths gives the stand-in the segments, colors and widths of the collection without defer_paths."""
+    prepared, theme = read_bundle(venice["bundle"]), _class_colored_theme()
+    collections: list[LineCollection] = []
+    for defer in (False, True):
+        ax = Figure().add_subplot()
+        added = roads._add_road_artists(ax, prepared, theme, 0.5, "separate", twins, defer_paths=defer)
+        assert [label for label, _ in added] == ([roads.SEPARATE_ROADS] if defer else [])
+        if defer:
+            stand_in = added[0][1]
+            assert [len(np.asarray(p.vertices)) for p in stand_in.get_paths()] == [0]
+            assert len(stand_in.get_edgecolor()) == np.size(stand_in.get_linewidth()) == 6
+            roads._fill_separate_road_paths(prepared, theme, 0.5, twins, stand_in)
+        (collection,) = ax.collections
+        assert isinstance(collection, LineCollection)
+        collections.append(collection)
+    real, filled = collections
+    assert len(real.get_paths()) == len(filled.get_paths()) > 0
+    for a, b in zip(real.get_paths(), filled.get_paths(), strict=True):
+        np.testing.assert_array_equal(a.vertices, b.vertices)
+        assert a.codes is None and b.codes is None
+    np.testing.assert_array_equal(real.get_edgecolor(), filled.get_edgecolor())
+    np.testing.assert_array_equal(real.get_linewidth(), filled.get_linewidth())
+    np.testing.assert_array_equal(real.get_facecolor(), filled.get_facecolor())
+    assert real.get_linestyle() == filled.get_linestyle()
+
+
+def test_capture_refuses_a_separate_stand_in_without_class_styles(venice: dict[str, Any]) -> None:
+    fig, native_map = _figure(venice, road_render="separate")
+    (stand_in,) = [
+        c for c in fig.axes[0].collections
+        if (layer := native_map.layers.get(id(c.get_paths()))) is not None and layer.geometry["kind"] == "roads_separate"
+    ]
+    stand_in.set_color("#ffffff")
+    with pytest.raises(UnsupportedDrawError, match="one edge color and line width per road class"):
+        native_poster.capture(fig, "#000000", 100, native_map)
 
 
 # --- --topo: hillshade and contours ------------------------------------------------
@@ -312,7 +472,7 @@ def test_topo_capture_puts_the_hillshade_below_the_map_layers(native: ModuleType
     layers = _layers(capture)
     kinds = [layer["geometry"]["kind"] for layer in layers]
     at = capture.layout["extras_at"]
-    assert isinstance(at, list) and capture.layout["version"] == 2
+    assert isinstance(at, list) and capture.layout["version"] == native_poster.LAYOUT_VERSION
     tags = _record_tags(capture.extras)
     assert len(tags) == len(at)
     assert tags[0] == 5 and at[0] == 2 and kinds[:2] == ["path", "path"]
