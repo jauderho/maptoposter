@@ -72,9 +72,22 @@ uv run --no-sync pytest
 
 The extension is not in `uv.lock`: `uv sync` removes it, so install it again after a sync. `uv run --no-sync` runs without a sync.
 
-What it does now: it encodes the PNG image data (opaque backgrounds) on up to 4 threads, without a full-size copy of the image. The pixels are the same; the file bytes are not (the file is about 0.1% larger). It also does the per-pixel work of the `--topo` hillshade and of the gradient fades on the PNG canvas, with the same pixels. Set `MAPTOPOSTER_NATIVE=0` to use the Python code when the extension is installed, for example to compare the two.
+What it does now:
 
-The extension uses the renderer library in `maptoposter-rs/` (crate `mtp-render`, without its default features) for the PNG encoder. To check the Rust code: `cd native && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test` (set `PYO3_PYTHON=../.venv/bin/python` if the default `python3` is older than 3.15), and the same three commands in `maptoposter-rs/`.
+- It draws PNG posters (`maptoposter-rs/`, a Rust port of matplotlib's Agg rasterizer): the map layers from the prepared bundle file, then the fades, the text (glyph bitmaps from matplotlib's own font rendering) and the divider, on up to 4 threads. The file is byte-identical to the one matplotlib draws with the extension's PNG encoder, in less time and memory (Tokyo `-d 18000`: 0.35 s less wall time, 0.14 s less CPU, 90 MiB less peak memory). Posters it does not draw are drawn by matplotlib, as without the extension: SVG and PDF, `--topo`, `--gpx`, `--road-render separate`, a theme with a transparent background, and data that is not in the bundle cache (a failed layer fetch). If the native drawing fails, maptoposter logs a warning and matplotlib draws the poster.
+- It encodes the PNG image data (opaque backgrounds) on up to 4 threads, without a full-size copy of the image. The pixels are the same; the file bytes are not (the file is about 0.1% larger).
+- It does the per-pixel work of the `--topo` hillshade and of the gradient fades on the PNG canvas, with the same pixels.
+
+Two switches, for example to compare the results:
+
+| Variable | Effect |
+|---|---|
+| `MAPTOPOSTER_NATIVE=0` | No part of the extension is used: the pure Python code, as without it. |
+| `MAPTOPOSTER_NATIVE_RENDER=0` | matplotlib draws the PNG posters; the PNG encoder and the blends stay native. Same file bytes as the native drawing. |
+
+`-v` logs why a poster is not drawn natively ("Native render: off (...)").
+
+The extension uses the renderer library in `maptoposter-rs/` (crate `mtp-render`, without its default features) for the drawing and the PNG encoder. To check the Rust code: `cd native && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test` (set `PYO3_PYTHON=../.venv/bin/python` if the default `python3` is older than 3.15), and the same three commands in `maptoposter-rs/`.
 
 ## Usage
 
