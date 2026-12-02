@@ -76,7 +76,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # Set to "0" to draw PNG posters with matplotlib when the native extension is
-# installed; the other native kernels (PNG encoder, blends) stay on.
+# installed; the native PNG encoder stays on.
 # MAPTOPOSTER_NATIVE=0 turns off all of them.
 NATIVE_RENDER_ENV = "MAPTOPOSTER_NATIVE_RENDER"
 # The savefig format of PosterCanvas that runs the capture.
@@ -120,7 +120,7 @@ class HillshadeBlend:
 
     The region [x0, x1) x [y0, y1); u and v are the fractional grid column of
     each region column and grid row of each region row (top row first), as
-    the native blend_hillshade takes them.
+    the native renderer's hillshade blend takes them.
     """
 
     x0: int

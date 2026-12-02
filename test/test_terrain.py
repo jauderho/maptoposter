@@ -634,7 +634,6 @@ def test_hillshade_bands_do_not_change_the_pixels(monkeypatch: pytest.MonkeyPatc
 @pytest.mark.parametrize("under", [False, True])
 def test_threaded_hillshade_matches_serial_drawing(monkeypatch: pytest.MonkeyPatch, under: bool) -> None:
     """Hillshade bands on the thread pool (one background color, mixed pixels) give the pixels of bands in order."""
-    monkeypatch.setattr(render_terrain, "_native_blend_hillshade", lambda: None)  # numpy bands (test_blend_native: Rust)
     monkeypatch.setattr(render_terrain, "HILLSHADE_BAND_ROWS", 7)
     serial = _hillshade_pixels("#F5EDE3", under, fast=True)
     pools: list[ThreadPoolExecutor] = []

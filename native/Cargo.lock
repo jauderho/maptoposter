@@ -78,8 +78,6 @@ version = "0.1.0"
 dependencies = [
  "mtp-render",
  "pyo3",
- "rayon",
- "thiserror",
 ]
 
 [[package]]

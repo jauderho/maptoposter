@@ -469,7 +469,6 @@ def test_fast_fade_matches_plain_drawing(monkeypatch: pytest.MonkeyPatch, locati
 @pytest.mark.parametrize("location", ["bottom", "top"])
 def test_threaded_fade_matches_serial_drawing(monkeypatch: pytest.MonkeyPatch, location: str, geometry: str) -> None:
     """Fade bands on the thread pool give the bytes of bands in order and of the plain drawing."""
-    monkeypatch.setattr(fades, "_native_blend_fade", lambda: None)  # numpy bands (test_blend_native: Rust)
     # Bands of 3 rows: they do not divide the rows and cut runs of equal rows.
     monkeypatch.setattr(fades, "FADE_BAND_ROWS", 3)
     serial = _fade_render(location, True, geometry)

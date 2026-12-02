@@ -175,7 +175,7 @@ renderer fails). Each pixel takes the bilinear sample of the grid at
 (u, v) (clipped to the grid, float32 as numpy's `_upsample_bilinear`),
 alpha = trunc(sample * 256 + 0.5), and each color channel `p` becomes
 `p + (((c - p) * alpha) >> 8)` (arithmetic shift). Alpha stays 255.
-`src/hillshade.rs` is the blend, shared with the extension's `blend_hillshade`.
+`src/hillshade.rs` is the blend.
 
 ## TEXT (tag 4)
 

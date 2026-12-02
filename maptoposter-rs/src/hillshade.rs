@@ -4,8 +4,7 @@
 //! the numpy code: the same float32 operations in the same order (no fused
 //! multiply-add), the same casts and the same integer arithmetic.
 //!
-//! Used by the poster renderer (a scene HILLSHADE record, render.rs) and by
-//! the `blend_hillshade` kernel of the Python extension (native/src/blend.rs).
+//! Used by the poster renderer (a scene HILLSHADE record, render.rs).
 
 use thiserror::Error;
 

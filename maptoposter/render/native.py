@@ -1,9 +1,9 @@
 """
 The optional native extension (maptoposter_native, native/ in the repository).
 
-render.png, render.terrain and render.fades use its kernels when it is
-installed, else their pure Python code. Each of them looks up its kernel once
-(functools.cache) through native_module.
+render.png (the PNG encoder) and render.native_poster (the poster renderer)
+use it when it is installed, else their pure Python code. They look it up
+through native_module.
 """
 
 import os
