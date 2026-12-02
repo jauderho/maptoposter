@@ -5,7 +5,8 @@
 //!
 //! The arithmetic is that of matplotlib's build for the target (`arith`):
 //! where its compiler fuses multiply-adds, `a * b - c * d` is
-//! `fma(a, b, -(c * d))`, `sqrt(dx * dx + dy * dy)` is
+//! `fma(a, b, -(c * d))` (GCC: `fma(-c, d, a * b)` in the numerator of
+//! `calc_intersection`), `sqrt(dx * dx + dy * dy)` is
 //! `sqrt(fma(dx, dx, dy * dy))` and `p + r * d` is `fma(r, d, p)`. The miter
 //! point of a nearly straight join is ill-conditioned, so one rounding can
 //! move it to the next 1/256 px.
@@ -13,7 +14,7 @@
 //! Not reproduced: curves (CURVE3/CURVE4 are fed as their end points; no
 //! poster stroke has curves), dashes and `shorten`.
 
-use crate::arith::{distance, mul_add, mul_sub_mul};
+use crate::arith::{BUILD, Build, distance, mul_add, mul_sub_mul, mul_sub_mul_second};
 use crate::geom::ShapeBuilder;
 use crate::scene::{CLOSEPOLY, MOVETO};
 
@@ -85,7 +86,12 @@ fn intersection(
     [cx, cy]: [f64; 2],
     [dx, dy]: [f64; 2],
 ) -> Option<(f64, f64)> {
-    let num = mul_sub_mul(ay - cy, dx - cx, ax - cx, dy - cy);
+    // GCC fuses the second product of the numerator, clang the first.
+    let num = if BUILD == Build::Gcc {
+        mul_sub_mul_second(ay - cy, dx - cx, ax - cx, dy - cy)
+    } else {
+        mul_sub_mul(ay - cy, dx - cx, ax - cx, dy - cy)
+    };
     let den = mul_sub_mul(bx - ax, dy - cy, dx - cx, by - ay);
     if den.abs() < INTERSECTION_EPSILON {
         return None;
@@ -479,12 +485,15 @@ mod tests {
     }
 
     // Expected vertices: Agg's math_stroke as matplotlib's build for the
-    // target computes it (`arith::FUSED`): fused multiply-adds (macOS arm64
-    // wheel, from its disassembly) or plain arithmetic (other targets).
+    // target computes it (`arith::BUILD`, from the disassembly of each wheel).
 
-    /// `fused` where matplotlib's Agg fuses multiply-adds, else `plain`.
-    fn agg<T>(fused: T, plain: T) -> T {
-        if crate::arith::FUSED { fused } else { plain }
+    /// The expected value for matplotlib's build on this target.
+    fn agg<T>(clang: T, gcc: T, unfused: T) -> T {
+        match crate::arith::BUILD {
+            crate::arith::Build::Clang => clang,
+            crate::arith::Build::Gcc => gcc,
+            crate::arith::Build::Unfused => unfused,
+        }
     }
 
     #[test]
@@ -498,10 +507,12 @@ mod tests {
         ]);
         let inner = agg(
             [541.8125880934019, 1145.0488377954835],
+            [541.8125849023473, 1145.0488345444749],
             [541.8125771426247, 1145.0488266389616],
         );
         let outer = agg(
             [542.5628793119596, 1144.3261832959613],
+            [542.5628395238737, 1144.326142760332],
             [542.5628491947402, 1144.326152612896],
         );
         for join in 0..3 {
@@ -524,7 +535,7 @@ mod tests {
                 [10.323080316694858, 0.2621758742553326],
                 [
                     11.123419838621077,
-                    agg(0.5878795228739945, 0.5878795228739944)
+                    agg(0.5878795228739945, 0.5878795228739945, 0.5878795228739944)
                 ],
                 [11.649401351510734, 1.2734228586149987],
             ]
@@ -535,13 +546,21 @@ mod tests {
             vec![
                 [0.0999196833051409, 2.3378241257446675],
                 [
-                    agg(-0.8245572434075915, -0.8245572434075914),
+                    agg(
+                        -0.8245572434075915,
+                        -0.8245572434075915,
+                        -0.8245572434075914
+                    ),
                     1.9074232920974807
                 ],
                 [-1.3194915254335122, 1.0158277996773488],
                 [
                     -1.195835089236246,
-                    agg(0.0035968223725627068, 0.003596822372562758)
+                    agg(
+                        0.0035968223725627068,
+                        0.0035968223725627068,
+                        0.003596822372562758
+                    )
                 ],
                 [-0.5008204905154658, -0.7426318109519727],
                 [0.5000803166948591, -0.9378241257446673],

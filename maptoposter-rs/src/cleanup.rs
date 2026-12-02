@@ -22,9 +22,9 @@
 //!
 //! No simplification (matplotlib does not simplify `draw_path_collection`).
 //! The rules were checked against `Path.cleaned` with random paths
-//! (`tests/fixtures/cleanup_cases.json`: macOS arm64 results, plus the Linux
-//! x86_64 results of the sheared cases where these differ) and against
-//! recorded poster scenes.
+//! (`tests/fixtures/cleanup_cases.json`: macOS arm64 results, the same on
+//! Linux aarch64, plus the Linux x86_64 results of the sheared cases where
+//! these differ) and against recorded poster scenes.
 
 use thiserror::Error;
 
