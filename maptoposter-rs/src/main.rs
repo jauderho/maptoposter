@@ -25,24 +25,14 @@
 //! Relative font paths in the scene are read from the working directory, else
 //! from the repository root.
 
-mod agg;
-mod bundle;
-mod geom;
-#[path = "../../native/src/idat.rs"]
-mod idat;
-mod png;
-mod prepare;
-mod render;
-mod scene;
-mod stroke;
-
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
-use crate::geom::Raster;
-use crate::prepare::TextMode;
+use mtp_render::geom::Raster;
+use mtp_render::prepare::TextMode;
+use mtp_render::{bundle, png, prepare, render, scene};
 
 struct Args {
     scene_dir: PathBuf,

@@ -114,6 +114,24 @@ jobs:
         working-directory: native
         run: cargo test --locked
 
+      # The renderer library and mtp-render (native/ depends on the library).
+      - name: Check Rust format (renderer)
+        working-directory: maptoposter-rs
+        run: cargo fmt --check
+
+      - name: Lint with clippy (renderer)
+        # Default features (tiny-skia, text shaping) and none (what native/ builds).
+        working-directory: maptoposter-rs
+        run: |
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo clippy --all-targets --locked --no-default-features -- -D warnings
+
+      - name: Run Rust tests (renderer)
+        working-directory: maptoposter-rs
+        run: |
+          cargo test --locked
+          cargo test --locked --no-default-features
+
       - name: Build and install the extension
         run: |
           uv pip install ./native

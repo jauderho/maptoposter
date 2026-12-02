@@ -8,14 +8,18 @@
 //! subpath on its own, so chunking does not change the outline).
 
 use std::collections::HashMap;
+#[cfg(feature = "shaped-text")]
 use std::path::{Path as FsPath, PathBuf};
 
 use anyhow::{Context, Result};
 use rayon::prelude::*;
+#[cfg(feature = "skia")]
 use tiny_skia::{LineCap, LineJoin, PathBuilder, PathSegment, Stroke};
 
 use crate::geom::{ClipKind, Raster, Shape, ShapeBuilder, clip_box, color8};
-use crate::scene::{CLOSEPOLY, FadeRecord, Glyph, MOVETO, PathRecord, Record, Scene, TextRecord};
+#[cfg(feature = "shaped-text")]
+use crate::scene::TextRecord;
+use crate::scene::{CLOSEPOLY, FadeRecord, Glyph, MOVETO, PathRecord, Record, Scene};
 use crate::stroke::Stroker;
 
 /// Subpaths are stroked in chunks of about this many vertices.
@@ -25,6 +29,7 @@ const STROKE_CHUNK_VERTICES: usize = 8192;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextMode {
     /// Shape with rustybuzz and fill the glyph outlines.
+    #[cfg(feature = "shaped-text")]
     Shaped,
     /// Blit the glyph bitmaps recorded from matplotlib.
     Bitmaps,
@@ -53,14 +58,24 @@ pub struct Op<'a> {
     pub text: bool,
 }
 
-/// Fonts by path, read once.
+/// Fonts by path, read once (none without the `shaped-text` feature).
 pub struct Fonts {
+    #[cfg_attr(not(feature = "shaped-text"), allow(dead_code))]
     data: HashMap<String, Vec<u8>>,
 }
 
 impl Fonts {
+    /// No fonts: text is drawn from the recorded glyph bitmaps only.
+    #[cfg(not(feature = "shaped-text"))]
+    pub fn load(_scene: &Scene<'_>, _mode: TextMode) -> Result<Self> {
+        Ok(Self {
+            data: HashMap::new(),
+        })
+    }
+
     /// Read every font the text records use. A relative path is tried from the
     /// working directory, then from the repository root (the parent of this crate).
+    #[cfg(feature = "shaped-text")]
     pub fn load(scene: &Scene<'_>, mode: TextMode) -> Result<Self> {
         let mut data = HashMap::new();
         if mode == TextMode::Shaped {
@@ -79,6 +94,7 @@ impl Fonts {
     }
 }
 
+#[cfg(feature = "shaped-text")]
 fn resolve_font(path: &str) -> PathBuf {
     let direct = PathBuf::from(path);
     if direct.is_absolute() || direct.exists() {
@@ -110,7 +126,7 @@ pub fn prepare<'a>(
 fn record_ops<'a>(
     scene: &Scene<'_>,
     record: &'a Record<'a>,
-    fonts: &Fonts,
+    #[cfg_attr(not(feature = "shaped-text"), allow(unused_variables))] fonts: &Fonts,
     mode: TextMode,
     raster: Raster,
 ) -> Result<Vec<Op<'a>>> {
@@ -155,6 +171,7 @@ fn record_ops<'a>(
                     }),
                     text: true,
                 }),
+                #[cfg(feature = "shaped-text")]
                 TextMode::Shaped => {
                     if let Some(shape) = text_shape(t, fonts, color, clip, raster)? {
                         ops.push(Op {
@@ -203,6 +220,7 @@ fn stroke_shape(
     clip: [f64; 4],
     raster: Raster,
 ) -> Option<Shape> {
+    #[cfg(feature = "skia")]
     let stroke = Stroke {
         width: p.stroke_width as f32,
         miter_limit: 4.0, // Agg's default; no poster stroke uses miter joins.
@@ -216,28 +234,17 @@ fn stroke_shape(
     let parts: Vec<Option<Shape>> = subpath_chunks(p.codes)
         .into_par_iter()
         .map(|(start, end)| {
-            if raster == Raster::Agg {
-                let mut b = ShapeBuilder::new(color, p.antialiased, clip, raster);
-                Stroker::new(p.stroke_width, p.cap, p.join).stroke(
-                    |i| (p.xy.get(2 * i), p.xy.get(2 * i + 1)),
-                    p.codes,
-                    start..end,
-                    &mut b,
-                );
-                return b.finish();
+            #[cfg(feature = "skia")]
+            if raster == Raster::Skia {
+                return skia_stroke_part(p, &stroke, start..end, color, clip);
             }
-            let mut pb = PathBuilder::with_capacity(end - start, end - start);
-            for i in start..end {
-                let (x, y) = (p.xy.get(2 * i) as f32, p.xy.get(2 * i + 1) as f32);
-                match p.codes[i] {
-                    MOVETO => pb.move_to(x, y),
-                    CLOSEPOLY => pb.close(),
-                    _ => pb.line_to(x, y),
-                }
-            }
-            let outline = pb.finish().and_then(|path| path.stroke(&stroke, 1.0))?;
             let mut b = ShapeBuilder::new(color, p.antialiased, clip, raster);
-            add_tiny_skia_path(&outline, &mut b);
+            Stroker::new(p.stroke_width, p.cap, p.join).stroke(
+                |i| (p.xy.get(2 * i), p.xy.get(2 * i + 1)),
+                p.codes,
+                start..end,
+                &mut b,
+            );
             b.finish()
         })
         .collect();
@@ -247,6 +254,31 @@ fn stroke_shape(
     })
 }
 
+/// The tiny-skia stroke outline of the subpaths in `range`, as a shape.
+#[cfg(feature = "skia")]
+fn skia_stroke_part(
+    p: &PathRecord<'_>,
+    stroke: &Stroke,
+    range: std::ops::Range<usize>,
+    color: [u8; 4],
+    clip: [f64; 4],
+) -> Option<Shape> {
+    let mut pb = PathBuilder::with_capacity(range.len(), range.len());
+    for i in range {
+        let (x, y) = (p.xy.get(2 * i) as f32, p.xy.get(2 * i + 1) as f32);
+        match p.codes[i] {
+            MOVETO => pb.move_to(x, y),
+            CLOSEPOLY => pb.close(),
+            _ => pb.line_to(x, y),
+        }
+    }
+    let outline = pb.finish().and_then(|path| path.stroke(stroke, 1.0))?;
+    let mut b = ShapeBuilder::new(color, p.antialiased, clip, Raster::Skia);
+    add_tiny_skia_path(&outline, &mut b);
+    b.finish()
+}
+
+#[cfg(feature = "skia")]
 fn add_tiny_skia_path(path: &tiny_skia::Path, b: &mut ShapeBuilder) {
     let f = f64::from;
     for segment in path.segments() {
@@ -263,6 +295,7 @@ fn add_tiny_skia_path(path: &tiny_skia::Path, b: &mut ShapeBuilder) {
 }
 
 /// Glyph outlines into a shape builder: font units to pixels, y flipped, at the pen position.
+#[cfg(feature = "shaped-text")]
 struct OutlineSink<'b> {
     b: &'b mut ShapeBuilder,
     scale: f64,
@@ -270,6 +303,7 @@ struct OutlineSink<'b> {
     y: f64,
 }
 
+#[cfg(feature = "shaped-text")]
 impl OutlineSink<'_> {
     fn pt(&self, x: f32, y: f32) -> (f64, f64) {
         (
@@ -279,6 +313,7 @@ impl OutlineSink<'_> {
     }
 }
 
+#[cfg(feature = "shaped-text")]
 impl ttf_parser::OutlineBuilder for OutlineSink<'_> {
     fn move_to(&mut self, x: f32, y: f32) {
         let (x, y) = self.pt(x, y);
@@ -309,6 +344,7 @@ impl ttf_parser::OutlineBuilder for OutlineSink<'_> {
 }
 
 /// Shape the text with rustybuzz and collect its glyph outlines, starting at the anchor (left, baseline).
+#[cfg(feature = "shaped-text")]
 fn text_shape(
     t: &TextRecord<'_>,
     fonts: &Fonts,

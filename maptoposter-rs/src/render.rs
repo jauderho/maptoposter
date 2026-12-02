@@ -16,14 +16,21 @@
 
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
 use rayon::prelude::*;
+use thiserror::Error;
+#[cfg(feature = "skia")]
 use tiny_skia::{FillRule, Paint, PathBuilder, PixmapMut, Transform};
 
 use crate::agg::{Rasterizer, blend_span};
 use crate::geom::{Raster, STRIP, Shape};
 use crate::prepare::{GlyphRun, Op, OpKind};
 use crate::scene::FadeRecord;
+
+#[derive(Debug, Error)]
+pub enum RenderError {
+    #[error("band buffer has the wrong size")]
+    BandBuffer,
+}
 
 /// What one band did.
 #[derive(Clone, Copy, Debug, Default)]
@@ -54,7 +61,7 @@ pub fn render(
     height: u32,
     bands: u32,
     raster: Raster,
-) -> Result<(Vec<u8>, Vec<BandStats>)> {
+) -> Result<(Vec<u8>, Vec<BandStats>), RenderError> {
     let row_bytes = width as usize * 4;
     let mut buf = vec![0_u8; row_bytes * height as usize];
     let layout = band_rows(height, bands);
@@ -68,7 +75,7 @@ pub fn render(
     let stats = slices
         .into_par_iter()
         .map(|(band, (top, rows))| render_band(ops, band, width, top, rows, raster))
-        .collect::<Result<Vec<_>>>()?;
+        .collect::<Result<Vec<_>, _>>()?;
     Ok((buf, stats))
 }
 
@@ -79,16 +86,18 @@ fn render_band(
     top: u32,
     rows: u32,
     raster: Raster,
-) -> Result<BandStats> {
+) -> Result<BandStats, RenderError> {
     let mut stats = BandStats {
         top,
         rows,
         ..BandStats::default()
     };
-    let mut pixmap =
-        PixmapMut::from_bytes(band, width, rows).context("band buffer has the wrong size")?;
-    let (top_f, bottom_f) = (top as f32, (top + rows) as f32);
+    if band.len() != width as usize * 4 * rows as usize {
+        return Err(RenderError::BandBuffer);
+    }
+    #[cfg(feature = "skia")]
     let mut builder = PathBuilder::new();
+    let (top_f, bottom_f) = (top as f32, (top + rows) as f32);
     let mut cells = Rasterizer::default();
     for op in ops {
         let start = Instant::now();
@@ -98,18 +107,22 @@ fn render_band(
                     false
                 } else {
                     match raster {
+                        #[cfg(feature = "skia")]
                         Raster::Skia => {
+                            // A view of the band (its size is checked above).
+                            let mut pixmap = PixmapMut::from_bytes(band, width, rows)
+                                .ok_or(RenderError::BandBuffer)?;
                             builder = fill_shape(&mut pixmap, shape, top_f, bottom_f, builder);
                         }
                         Raster::Agg => {
-                            fill_shape_agg(&mut cells, pixmap.data_mut(), width, shape, top, rows);
+                            fill_shape_agg(&mut cells, band, width, shape, top, rows);
                         }
                     }
                     true
                 }
             }
-            OpKind::Fade(fade) => fade_rows(pixmap.data_mut(), width, top, rows, fade),
-            OpKind::Glyphs(run) => blit_glyphs(pixmap.data_mut(), width, top, rows, run),
+            OpKind::Fade(fade) => fade_rows(band, width, top, rows, fade),
+            OpKind::Glyphs(run) => blit_glyphs(band, width, top, rows, run),
         };
         if drawn {
             stats.ops += 1;
@@ -121,8 +134,9 @@ fn render_band(
             }
         }
     }
+    #[cfg(feature = "skia")]
     if raster == Raster::Skia {
-        unpremultiply(pixmap.data_mut());
+        unpremultiply(band);
     }
     Ok(stats)
 }
@@ -165,6 +179,7 @@ fn fill_shape_agg(
 }
 
 /// Fill the contours of `shape` that meet rows [top, bottom), moved up by `top`. Returns the builder for reuse.
+#[cfg(feature = "skia")]
 fn fill_shape(
     pixmap: &mut PixmapMut<'_>,
     shape: &Shape,
@@ -298,6 +313,7 @@ fn blit_glyphs(buf: &mut [u8], width: u32, top: u32, rows: u32, run: &GlyphRun<'
 }
 
 /// Premultiplied to straight alpha, in place (only pixels that are not opaque change).
+#[cfg(feature = "skia")]
 fn unpremultiply(buf: &mut [u8]) {
     for px in buf.as_chunks_mut::<4>().0 {
         let a = u32::from(px[3]);
@@ -431,12 +447,15 @@ mod tests {
     #[test]
     fn same_pixels_for_every_band_count() {
         let data = scene_bytes();
-        for (mode, raster) in [
-            (TextMode::Shaped, Raster::Skia),
-            (TextMode::Bitmaps, Raster::Skia),
-            (TextMode::Shaped, Raster::Agg),
-            (TextMode::Bitmaps, Raster::Agg),
-        ] {
+        #[cfg_attr(not(any(feature = "skia", feature = "shaped-text")), allow(unused_mut))]
+        let mut cases = vec![(TextMode::Bitmaps, Raster::Agg)];
+        #[cfg(feature = "skia")]
+        cases.push((TextMode::Bitmaps, Raster::Skia));
+        #[cfg(feature = "shaped-text")]
+        cases.push((TextMode::Shaped, Raster::Agg));
+        #[cfg(all(feature = "skia", feature = "shaped-text"))]
+        cases.push((TextMode::Shaped, Raster::Skia));
+        for (mode, raster) in cases {
             let one = render_bytes(&data, mode, 1, raster);
             // Something is drawn in every band: rows with a non-black pixel.
             let lit_rows = one

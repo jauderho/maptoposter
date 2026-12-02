@@ -3,26 +3,38 @@ name = "mtp-render"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.98"
-description = "Phase 0 spike: render a recorded maptoposter scene (FORMAT.md) with tiny-skia."
+description = "maptoposter renderer: Agg rasterizer, prepared bundle reader, PNG writer (library), and the mtp-render tool."
 license = "MIT"
 publish = false
+
+[lib]
+name = "mtp_render"
+path = "src/lib.rs"
 
 [[bin]]
 name = "mtp-render"
 path = "src/main.rs"
+required-features = ["skia", "shaped-text"]
+
+[features]
+default = ["skia", "shaped-text"]
+# The tiny-skia rasterizer (`--raster skia`).
+skia = ["dep:tiny-skia"]
+# Text shaped with rustybuzz from the font (`--text shaped`).
+shaped-text = ["dep:rustybuzz", "dep:ttf-parser"]
 
 [dependencies]
 anyhow = "1.0.105"
 # bytemuck and memmap2: the prepared bundle reader (src/bundle.rs).
 bytemuck = "1.25.2"
-# flate2, thiserror and zlib-rs: the PNG IDAT encoder of native/ (src/png.rs includes native/src/idat.rs).
+# flate2, thiserror and zlib-rs: the PNG IDAT encoder (src/idat.rs, also used by native/).
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 memmap2 = "0.9.12"
 rayon = "1.12.0"
-rustybuzz = "0.20.1"
+rustybuzz = { version = "0.20.1", optional = true }
 thiserror = "2.0.21"
-tiny-skia = "0.12.0"
-ttf-parser = "0.25.1"
+tiny-skia = { version = "0.12.0", optional = true }
+ttf-parser = { version = "0.25.1", optional = true }
 zlib-rs = { version = "0.6.9", default-features = false, features = ["std"] }
 
 [dev-dependencies]

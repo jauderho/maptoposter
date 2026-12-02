@@ -22,6 +22,7 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Raster {
     /// tiny-skia 0.12 (4x supersampling).
+    #[cfg(feature = "skia")]
     Skia,
     /// Agg's exact-area cell rasterizer (agg.rs).
     Agg,
@@ -33,6 +34,7 @@ impl Raster {
     #[must_use]
     pub fn grid(self) -> f64 {
         match self {
+            #[cfg(feature = "skia")]
             Self::Skia => 1024.0,
             Self::Agg => 256.0,
         }
@@ -331,12 +333,14 @@ pub fn clip_box(clip: Option<[f64; 4]>, width: u32, height: u32, kind: ClipKind)
 mod tests {
     use super::*;
 
+    #[cfg(feature = "skia")]
     fn contour_points(shape: &Shape, i: usize) -> Vec<[f32; 2]> {
         let c = shape.contours[i];
         shape.points[c.start as usize..c.end as usize].to_vec()
     }
 
     #[test]
+    #[cfg(feature = "skia")]
     fn edges_are_cut_at_strip_lines() {
         let mut b = ShapeBuilder::new([0; 4], true, [0.0, 0.0, 100.0, 100.0], Raster::Skia);
         b.move_to(10.0, 10.0);
@@ -355,6 +359,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "skia")]
     fn clipping_keeps_the_inside() {
         let mut b = ShapeBuilder::new([0; 4], true, [5.0, 0.0, 15.0, 100.0], Raster::Skia);
         b.move_to(0.0, 1.0);
@@ -400,6 +405,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "skia")]
     fn flattening_stays_on_the_curve() {
         let mut b = ShapeBuilder::new([0; 4], true, [0.0, 0.0, 100.0, 100.0], Raster::Skia);
         b.move_to(0.0, 0.0);

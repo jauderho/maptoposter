@@ -1,19 +1,28 @@
 //! PNG file: 8-bit RGB, pHYs at the dpi, the IDAT parts of `idat::encode`
-//! (native/src/idat.rs, the tested encoder of the Python extension), IEND.
+//! (the encoder that the Python extension in native/ also uses), IEND.
 //! The chunks are those of maptoposter/render/png.py (without its tEXt chunk).
 
-use anyhow::{Result, anyhow};
+use thiserror::Error;
 
-use crate::idat;
+use crate::idat::{self, IdatError};
 
 /// zlib level of the poster PNGs (maptoposter.render.png PNG_COMPRESS_LEVEL).
 pub const COMPRESS_LEVEL: u32 = 1;
 
 const SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 
-fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) -> Result<()> {
-    let len = u32::try_from(data.len())
-        .map_err(|_| anyhow!("PNG chunk of {} bytes is too large", data.len()))?;
+#[derive(Debug, Error)]
+pub enum PngError {
+    #[error("cannot encode the image: {0}")]
+    Input(IdatError),
+    #[error("PNG encoder failed: {0}")]
+    Encoder(IdatError),
+    #[error("PNG chunk of {0} bytes is too large")]
+    ChunkTooLarge(usize),
+}
+
+fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) -> Result<(), PngError> {
+    let len = u32::try_from(data.len()).map_err(|_| PngError::ChunkTooLarge(data.len()))?;
     out.extend_from_slice(&len.to_be_bytes());
     out.extend_from_slice(kind);
     out.extend_from_slice(data);
@@ -23,18 +32,28 @@ fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) -> Result<()> {
 }
 
 /// The IDAT parts (compressed RGB scanlines) of an RGBA buffer; alpha is dropped.
-pub fn encode(rgba: &[u8], width: u32, height: u32, threads: usize) -> Result<Vec<Vec<u8>>> {
+pub fn encode(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    threads: usize,
+) -> Result<Vec<Vec<u8>>, PngError> {
     idat::encode(rgba, width, height, COMPRESS_LEVEL, threads).map_err(|e| {
         if e.is_invalid_input() {
-            anyhow!("cannot encode the image: {e}")
+            PngError::Input(e)
         } else {
-            anyhow!("PNG encoder failed: {e}")
+            PngError::Encoder(e)
         }
     })
 }
 
 /// The PNG file bytes around the IDAT parts.
-pub fn file_bytes(parts: &[Vec<u8>], width: u32, height: u32, dpi: f32) -> Result<Vec<u8>> {
+pub fn file_bytes(
+    parts: &[Vec<u8>],
+    width: u32,
+    height: u32,
+    dpi: f32,
+) -> Result<Vec<u8>, PngError> {
     let mut out = Vec::with_capacity(parts.iter().map(|p| p.len() + 12).sum::<usize>() + 64);
     out.extend_from_slice(SIGNATURE);
     let mut ihdr = Vec::with_capacity(13);

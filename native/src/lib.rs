@@ -4,19 +4,19 @@
 //! Python code path. See the README, "Native extension (optional)".
 
 mod blend;
-mod idat;
+
+use mtp_render::idat;
 
 use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 
-impl From<idat::IdatError> for PyErr {
-    fn from(error: idat::IdatError) -> Self {
-        if error.is_invalid_input() {
-            PyValueError::new_err(error.to_string())
-        } else {
-            PyRuntimeError::new_err(error.to_string())
-        }
+/// ValueError for a bad argument, RuntimeError for a failure in the encoder.
+fn idat_error(error: idat::IdatError) -> PyErr {
+    if error.is_invalid_input() {
+        PyValueError::new_err(error.to_string())
+    } else {
+        PyRuntimeError::new_err(error.to_string())
     }
 }
 
@@ -77,7 +77,7 @@ fn region_rows(region: &mut PyBuffer<u8>) -> PyResult<Vec<&mut [u8]>> {
 
 #[pymodule]
 mod maptoposter_native {
-    use super::{blend, idat, region_rows};
+    use super::{blend, idat, idat_error, region_rows};
     use pyo3::buffer::PyBuffer;
     use pyo3::exceptions::PyValueError;
     use pyo3::prelude::*;
@@ -109,7 +109,9 @@ mod maptoposter_native {
         // caller must not write to the buffer during the call (documented
         // above); maptoposter passes a view of a finished Agg canvas.
         let pixels: &[u8] = unsafe { pixels.as_ref() };
-        let parts = py.detach(|| idat::encode(pixels, width, height, level, threads))?;
+        let parts = py
+            .detach(|| idat::encode(pixels, width, height, level, threads))
+            .map_err(idat_error)?;
         // Each part is dropped once its bytes object exists, so the compressed
         // data is held about once, not twice.
         let list = PyList::empty(py);

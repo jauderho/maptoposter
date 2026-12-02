@@ -13,5 +13,9 @@ build-backend = "maturin"
 module-name = "maptoposter_native"
 
 [tool.uv]
-# Rebuild on `uv pip install ./native` when the Rust sources change.
-cache-keys = [{file = "pyproject.toml"}, {file = "Cargo.toml"}, {file = "Cargo.lock"}, {file = "src/**/*.rs"}]
+# Rebuild on `uv pip install ./native` when the Rust sources change, those of
+# the path dependency ../maptoposter-rs included.
+cache-keys = [
+    {file = "pyproject.toml"}, {file = "Cargo.toml"}, {file = "Cargo.lock"}, {file = "src/**/*.rs"},
+    {file = "../maptoposter-rs/Cargo.toml"}, {file = "../maptoposter-rs/src/**/*.rs"},
+]
