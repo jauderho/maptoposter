@@ -18,18 +18,22 @@ from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from pathlib import Path
 from types import ModuleType
-from typing import Any, ClassVar, override
+from typing import Any, ClassVar, Literal, override
 
 import geopandas as gpd
 import networkx as nx
 import numpy as np
 import osmnx as ox
 import pytest
+from matplotlib.backend_bases import GraphicsContextBase
 from matplotlib.backends.backend_agg import RendererAgg
 from matplotlib.collections import LineCollection
 from matplotlib.contour import ContourSet
 from matplotlib.figure import Figure
+from matplotlib.path import Path as MplPath
+from matplotlib.transforms import Bbox, IdentityTransform, Transform
 from numpy.typing import NDArray
+from PIL import Image
 from pyproj import Transformer
 from shapely.geometry import LineString
 
@@ -1065,3 +1069,72 @@ def test_capture_refuses_unsupported_drawing(venice: dict[str, Any]) -> None:
     fig.axes[0].add_collection(LineCollection([np.array([[0.0, 0.0], [1.0, 1.0]])], zorder=1))
     with pytest.raises(UnsupportedDrawError, match="not a map layer"):
         native_poster.capture(fig, "#000000", 100, native_map)
+
+
+# --- Stroker against matplotlib's Agg ------------------------------------------------
+
+# A nearly straight road vertex (Mumbai, top-down pixels): its joins are within
+# rounding of the next 1/256 px, so they need Agg's arithmetic bit for bit.
+NEAR_STRAIGHT = [(544.6875, 1147.2342427587137), (542.1877233514388, 1144.6875), (535.3125, 1137.6831041094847)]
+
+
+def _stroke_scene(canvas: tuple[int, int, float], xy: Sequence[tuple[float, float]], rgba: native_poster.RGBA, width_px: float,
+                  cap: str, join: str, clip: native_poster.Rect) -> bytes:
+    """A scene (FORMAT.md) for canvas (width, height, dpi) of one antialiased, clipped, stroke-only PATH record of the polyline xy (top-down pixels)."""
+    vertices = np.ascontiguousarray(xy, dtype="<f8")
+    codes = np.array([MplPath.MOVETO] + [MplPath.LINETO] * (len(xy) - 1), dtype=np.uint8)
+    flags = native_poster._PATH_STROKE | native_poster._PATH_ANTIALIASED | native_poster._PATH_CLIP_RECT
+    payload = b"".join((
+        struct.pack("<BBBBI", flags, native_poster.CAPS.index(cap), native_poster.JOINS.index(join), 0, len(xy)),
+        struct.pack("<4d4dd4ddI", *(0.0,) * 4, *rgba, width_px, *clip, 0.0, 0),
+        struct.pack("<I", len(xy)), vertices.tobytes(), codes.tobytes(),
+    ))
+    header = native_poster._SCENE_HEADER.pack(native_poster._SCENE_MAGIC, native_poster._SCENE_VERSION, 8, *canvas, 1, 1)
+    record = native_poster._RECORD_HEADER.pack(native_poster._TAG_PATH, 0, 0, len(payload)) + payload
+    return header + native_poster._string("extras") + record
+
+
+@pytest.mark.parametrize("join", ["round", "bevel", "miter"])
+def test_nearly_straight_join_is_drawn_as_matplotlib_draws_it(native: ModuleType, join: Literal["round", "bevel", "miter"],
+                                                              tmp_path: Path) -> None:
+    """One stroked polyline on black, drawn natively and by RendererAgg.draw_path_collection: the same pixels."""
+    width, height, dpi = 640, 1200, 300.0
+    rgba, linewidth_pt, cap = (1.0, 1.0, 1.0, 0.35), 0.25, "butt"
+    x0, y0, x1, y1 = clip = (15.0, 15.0, width - 15.0, height - 15.0)
+    # matplotlib flips the y-up vertices back to y * -1 + height: exact for these.
+    assert all(-(height - y) + height == y for _, y in NEAR_STRAIGHT)
+    square = {"kind": "path", "vertices": [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]], "codes": [1, 2, 2, 2, 79]}
+    black = {"label": "background", "geometry": square, "source": "draw_path",
+             "affine": [float(width), 0.0, 0.0, -float(height), 0.0, float(height)], "fill": [0.0, 0.0, 0.0, 1.0], "stroke": None,
+             "stroke_width": 0.0, "cap": "butt", "join": "miter", "antialiased": False, "clip_rect": None, "snap": None, "simplify": False}
+    layout = {"format": "maptoposter-layout", "version": native_poster.LAYOUT_VERSION, "width": width, "height": height, "dpi": dpi,
+              "layers": [black], "extras_at": [1]}
+    out = tmp_path / "native.png"
+    scene = _stroke_scene((width, height, dpi), NEAR_STRAIGHT, rgba, linewidth_pt * dpi / 72.0, cap, join, clip)
+    native.render_poster_png(str(SMALL_FIXTURE), json.dumps(layout), scene, str(out), None, 1, 1)
+    drawn = np.asarray(Image.open(out).convert("RGB"))
+
+    new_renderer: Callable[[int, int, float], RendererAgg] = RendererAgg
+    renderer = new_renderer(width, height, dpi)
+    gc = renderer.new_gc()
+    gc.set_foreground((0.0, 0.0, 0.0, 1.0))
+    renderer.draw_path(gc, MplPath([[0, 0], [width, 0], [width, height], [0, height], [0, 0]], [1, 2, 2, 2, 79]), IdentityTransform(),
+                       (0.0, 0.0, 0.0, 1.0))
+    gc = renderer.new_gc()
+    gc.set_linewidth(linewidth_pt)
+    gc.set_foreground(rgba, isRGBA=True)
+    gc.set_capstyle(cap)
+    gc.set_joinstyle(join)
+    gc.set_antialiased(True)
+    gc.set_clip_rectangle(Bbox([[x0, height - y1], [x1, height - y0]]))
+    path = MplPath([(x, height - y) for x, y in NEAR_STRAIGHT], [MplPath.MOVETO] + [MplPath.LINETO] * (len(NEAR_STRAIGHT) - 1))
+    # Agg's own draw_path_collection (bound by _update_methods; no type hints): no simplification, as in a poster.
+    draw_collection: Callable[[GraphicsContextBase, Transform, list[MplPath], NDArray[np.float64], NDArray[np.float64], Transform,
+                               NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], list[tuple[int, None]], NDArray[np.bool_],
+                               list[None], str], None] = renderer._renderer.draw_path_collection
+    draw_collection(gc, IdentityTransform(), [path], np.empty((0, 3, 3)), np.empty((0, 2)), IdentityTransform(), np.empty((0, 4)),
+                    np.array([rgba]), np.array([linewidth_pt]), [(0, None)], np.array([True]), [None], "screen")
+    expected = np.asarray(renderer.buffer_rgba())[..., :3]
+    assert drawn.shape == expected.shape
+    differ = np.argwhere((drawn != expected).any(axis=2))
+    assert differ.size == 0, f"{len(differ)} pixels differ, first (y, x): {differ[:5].tolist()}"

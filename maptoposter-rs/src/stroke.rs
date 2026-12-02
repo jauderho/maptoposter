@@ -3,6 +3,13 @@
 //! `miter_limit = width` (pixels), and maps "miter" to `miter_join_revert`;
 //! inner joins are Agg's default `inner_miter` with `inner_miter_limit = 1.01`; `approximation_scale = 1`.
 //!
+//! The arithmetic is that of the matplotlib build here (macOS arm64 wheel),
+//! whose compiler fuses multiply-adds within an expression (read from its
+//! disassembly): `a * b - c * d` is `fma(a, b, -(c * d))`,
+//! `sqrt(dx * dx + dy * dy)` is `sqrt(fma(dx, dx, dy * dy))` and `p + r * d`
+//! is `fma(r, d, p)`. The miter point of a nearly straight join is
+//! ill-conditioned, so one rounding can move it to the next 1/256 px.
+//!
 //! Not reproduced: curves (CURVE3/CURVE4 are fed as their end points; no
 //! poster stroke has curves), dashes and `shorten`.
 
@@ -42,7 +49,7 @@ struct VertexDist {
 impl VertexDist {
     /// Agg's `vertex_dist::operator()`: set the distance to `next`; false if they coincide.
     fn measure(&mut self, next: &Self) -> bool {
-        self.dist = (next.x - self.x).hypot(next.y - self.y);
+        self.dist = distance(next.x - self.x, next.y - self.y);
         let far = self.dist > VERTEX_DIST_EPSILON;
         if !far {
             self.dist = 1.0 / VERTEX_DIST_EPSILON;
@@ -65,9 +72,19 @@ pub struct Stroker {
     out: Vec<[f64; 2]>,
 }
 
+/// `a * b - c * d` as matplotlib's Agg computes it.
+fn mul_sub_mul(a: f64, b: f64, c: f64, d: f64) -> f64 {
+    a.mul_add(b, -(c * d))
+}
+
+/// Agg's `calc_distance` of a vector.
+fn distance(dx: f64, dy: f64) -> f64 {
+    dx.mul_add(dx, dy * dy).sqrt()
+}
+
 /// Agg's `cross_product`.
 fn cross(x1: f64, y1: f64, x2: f64, y2: f64, x: f64, y: f64) -> f64 {
-    (x - x2) * (y2 - y1) - (y - y2) * (x2 - x1)
+    mul_sub_mul(x - x2, y2 - y1, x2 - x1, y - y2)
 }
 
 /// Agg's `calc_intersection` of lines a-b and c-d.
@@ -77,13 +94,13 @@ fn intersection(
     [cx, cy]: [f64; 2],
     [dx, dy]: [f64; 2],
 ) -> Option<(f64, f64)> {
-    let num = (ay - cy) * (dx - cx) - (ax - cx) * (dy - cy);
-    let den = (bx - ax) * (dy - cy) - (by - ay) * (dx - cx);
+    let num = mul_sub_mul(ay - cy, dx - cx, ax - cx, dy - cy);
+    let den = mul_sub_mul(bx - ax, dy - cy, dx - cx, by - ay);
     if den.abs() < INTERSECTION_EPSILON {
         return None;
     }
     let r = num / den;
-    Some((ax + r * (bx - ax), ay + r * (by - ay)))
+    Some((r.mul_add(bx - ax, ax), r.mul_add(by - ay, ay)))
 }
 
 impl Stroker {
@@ -260,15 +277,19 @@ impl Stroker {
             if self.w_sign > 0.0 {
                 let mut a1 = dy1.atan2(-dx1) + da;
                 for _ in 0..n {
-                    self.out
-                        .push([v0.x + a1.cos() * self.w, v0.y + a1.sin() * self.w]);
+                    self.out.push([
+                        a1.cos().mul_add(self.w, v0.x),
+                        a1.sin().mul_add(self.w, v0.y),
+                    ]);
                     a1 += da;
                 }
             } else {
                 let mut a1 = (-dy1).atan2(dx1) - da;
                 for _ in 0..n {
-                    self.out
-                        .push([v0.x + a1.cos() * self.w, v0.y + a1.sin() * self.w]);
+                    self.out.push([
+                        a1.cos().mul_add(self.w, v0.x),
+                        a1.sin().mul_add(self.w, v0.y),
+                    ]);
                     a1 -= da;
                 }
             }
@@ -298,7 +319,7 @@ impl Stroker {
             a1 += da;
             for _ in 0..n {
                 self.out
-                    .push([x + a1.cos() * self.w, y + a1.sin() * self.w]);
+                    .push([a1.cos().mul_add(self.w, x), a1.sin().mul_add(self.w, y)]);
                 a1 += da;
             }
         } else {
@@ -310,7 +331,7 @@ impl Stroker {
             a1 -= da;
             for _ in 0..n {
                 self.out
-                    .push([x + a1.cos() * self.w, y + a1.sin() * self.w]);
+                    .push([a1.cos().mul_add(self.w, x), a1.sin().mul_add(self.w, y)]);
                 a1 -= da;
             }
         }
@@ -332,7 +353,7 @@ impl Stroker {
             [v1.x + dx2, v1.y - dy2],
             [v2.x + dx2, v2.y - dy2],
         ) {
-            if (xi - v1.x).hypot(yi - v1.y) <= lim {
+            if distance(xi - v1.x, yi - v1.y) <= lim {
                 self.out.push([xi, yi]);
                 return;
             }
@@ -366,7 +387,7 @@ impl Stroker {
         }
         // Outer join.
         let (dx, dy) = ((dx1 + dx2) / 2.0, (dy1 + dy2) / 2.0);
-        let dbevel = dx.hypot(dy);
+        let dbevel = distance(dx, dy);
         if matches!(self.join, Join::Round | Join::Bevel)
             && APPROX_SCALE * (self.w_abs - dbevel) < self.w_eps
         {
@@ -451,6 +472,75 @@ mod tests {
         let s = stroke(&pts, &[MOVETO, LINETO, LINETO], 2.0, 0, 0).unwrap();
         let max_x = s.points.iter().map(|p| p[0]).fold(f32::MIN, f32::max);
         assert!(max_x < 11.5, "{max_x}");
+    }
+
+    /// The subpath `pts` with Agg's distances to the next vertex.
+    fn measured(pts: &[(f64, f64)]) -> Vec<VertexDist> {
+        let mut v: Vec<VertexDist> = pts
+            .iter()
+            .map(|&(x, y)| VertexDist { x, y, dist: 0.0 })
+            .collect();
+        for i in 0..v.len() - 1 {
+            let next = v[i + 1];
+            assert!(v[i].measure(&next));
+        }
+        v
+    }
+
+    // Expected vertices: Agg's math_stroke with the fused multiply-adds of
+    // matplotlib's compiled stroker (macOS arm64 wheel, from its disassembly).
+
+    #[test]
+    fn near_straight_joins_are_agg_bit_for_bit() {
+        // A Mumbai road vertex. The inner join is a miter point; the outer
+        // round or bevel join is the near-collinear shortcut (one point).
+        let v = measured(&[
+            (544.6875, 1147.2342427587137),
+            (542.1877233514388, 1144.6875),
+            (535.3125, 1137.6831041094847),
+        ]);
+        for join in 0..3 {
+            let mut s = Stroker::new(1.0416666666666667, 0, join);
+            s.calc_join(v[0], v[1], v[2], v[0].dist, v[1].dist);
+            assert_eq!(
+                s.out,
+                vec![[541.8125880934019, 1145.0488377954835]],
+                "join {join}"
+            );
+            s.calc_join(v[2], v[1], v[0], v[1].dist, v[0].dist);
+            assert_eq!(
+                s.out,
+                vec![[542.5628793119596, 1144.3261832959613]],
+                "join {join}"
+            );
+        }
+    }
+
+    #[test]
+    fn round_join_and_round_cap_are_agg_bit_for_bit() {
+        let v = measured(&[(0.3, 0.7), (10.123, 1.9), (13.37, 9.81)]);
+        let mut s = Stroker::new(3.3, 1, 1);
+        s.calc_join(v[0], v[1], v[2], v[0].dist, v[1].dist);
+        assert_eq!(
+            s.out,
+            vec![
+                [10.323080316694858, 0.2621758742553326],
+                [11.123419838621077, 0.5878795228739945],
+                [11.649401351510734, 1.2734228586149987],
+            ]
+        );
+        s.calc_cap(v[0], v[1], v[0].dist);
+        assert_eq!(
+            s.out,
+            vec![
+                [0.0999196833051409, 2.3378241257446675],
+                [-0.8245572434075915, 1.9074232920974807],
+                [-1.3194915254335122, 1.0158277996773488],
+                [-1.195835089236246, 0.0035968223725627068],
+                [-0.5008204905154658, -0.7426318109519727],
+                [0.5000803166948591, -0.9378241257446673],
+            ]
+        );
     }
 
     #[test]
