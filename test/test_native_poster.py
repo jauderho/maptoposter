@@ -1099,7 +1099,8 @@ def test_nearly_straight_join_is_drawn_as_matplotlib_draws_it(native: ModuleType
                                                               tmp_path: Path) -> None:
     """One stroked polyline on black, drawn natively and by RendererAgg.draw_path_collection: the same pixels."""
     width, height, dpi = 640, 1200, 300.0
-    rgba, linewidth_pt, cap = (1.0, 1.0, 1.0, 0.35), 0.25, "butt"
+    rgba, linewidth_pt = (1.0, 1.0, 1.0, 0.35), 0.25
+    cap: Literal["butt"] = "butt"
     x0, y0, x1, y1 = clip = (15.0, 15.0, width - 15.0, height - 15.0)
     # matplotlib flips the y-up vertices back to y * -1 + height: exact for these.
     assert all(-(height - y) + height == y for _, y in NEAR_STRAIGHT)
@@ -1116,10 +1117,13 @@ def test_nearly_straight_join_is_drawn_as_matplotlib_draws_it(native: ModuleType
 
     new_renderer: Callable[[int, int, float], RendererAgg] = RendererAgg
     renderer = new_renderer(width, height, dpi)
+    # No type hints in RendererAgg: bound to typed names before the calls.
+    draw_path: Callable[[GraphicsContextBase, MplPath, Transform, native_poster.RGBA], None] = renderer.draw_path
+    buffer_rgba: Callable[[], memoryview] = renderer.buffer_rgba
     gc = renderer.new_gc()
     gc.set_foreground((0.0, 0.0, 0.0, 1.0))
-    renderer.draw_path(gc, MplPath([[0, 0], [width, 0], [width, height], [0, height], [0, 0]], [1, 2, 2, 2, 79]), IdentityTransform(),
-                       (0.0, 0.0, 0.0, 1.0))
+    draw_path(gc, MplPath([[0, 0], [width, 0], [width, height], [0, height], [0, 0]], [1, 2, 2, 2, 79]), IdentityTransform(),
+              (0.0, 0.0, 0.0, 1.0))
     gc = renderer.new_gc()
     gc.set_linewidth(linewidth_pt)
     gc.set_foreground(rgba, isRGBA=True)
@@ -1134,7 +1138,7 @@ def test_nearly_straight_join_is_drawn_as_matplotlib_draws_it(native: ModuleType
                                list[None], str], None] = renderer._renderer.draw_path_collection
     draw_collection(gc, IdentityTransform(), [path], np.empty((0, 3, 3)), np.empty((0, 2)), IdentityTransform(), np.empty((0, 4)),
                     np.array([rgba]), np.array([linewidth_pt]), [(0, None)], np.array([True]), [None], "screen")
-    expected = np.asarray(renderer.buffer_rgba())[..., :3]
+    expected = np.asarray(buffer_rgba())[..., :3]
     assert drawn.shape == expected.shape
     differ = np.argwhere((drawn != expected).any(axis=2))
     assert differ.size == 0, f"{len(differ)} pixels differ, first (y, x): {differ[:5].tolist()}"
