@@ -10,6 +10,8 @@
 //! Each band writes only its own rows, so the pixels do not depend on the
 //! thread count.
 
+pub use mtp_render::hillshade::Hillshade;
+use mtp_render::hillshade::{Blender, HillshadeError};
 use rayon::prelude::*;
 use thiserror::Error;
 
@@ -28,16 +30,8 @@ pub enum BlendError {
         actual: usize,
         expected: usize,
     },
-    #[error("grid must be at least 1x1, got {width} columns and {values} values")]
-    GridShape { width: usize, values: usize },
-    #[error("grid value {value} at index {index} is not in 0 to 1")]
-    GridValue { index: usize, value: f32 },
-    #[error("{name} value {value} at index {index} is not finite")]
-    Coordinate {
-        name: &'static str,
-        index: usize,
-        value: f64,
-    },
+    #[error(transparent)]
+    Hillshade(#[from] HillshadeError),
     #[error("run starts must begin at 0, increase and be less than {rows}")]
     RunStarts { rows: usize },
     #[error("band rows must be at least 1")]
@@ -56,44 +50,8 @@ impl BlendError {
     }
 }
 
-/// The hillshade overlay: an alpha grid and one color.
-pub struct Hillshade<'a> {
-    /// Overlay alpha (0 to 1), `grid_width` values per grid row, rows in order.
-    pub grid: &'a [f32],
-    pub grid_width: usize,
-    /// Fractional grid column of each region column (pixel centre).
-    pub u: &'a [f64],
-    /// Fractional grid row of each region row (pixel centre).
-    pub v: &'a [f64],
-    pub rgb: [u8; 3],
-}
-
-/// Where a pixel coordinate samples the grid: two cells and the weight of the second.
-#[derive(Clone, Copy)]
-struct Sample {
-    lo: usize,
-    hi: usize,
-    frac: f32,
-}
-
-impl Sample {
-    /// numpy's `_upsample_bilinear` for one coordinate on an axis of `n` cells.
-    ///
-    /// Clip to 0..n-1 (np.clip: maximum, then minimum), truncate to an index
-    /// (astype(intp)), clamp it to n-2, then the fraction in float64 cast to float32.
-    fn new(x: f64, n: usize) -> Self {
-        let x = x.max(0.0).min(n as f64 - 1.0);
-        // x is finite and in 0..n-1: the cast truncates toward zero, as numpy.
-        let lo = (x as usize).min(n.saturating_sub(2));
-        Self {
-            lo,
-            hi: (lo + 1).min(n - 1),
-            frac: (x - lo as f64) as f32,
-        }
-    }
-}
-
-/// Blend the hillshade color into `rows` with the bilinear alpha of `shade.grid`.
+/// Blend the hillshade color into `rows` with the bilinear alpha of `shade.grid`
+/// (mtp_render::hillshade, the blend of the poster renderer too).
 ///
 /// `rows` holds `shade.v.len()` rows of `shade.u.len()` RGBA pixels. For each
 /// pixel: alpha = trunc(bilinear(grid) * 256 + 0.5) in float32, then for each
@@ -104,67 +62,14 @@ pub fn hillshade(
     band_rows: usize,
     threads: usize,
 ) -> Result<(), BlendError> {
-    let width = shade.u.len();
-    check_rows(rows, shade.v.len(), width)?;
-    let grid_width = shade.grid_width;
-    if grid_width == 0 || shade.grid.is_empty() || !shade.grid.len().is_multiple_of(grid_width) {
-        return Err(BlendError::GridShape {
-            width: grid_width,
-            values: shade.grid.len(),
-        });
-    }
-    let grid_height = shade.grid.len() / grid_width;
-    // Values in 0..1 keep alpha in 0..256, the range of the numpy table lookup.
-    if let Some((index, &value)) = shade
-        .grid
-        .iter()
-        .enumerate()
-        .find(|&(_, value)| !(0.0..=1.0).contains(value))
-    {
-        return Err(BlendError::GridValue { index, value });
-    }
-    check_finite("u", shade.u)?;
-    check_finite("v", shade.v)?;
+    check_rows(rows, shade.v.len(), shade.u.len())?;
+    let blender = Blender::new(shade)?;
     check_bands(band_rows, threads)?;
-
-    let columns: Vec<Sample> = shade
-        .u
-        .iter()
-        .map(|&u| Sample::new(u, grid_width))
-        .collect();
-    let rgb = shade.rgb.map(i32::from);
-    let grid = shade.grid;
     run_bands(rows, band_rows, threads, |first, band| {
         // One grid row interpolated between two grid rows, for each pixel row.
-        let mut line = vec![0.0_f32; grid_width];
+        let mut line = blender.line();
         for (offset, row) in band.iter_mut().enumerate() {
-            let at = Sample::new(shade.v[first + offset], grid_height);
-            let (r0, r1) = (
-                &grid[at.lo * grid_width..][..grid_width],
-                &grid[at.hi * grid_width..][..grid_width],
-            );
-            // numpy: grid[r0] * (1 - fv) + grid[r1] * fv, in float32.
-            let keep = 1.0_f32 - at.frac;
-            for ((value, &a), &b) in line.iter_mut().zip(r0).zip(r1) {
-                *value = a * keep + b * at.frac;
-            }
-            for (pixel, column) in row
-                .as_chunks_mut::<PIXEL_BYTES>()
-                .0
-                .iter_mut()
-                .zip(&columns)
-            {
-                // numpy: rows[c0] * (1 - fu) + rows[c1] * fu, then * 256 + 0.5, in float32.
-                let value =
-                    line[column.lo] * (1.0_f32 - column.frac) + line[column.hi] * column.frac;
-                // In 0..=256.5 (grid values in 0..1): the cast truncates toward zero, as numpy.
-                let alpha = (value * 256.0_f32 + 0.5_f32) as i32;
-                for (channel, &color) in pixel.iter_mut().zip(&rgb) {
-                    let old = i32::from(*channel);
-                    // Between old and color, so in 0..=255; >> is an arithmetic shift.
-                    *channel = (old + (((color - old) * alpha) >> 8)) as u8;
-                }
-            }
+            blender.blend_row(first + offset, &mut line, row);
         }
     })
 }
@@ -237,17 +142,6 @@ fn check_rows(rows: &[&mut [u8]], count: usize, width: usize) -> Result<(), Blen
             actual: row.len(),
             expected: row_bytes,
         }),
-        None => Ok(()),
-    }
-}
-
-fn check_finite(name: &'static str, values: &[f64]) -> Result<(), BlendError> {
-    match values
-        .iter()
-        .enumerate()
-        .find(|(_, value)| !value.is_finite())
-    {
-        Some((index, &value)) => Err(BlendError::Coordinate { name, index, value }),
         None => Ok(()),
     }
 }

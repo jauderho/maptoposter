@@ -15,6 +15,7 @@ pub mod agg;
 pub mod bundle;
 pub mod cleanup;
 pub mod geom;
+pub mod hillshade;
 pub mod idat;
 pub mod layout;
 pub mod map;
