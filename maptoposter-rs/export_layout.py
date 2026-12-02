@@ -12,13 +12,13 @@ export_scene.py):
 Everything after `--` goes to the maptoposter CLI unchanged. One theme and
 PNG output; the poster must be one the native renderer draws
 (render.native_poster.ineligible_reason: opaque theme background,
---road-render combined, no --topo or --gpx, a cached prepared bundle). The
+--road-render combined, no --gpx, a cached prepared bundle). The
 script does not use the network itself; for an offline run use a warm
 CACHE_DIR (and a network block). It writes no poster.
 
 How it works: the CLI runs as usual, with the native renderer's capture
 (render.native_poster: the layout of the map layers and the extra records
-after the map, as the poster's own savefig draws them). In place of the
+with their places between them, as the poster's own savefig draws them). In place of the
 native render, this script writes the layout JSON (plus the bundle file and
 the CLI arguments, information only) and the extra records (a FORMAT.md
 scene). `mtp-render from-bundle BUNDLE LAYOUT EXTRAS OUT.png` renders them;

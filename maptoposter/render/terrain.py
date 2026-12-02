@@ -21,11 +21,13 @@ from numpy.typing import NDArray
 from maptoposter.render.bands import band_threads, map_row_bands
 from maptoposter.render.fades import _agg_buffer
 from maptoposter.render.native import native_module
+from maptoposter.render.native_poster import HillshadeBlend, HillshadeRecorder
 from maptoposter.themes import Theme
 
 if TYPE_CHECKING:
     # Only used for type hints.
     from matplotlib.backend_bases import RendererBase
+    from matplotlib.contour import ContourSet
 
     from maptoposter.terrain import TerrainGrid
 
@@ -128,10 +130,9 @@ class _HillshadeImage(AxesImage):
             return
         super().draw(renderer)
 
-    def _draw_agg(self, renderer: RendererAgg) -> bool:
-        """Blend into the Agg buffer. False if the plain drawing must be used instead."""
-        buf = _agg_buffer(renderer)
-        height, width = buf.shape[:2]
+    def _blend(self, renderer: RendererAgg) -> HillshadeBlend | None:
+        """What _draw_agg blends on the renderer's canvas, or None if no pixel is covered."""
+        height, width = int(renderer.height), int(renderer.width)
         left, right, bottom, top = self.get_extent()
         (dx0, dy0), (dx1, dy1) = self.get_transform().transform(np.array([[left, bottom], [right, top]]))
         clip = self.get_clip_box() or self.axes.bbox
@@ -140,16 +141,29 @@ class _HillshadeImage(AxesImage):
         y0 = max(math.floor(max(min(dy0, dy1), clip.y0)), 0)
         y1 = min(math.ceil(min(max(dy0, dy1), clip.y1)), height)
         if x1 <= x0 or y1 <= y0:
-            return True
-        region = buf[height - y1:height - y0, x0:x1]
-        if not (region[..., 3] == 255).all():
-            return False
-        # The same pixels as 32-bit words (one RGBA pixel each); the buffer is C-contiguous.
-        region32 = buf.view(np.uint32)[height - y1:height - y0, x0:x1, 0]
+            return None
         ny, nx = self.hillshade_alpha.shape
         # Pixel centres in grid cell units (cell centres at 0..n-1); buffer rows go top-down.
         u = (np.arange(x0, x1) + 0.5 - dx0) / (dx1 - dx0) * nx - 0.5
         v = (np.arange(y1 - 1, y0 - 1, -1) + 0.5 - dy0) / (dy1 - dy0) * ny - 0.5
+        return HillshadeBlend(x0, height - y1, x1, height - y0, self.hillshade_alpha, u, v, self.hillshade_rgb)
+
+    def _draw_agg(self, renderer: RendererAgg) -> bool:
+        """Blend into the Agg buffer (or record, for a HillshadeRecorder). False if the plain drawing must be used instead."""
+        shade = self._blend(renderer)
+        if shade is None:
+            return True
+        if isinstance(renderer, HillshadeRecorder):
+            renderer.record_hillshade(shade)
+            return True
+        buf = _agg_buffer(renderer)
+        height, width = buf.shape[:2]
+        region = buf[shade.y0:shade.y1, shade.x0:shade.x1]
+        if not (region[..., 3] == 255).all():
+            return False
+        # The same pixels as 32-bit words (one RGBA pixel each); the buffer is C-contiguous.
+        region32 = buf.view(np.uint32)[shade.y0:shade.y1, shade.x0:shade.x1, 0]
+        u, v = shade.u, shade.v
         blend_hillshade = _native_blend_hillshade()
         if blend_hillshade is not None:
             blend_hillshade(region, self.hillshade_alpha, u, v, self.hillshade_rgb, HILLSHADE_BAND_ROWS, band_threads(height * width))
@@ -186,8 +200,12 @@ def _add_terrain_artists(
     scale_factor: float,
     contour_interval: float | None,
     gids: tuple[str | None, str | None] = (None, None),
-) -> None:
-    """Hillshade image and contour lines of a terrain grid (--topo). gids: SVG ids (hillshade, contours)."""
+) -> ContourSet | None:
+    """
+    Hillshade image and contour lines of a terrain grid (--topo). gids: SVG ids (hillshade, contours).
+
+    Returns the contour lines (None without contour levels), for the native renderer (render.native_poster).
+    """
     color = mcolors.to_rgb(theme.get("hillshade") or theme["text"])
     alpha = _hillshade_alpha(grid)
     rgba = np.empty((*grid.elevation.shape, 4))
@@ -202,9 +220,9 @@ def _add_terrain_artists(
 
     levels, is_index = terrain.contour_levels(grid.elevation, contour_interval)
     if not levels.size:
-        return
+        return None
     contour_color = theme.get("contour")
-    ax.contour(
+    return ax.contour(
         grid.x,
         grid.y,
         grid.elevation,

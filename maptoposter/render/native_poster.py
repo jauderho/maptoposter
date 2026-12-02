@@ -12,14 +12,18 @@ pixel buffer, which keeps every drawing call in order:
   the background patches before them) become the layout (maptoposter-rs/LAYOUT.md):
   each layer names its bundle arrays and has its data-to-pixel affine and Agg
   style; Rust rebuilds the paths from the bundle file (memory-mapped);
-- everything after the map becomes the extra records, a scene in the
-  maptoposter-rs/FORMAT.md layout: the fades (fades.FadeBlend), the glyph
-  bitmaps of each text (matplotlib's own FreeType rendering in
-  RendererAgg.draw_text) and the other paths (the divider), cleaned by
-  matplotlib's Path.cleaned (the C++ code of Agg's draw_path).
+- everything else becomes the extra records, a scene in the
+  maptoposter-rs/FORMAT.md layout: the --topo hillshade (HillshadeBlend),
+  the --topo contours (one PATH record per contour path), the fades
+  (fades.FadeBlend), the glyph bitmaps of each text (matplotlib's own
+  FreeType rendering in RendererAgg.draw_text) and the other paths (the
+  divider), cleaned by matplotlib's Path.cleaned (the C++ code of Agg's
+  draw_path). The layout's extras_at keeps the order: for each extra
+  record, the map layers drawn before it (the hillshade is drawn after the
+  backgrounds, the contours after the polygon layers).
 
 maptoposter_native.render_poster_png then renders the map and the extra
-records with its Agg port and writes the PNG with the chunks of
+records in that order with its Agg port and writes the PNG with the chunks of
 png._save_png_rgb. The file is byte-identical to the matplotlib drawing
 with the native PNG encoder (MAPTOPOSTER_NATIVE_RENDER=0).
 
@@ -85,14 +89,15 @@ CAPTURE_FORMAT = "mtpcapture"
 RENDER_MAX_THREADS = 4
 
 LAYOUT_FORMAT = "maptoposter-layout"
-LAYOUT_VERSION = 1
+# Version 2: extras_at (map layers drawn after extra records, LAYOUT.md).
+LAYOUT_VERSION = 2
 
 # Scene file (maptoposter-rs/FORMAT.md): header, record header, record tags.
 _SCENE_MAGIC = b"MTPSCENE"
 _SCENE_VERSION = 1
 _SCENE_HEADER = struct.Struct("<8sHHIIfII")
 _RECORD_HEADER = struct.Struct("<BBHI")
-_TAG_PATH, _TAG_FADE, _TAG_TEXT = 1, 3, 4
+_TAG_PATH, _TAG_FADE, _TAG_TEXT, _TAG_HILLSHADE = 1, 3, 4, 5
 _PATH_FILL, _PATH_STROKE, _PATH_ANTIALIASED, _PATH_CLIP_RECT = 1, 2, 4, 8
 _TEXT_CLIP_RECT, _TEXT_ANTIALIASED = 1, 2
 # Path codes the renderer draws (no curves).
@@ -104,6 +109,37 @@ JOINS: tuple[str, ...] = ("miter", "round", "bevel")
 type Json = dict[str, object]
 type RGBA = tuple[float, float, float, float]
 type Rect = tuple[float, float, float, float]
+
+
+@dataclass(frozen=True, slots=True)
+class HillshadeBlend:
+    """
+    What a _HillshadeImage blends on an Agg canvas (the fast path), in pixels, y down.
+
+    The region [x0, x1) x [y0, y1); u and v are the fractional grid column of
+    each region column and grid row of each region row (top row first), as
+    the native blend_hillshade takes them.
+    """
+
+    x0: int
+    y0: int
+    x1: int
+    y1: int
+    alpha: NDArray[np.float32]
+    u: NDArray[np.float64]
+    v: NDArray[np.float64]
+    rgb: tuple[int, int, int]
+
+
+class HillshadeRecorder:
+    """
+    An Agg renderer that records the hillshade instead of blending it (_CaptureRenderer).
+
+    A _HillshadeImage drawn on it hands its HillshadeBlend to record_hillshade; it never touches the pixel buffer.
+    """
+
+    def record_hillshade(self, shade: HillshadeBlend) -> None:
+        raise NotImplementedError
 
 
 class UnsupportedDrawError(Exception):
@@ -161,11 +197,17 @@ class NativeMap:
     bundle_path: str
     fill_paths: Callable[[], None] = _nothing_to_fill
     layers: dict[int, MapLayer] = field(default_factory=dict)
+    # Other collections (the --topo contours), drawn as PATH extra records, one per path.
+    path_records: set[int] = field(default_factory=set)
     # The collections, kept alive so that their ids stay unique.
     _artists: list[Collection] = field(default_factory=list)
 
     def add(self, collection: Collection, layer: MapLayer) -> None:
         self.layers[id(collection.get_paths())] = layer
+        self._artists.append(collection)
+
+    def add_path_records(self, collection: Collection) -> None:
+        self.path_records.add(id(collection.get_paths()))
         self._artists.append(collection)
 
 
@@ -183,8 +225,6 @@ def ineligible_reason(prepared: PreparedData, theme: Theme, options: RenderOptio
         return "theme background is not opaque"
     if options.road_render != "combined":
         return f"--road-render {options.road_render}"
-    if options.terrain_grid is not None:
-        return "--topo"
     if options.routes:
         return "--gpx"
     bundle_path = prepared.get("bundle_path")
@@ -202,11 +242,13 @@ def native_map(
     roads: Sequence[tuple[str, Collection]],
     lines: Sequence[tuple[str, Collection]],
     fill_paths: Callable[[], None] = _nothing_to_fill,
+    others: Sequence[Collection] = (),
 ) -> NativeMap:
     """
-    The NativeMap of the collections that render_poster added (render.areas, render.roads).
+    The NativeMap of the collections that render_poster added (render.areas, render.roads, render.terrain).
 
     fill_paths gives stand-in road and line paths their real paths (NativeMap).
+    others (the --topo contours) are drawn from their own paths (PATH extra records).
     """
     bundle_path = prepared.get("bundle_path")
     if bundle_path is None:
@@ -222,6 +264,8 @@ def native_map(
         ))
     for name, collection in lines:
         native.add(collection, MapLayer(name, {"kind": "lines", "layer": name}))
+    for collection in others:
+        native.add_path_records(collection)
     return native
 
 
@@ -314,7 +358,7 @@ class _CaptureAgg:
         self._capture.glyph(image, x, y, angle, gc)
 
 
-class _CaptureRenderer(RendererAgg, FadeRecorder):
+class _CaptureRenderer(RendererAgg, FadeRecorder, HillshadeRecorder):
     """
     An Agg renderer that draws nothing and keeps every drawing call (see the module docstring).
 
@@ -341,6 +385,8 @@ class _CaptureRenderer(RendererAgg, FadeRecorder):
         self._canvas = (width, height)
         self.layers: list[Json] = []
         self._extras: list[bytes] = []
+        # For each extra record: the map layers drawn before it (LAYOUT.md extras_at).
+        self.extras_at: list[int] = []
         self._text: _Text | None = None
 
     # --- RendererAgg methods that touch the pixel buffer: not supported -----
@@ -395,6 +441,7 @@ class _CaptureRenderer(RendererAgg, FadeRecorder):
 
     def _extra(self, tag: int, payload: bytes) -> None:
         self._extras.append(_RECORD_HEADER.pack(tag, 0, 0, len(payload)) + payload)
+        self.extras_at.append(len(self.layers))
 
     def _style(self, gc: GraphicsContextBase, transform: Transform, fill: RGBA | None, stroke: RGBA,
                linewidth_pt: float, antialiased: bool, source: str) -> Json:
@@ -436,8 +483,15 @@ class _CaptureRenderer(RendererAgg, FadeRecorder):
                 **self._style(gc, transform, fill, stroke, linewidth, antialiased, "draw_path"),
             })
             return
+        self._path_record(path, transform, fill, stroke, linewidth, antialiased, gc, simplify)
+
+    def _path_record(self, path: MplPath, transform: Transform, fill: RGBA | None, stroke: RGBA, linewidth_pt: float,
+                     antialiased: bool, gc: GraphicsContextBase, simplify: bool) -> None:
+        """A PATH record: the path cleaned as Agg cleans it (matplotlib's Path.cleaned), with its style."""
         width, height = self._canvas
-        stroke_width = self._px(linewidth)
+        stroke_width = self._px(linewidth_pt)
+        # As Agg: stroke-only paths are clipped to the canvas.
+        clip = fill is None
         cleaned = path.cleaned(
             transform + self._flip(), remove_nans=True, clip=(0.0, 0.0, float(width), float(height)) if clip else None,
             simplify=simplify, curves=True, stroke_width=stroke_width, snap=gc.get_snap(),
@@ -449,7 +503,7 @@ class _CaptureRenderer(RendererAgg, FadeRecorder):
             raise UnsupportedDrawError("curves are not supported")
         xy = np.ascontiguousarray(np.asarray(cleaned.vertices, dtype="<f8")[keep])
         clip_rect = self._clip_rect(gc)
-        flags = ((_PATH_FILL if fill is not None else 0) | (_PATH_STROKE if linewidth != 0 else 0)
+        flags = ((_PATH_FILL if fill is not None else 0) | (_PATH_STROKE if linewidth_pt != 0 else 0)
                  | (_PATH_ANTIALIASED if antialiased else 0) | (_PATH_CLIP_RECT if clip_rect is not None else 0))
         payload = b"".join((
             struct.pack("<BBBBI", flags, CAPS.index(gc.get_capstyle()), JOINS.index(gc.get_joinstyle()), 0,
@@ -470,11 +524,15 @@ class _CaptureRenderer(RendererAgg, FadeRecorder):
         if not paths or not (len(faces) or len(edges)):
             return  # Agg draws nothing.
         self._check_gc(gc)
+        if id(paths) in self._native.path_records:
+            self._path_records(
+                gc, master_transform, paths, all_transforms, offsets, offset_trans, faces, edges, linewidths, linestyles,
+                antialiaseds,
+            )
+            return
         layer = self._native.layers.get(id(paths))
         if layer is None:
             raise UnsupportedDrawError("a path collection that is not a map layer")
-        if self._extras:
-            raise UnsupportedDrawError(f"map layer {layer.label} drawn after the fades or text")
         if layer.paths is not None and len(paths) != layer.paths:
             raise UnsupportedDrawError(f"map layer {layer.label}: {len(paths)} paths, the bundle has {layer.paths}")
         if gc.get_forced_alpha():
@@ -510,6 +568,51 @@ class _CaptureRenderer(RendererAgg, FadeRecorder):
             "geometry": layer.geometry,
             **self._style(gc, transform, fill, stroke, linewidth, antialiased, "draw_path_collection"),
         })
+
+    def _path_records(
+        self, gc: GraphicsContextBase, master_transform: Transform, paths: Sequence[MplPath], all_transforms: ArrayLike,
+        offsets: ArrayLike, offset_trans: Transform, faces: NDArray[np.float64], edges: NDArray[np.float64],
+        linewidths: ArrayLike, linestyles: Sequence[tuple[float | None, ArrayLike | None]], antialiaseds: ArrayLike,
+    ) -> None:
+        """
+        A draw_path_collection call of NativeMap.path_records: one PATH record per path.
+
+        Path i has the style of Agg's _draw_path_collection_generic: face,
+        edge, line width, dashes and antialiasing i modulo their counts; no
+        simplification (as Agg for a collection).
+        """
+        widths = np.asarray(linewidths, dtype=np.float64).ravel()
+        aas = np.asarray(antialiaseds).ravel()
+        if len(np.asarray(all_transforms).reshape(-1)):
+            raise UnsupportedDrawError("per-path transforms are not supported")
+        offset_xy = np.asarray(offsets, dtype=np.float64).reshape(-1, 2)
+        if len(offset_xy) > len(paths):
+            raise UnsupportedDrawError("more offsets than paths in a path collection")
+        _uniform("offsets", offset_xy)
+        transform: Transform = master_transform
+        if len(offset_xy):
+            xo, yo = offset_trans.transform(offset_xy[0])
+            transform = transform + Affine2D().translate(float(xo), float(yo))
+        if gc.get_forced_alpha():
+            raise UnsupportedDrawError("path collection with a forced alpha")
+        if len(edges) and not len(widths):
+            raise UnsupportedDrawError("path collection with edge colors and no line widths")
+        if not len(aas):
+            raise UnsupportedDrawError("path collection without antialiasing flags")
+        if not linestyles:
+            _solid(gc.get_dashes())
+        for i, path in enumerate(paths):
+            if not len(np.asarray(path.vertices)):
+                continue  # Agg draws nothing.
+            fill = _rgba(faces[i % len(faces)]) if len(faces) else None
+            if len(edges):
+                stroke, linewidth = _rgba(edges[i % len(edges)]), float(widths[i % len(widths)])
+                if linestyles:
+                    _solid(linestyles[i % len(linestyles)])
+            else:
+                # No edge colors: Agg draws no stroke.
+                stroke, linewidth = _rgba(gc.get_rgb()), 0.0
+            self._path_record(path, transform, fill, stroke, linewidth, bool(aas[i % len(aas)]), gc, simplify=False)
 
     @override
     def draw_text(self, gc: GraphicsContextBase, x: float, y: float, s: str, prop: FontProperties, angle: float,
@@ -555,6 +658,18 @@ class _CaptureRenderer(RendererAgg, FadeRecorder):
             height, width = mask.shape
             # Agg blends the bitmap rows [y - h, y) (y down) from column x.
             text.glyphs.append(struct.pack("<iiII", int(x), int(y) - height, width, height) + mask.tobytes())
+
+    @override
+    def record_hillshade(self, shade: HillshadeBlend) -> None:
+        """A _HillshadeImage: one HILLSHADE record."""
+        ny, nx = shade.alpha.shape
+        payload = b"".join((
+            struct.pack("<B3x4i3BxII", 0, shade.x0, shade.y0, shade.x1, shade.y1, *shade.rgb, nx, ny),
+            np.ascontiguousarray(shade.alpha, dtype="<f4").tobytes(),
+            np.ascontiguousarray(shade.u, dtype="<f8").tobytes(),
+            np.ascontiguousarray(shade.v, dtype="<f8").tobytes(),
+        ))
+        self._extra(_TAG_HILLSHADE, payload)
 
     @override
     def record_fade(self, fade: FadeBlend) -> None:
@@ -603,6 +718,7 @@ class PosterCanvas(FigureCanvasAgg):
             "height": height,
             "dpi": float(figure.dpi),
             "layers": renderer.layers,
+            "extras_at": renderer.extras_at,
             "bundle": native.bundle_path,
         }
         if bbox_inches_restore is not None:

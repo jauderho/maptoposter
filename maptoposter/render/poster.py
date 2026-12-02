@@ -131,8 +131,9 @@ def render_poster(prepared: PreparedData, theme: Theme, output_file: str, option
     scale_factor = min(options.height, options.width) / 12.0
 
     # Layer 1b: --topo hillshade and contours
+    contours = None
     if options.terrain_grid is not None:
-        _add_terrain_artists(
+        contours = _add_terrain_artists(
             ax, options.terrain_grid, theme, scale_factor, options.contour_interval,
             (svg_gid("hillshade", "Hillshade"), svg_gid("contours", "Contours")),
         )
@@ -157,7 +158,8 @@ def render_poster(prepared: PreparedData, theme: Theme, output_file: str, option
             _fill_line_segments(prepared, line_artists)
 
         native = native_poster.native_map(
-            prepared, options.road_twins, polygon_artists, road_artists, line_artists, fill_paths
+            prepared, options.road_twins, polygon_artists, road_artists, line_artists, fill_paths,
+            [] if contours is None else [contours],
         )
 
     crop_xlim, crop_ylim = _set_map_limits(ax, fig, prepared, options.point, options.dist)

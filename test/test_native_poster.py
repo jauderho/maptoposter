@@ -24,7 +24,9 @@ import osmnx as ox
 import pytest
 from matplotlib.backends.backend_agg import RendererAgg
 from matplotlib.collections import LineCollection
+from matplotlib.contour import ContourSet
 from matplotlib.figure import Figure
+from pyproj import Transformer
 from shapely.geometry import LineString
 
 from maptoposter import config, parallel, prepare
@@ -36,7 +38,9 @@ from maptoposter.options import RenderOptions
 from maptoposter.prepare import PreparedData
 from maptoposter.render import native_poster, poster, roads
 from maptoposter.render import native as render_native
+from maptoposter.render import terrain as render_terrain
 from maptoposter.render.native_poster import UnsupportedDrawError
+from maptoposter.terrain import TerrainGrid
 from maptoposter.themes import Theme
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -112,14 +116,15 @@ def _options(venice: dict[str, Any], **changes: Any) -> RenderOptions:
     return replace(options, **changes)
 
 
-def _render(venice: dict[str, Any], out: Path, theme: str = "noir", **changes: Any) -> bytes:
+def _render(venice: dict[str, Any], out: Path, theme: str | Theme = "noir", **changes: Any) -> bytes:
     """render_poster of the Venice bundle (loaded from its file) to out; the file bytes."""
-    poster.render_poster(read_bundle(venice["bundle"]), theme_lib.load_theme(theme), str(out), _options(venice, **changes))
+    loaded = theme_lib.load_theme(theme) if isinstance(theme, str) else theme
+    poster.render_poster(read_bundle(venice["bundle"]), loaded, str(out), _options(venice, **changes))
     return out.read_bytes()
 
 
 def _render_both(venice: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
-                 theme: str = "noir", **changes: Any) -> tuple[bytes, bytes, str]:
+                 theme: str | Theme = "noir", **changes: Any) -> tuple[bytes, bytes, str]:
     """The poster drawn natively (if eligible) and with MAPTOPOSTER_NATIVE_RENDER=0, and the native run's log."""
     with caplog.at_level(logging.DEBUG, logger=LOGGER), caplog.at_level(logging.DEBUG, logger="maptoposter.render.poster"):
         native_bytes = _render(venice, tmp_path / "native.png", theme, **changes)
@@ -161,7 +166,6 @@ def _noop_render(*_args: object) -> None:
         ({"output_format": "svg"}, "format svg"),
         ({"output_format": "pdf"}, "format pdf"),
         ({"road_render": "separate"}, "--road-render separate"),
-        ({"terrain_grid": object()}, "--topo"),
         ({"routes": [np.zeros((2, 2))]}, "--gpx"),
     ],
 )
@@ -245,6 +249,138 @@ def test_separate_roads_are_drawn_by_matplotlib(
     native_bytes, matplotlib_bytes, log = _render_both(venice, tmp_path, monkeypatch, caplog, road_render="separate")
     assert "Native render: off (--road-render separate)" in log
     assert native_bytes == matplotlib_bytes
+
+
+# --- --topo: hillshade and contours ------------------------------------------------
+
+
+def _terrain(venice: dict[str, Any], peak: float = 180.0, span: float = 1.3, shape: tuple[int, int] = (50, 40)) -> TerrainGrid:
+    """
+    A synthetic terrain grid around the Venice map centre, span x DIST to each side (no tiles).
+
+    Hills up to peak metres and a sea corner (< 0 m: flat in the hillshade, no contours).
+    """
+    crs = read_bundle(venice["bundle"])["crs"]
+    cx, cy = Transformer.from_crs("EPSG:4326", crs, always_xy=True).transform(POINT[1], POINT[0])
+    ny, nx = shape
+    x = np.linspace(cx - span * DIST, cx + span * DIST, nx)
+    y = np.linspace(cy - span * DIST, cy + span * DIST, ny)
+    gx, gy = np.meshgrid(np.linspace(0.0, 3.0, nx), np.linspace(0.0, 2.0, ny))
+    elevation = (peak / 2) * (1 + np.sin(2.1 * gx) * np.cos(1.7 * gy)) - 25.0 * np.exp(-((gx - 3) ** 2 + gy**2))
+    return TerrainGrid(elevation.astype(np.float32), x, y, zoom=12)
+
+
+def _colored_theme() -> Theme:
+    """noir with its own contour and hillshade colors (contours at alpha 1)."""
+    return {**theme_lib.load_theme("noir"), "contour": "#3fa34d", "hillshade": "#d0b080"}
+
+
+def test_topo_is_eligible(venice: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_extension(monkeypatch, _noop_render)
+    prepared, theme = _prepared_with(str(venice["bundle"])), theme_lib.load_theme("noir")
+    assert native_poster.ineligible_reason(prepared, theme, _options(venice, terrain_grid=_terrain(venice))) is None
+
+
+@pytest.mark.parametrize(
+    ("theme", "changes"),
+    [
+        ("noir", {}),
+        ("terracotta", {"contour_interval": 10.0}),
+        ("colored", {"dpi": 150}),
+        # A flat grid: the hillshade alone (no contour levels).
+        ("blueprint", {"peak": 0.0}),
+    ],
+    ids=["noir", "terracotta-10m", "contour-and-hillshade-colors-150dpi", "flat-no-contours"],
+)
+def test_native_topo_poster_is_byte_identical(
+    native: ModuleType, venice: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture, theme: str, changes: dict[str, Any],
+) -> None:
+    peak = changes.pop("peak", 180.0)
+    loaded = _colored_theme() if theme == "colored" else theme
+    native_bytes, matplotlib_bytes, log = _render_both(
+        venice, tmp_path, monkeypatch, caplog, loaded, terrain_grid=_terrain(venice, peak), **changes
+    )
+    assert "Native render: " in log and "map layers" in log, log
+    assert native_bytes == matplotlib_bytes
+
+
+def test_topo_capture_puts_the_hillshade_below_the_map_layers(native: ModuleType, venice: dict[str, Any]) -> None:
+    """The hillshade record comes right after the two backgrounds; the contours are PATH records before the roads."""
+    fig, native_map = _figure(venice, terrain_grid=_terrain(venice))
+    capture = native_poster.capture(fig, "#000000", 100, native_map)
+    layers = _layers(capture)
+    kinds = [layer["geometry"]["kind"] for layer in layers]
+    at = capture.layout["extras_at"]
+    assert isinstance(at, list) and capture.layout["version"] == 2
+    tags = _record_tags(capture.extras)
+    assert len(tags) == len(at)
+    assert tags[0] == 5 and at[0] == 2 and kinds[:2] == ["path", "path"]
+    # Contours: PATH records after the polygon layers and before the first road layer.
+    first_road = kinds.index("roads")
+    contour_at = [a for tag, a in zip(tags, at, strict=True) if tag == 1 and a < len(layers)]
+    assert contour_at and set(contour_at) == {first_road}
+    assert all(kind == "polygons" for kind in kinds[2:first_road])
+    # Everything after the map (fades, text, divider) stays after every layer.
+    assert at[-1] == len(layers)
+
+
+def test_unsupported_contours_fall_back_quietly(
+    native: ModuleType, venice: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Contours the capture cannot describe (here dashed) send the --topo poster to matplotlib, without a warning."""
+    add_terrain_artists = render_terrain._add_terrain_artists
+
+    def dashed(*args: Any, **kwargs: Any) -> ContourSet | None:
+        contours = add_terrain_artists(*args, **kwargs)
+        assert contours is not None
+        contours.set_linestyle("--")
+        return contours
+
+    monkeypatch.setattr(poster, "_add_terrain_artists", dashed)
+    native_bytes, matplotlib_bytes, log = _render_both(venice, tmp_path, monkeypatch, caplog, terrain_grid=_terrain(venice))
+    assert "Native render: not supported (dashed strokes are not supported); drawing with matplotlib" in log
+    assert "⚠" not in log
+    assert native_bytes == matplotlib_bytes
+
+
+def test_a_failing_native_topo_render_falls_back_with_a_warning(
+    venice: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    grid = _terrain(venice)
+    monkeypatch.setenv(native_poster.NATIVE_RENDER_ENV, "0")
+    reference = _render(venice, tmp_path / "reference.png", terrain_grid=grid)
+    monkeypatch.delenv(native_poster.NATIVE_RENDER_ENV)
+    extras: list[bytes] = []
+
+    def failing(bundle_path: str, layout_json: str, extra_records: bytes, *_args: object) -> None:
+        extras.append(extra_records)
+        raise ValueError("invalid extra records: hillshade")
+
+    _fake_extension(monkeypatch, failing)
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        assert _render(venice, tmp_path / "fallback.png", terrain_grid=grid) == reference
+    assert len(extras) == 1 and 5 in _record_tags(extras[0])
+    assert "Native render failed (ValueError: invalid extra records: hillshade); drawing with matplotlib" in caplog.text
+
+
+def test_native_hillshade_over_transparent_pixels_is_an_error(
+    native: ModuleType, venice: dict[str, Any], tmp_path: Path
+) -> None:
+    """matplotlib blends the hillshade only over opaque pixels: without the backgrounds the render fails."""
+    fig, native_map = _figure(venice, terrain_grid=_terrain(venice))
+    capture = native_poster.capture(fig, "#000000", 100, native_map)
+    layout = dict(capture.layout)
+    layers = _layers(capture)
+    at = capture.layout["extras_at"]
+    assert isinstance(at, list)
+    layout["layers"] = layers[2:]
+    layout["extras_at"] = [max(a - 2, 0) for a in at]
+    out = tmp_path / "out.png"
+    with pytest.raises(RuntimeError, match="hillshade over a pixel that is not opaque"):
+        native.render_poster_png(str(venice["bundle"]), json.dumps(layout), capture.extras, str(out), None, 1, 1)
+    assert not out.exists()
 
 
 # --- Fallbacks -------------------------------------------------------------------
@@ -408,7 +544,22 @@ def _layers(capture: native_poster.Capture) -> list[dict[str, Any]]:
     return layers
 
 
-def _figure(venice: dict[str, Any]) -> tuple[Figure, native_poster.NativeMap]:
+def _record_tags(extras: bytes) -> list[int]:
+    """The record tags of a scene (FORMAT.md), in order."""
+    count = struct.unpack_from("<I", extras, 28)[0]
+    pos = 32
+    (name_len,) = struct.unpack_from("<I", extras, pos)
+    pos += 4 + name_len
+    tags = []
+    for _ in range(count):
+        tag, _sub, _layer, length = struct.unpack_from("<BBHI", extras, pos)
+        tags.append(tag)
+        pos += 8 + length
+    assert pos == len(extras)
+    return tags
+
+
+def _figure(venice: dict[str, Any], **changes: Any) -> tuple[Figure, native_poster.NativeMap]:
     """The Venice poster figure as render_poster builds it for the native renderer, and its NativeMap."""
     built: dict[str, Any] = {}
     save = poster._save_poster
@@ -420,7 +571,7 @@ def _figure(venice: dict[str, Any]) -> tuple[Figure, native_poster.NativeMap]:
         mp.setattr(poster, "_save_poster", keep)
         _fake = native_poster._native_render_poster_png() or _noop_render
         mp.setattr(native_poster, "_native_render_poster_png", lambda: _fake)
-        poster.render_poster(read_bundle(venice["bundle"]), theme_lib.load_theme("noir"), "unused.png", _options(venice))
+        poster.render_poster(read_bundle(venice["bundle"]), theme_lib.load_theme("noir"), "unused.png", _options(venice, **changes))
     assert save is poster._save_poster
     assert isinstance(built["native"], native_poster.NativeMap)
     return built["fig"], built["native"]
