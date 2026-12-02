@@ -106,8 +106,10 @@ class NativeJob:
     fallback: Callable[[], None]
     render_start: float
 
-    def render(self, threads: int, png_threads: int) -> None:
+    def render(self, threads: int, png_threads: int) -> str:
+        """Render and write the poster; returns its output file."""
         self.native_render.render(self.output_file, threads, png_threads)
+        return self.output_file
 
     def finish(self, error: Exception | None) -> None:
         if error is None:

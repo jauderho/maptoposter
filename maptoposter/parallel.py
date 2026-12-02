@@ -112,7 +112,7 @@ def _shut_down_after[E: Executor](executor: E) -> Generator[E]:
     executor.shutdown(wait=True)
 
 
-def _completed(pending: dict[Future[str] | Future[None], NativeJob | None], block: bool) -> Iterator[str]:
+def _completed(pending: dict[Future[str], NativeJob | None], block: bool) -> Iterator[str]:
     """
     The output files of the done futures of pending (removed from it); with block, waits for at least one.
 
@@ -123,9 +123,7 @@ def _completed(pending: dict[Future[str] | Future[None], NativeJob | None], bloc
     for future in done:
         native_job = pending.pop(future)
         if native_job is None:
-            output_file = future.result()
-            assert output_file is not None
-            yield output_file
+            yield future.result()
             continue
         error = future.exception()
         if error is not None and not isinstance(error, Exception):
@@ -150,7 +148,7 @@ def render_all_themes(prepared_key: str, jobs: Sequence[ThemeJob], options: Rend
     pool_jobs = [job for job, eligible in zip(jobs, native, strict=True) if not eligible]
     cpus = bands.thread_count()
     # Each future maps to its NativeJob, or None for a process-pool worker.
-    pending: dict[Future[str] | Future[None], NativeJob | None] = {}
+    pending: dict[Future[str], NativeJob | None] = {}
     with ExitStack() as executors:
         if pool_jobs:
             processes = executors.enter_context(_shut_down_after(ProcessPoolExecutor(

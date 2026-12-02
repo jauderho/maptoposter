@@ -40,7 +40,7 @@ from maptoposter.bundle import bundle_arrays, read_bundle, write_bundle
 from maptoposter.fetch import osm
 from maptoposter.options import RenderOptions
 from maptoposter.prepare import PreparedData
-from maptoposter.render import native_poster, poster, roads
+from maptoposter.render import bands, native_poster, poster, roads
 from maptoposter.render import native as render_native
 from maptoposter.render import terrain as render_terrain
 from maptoposter.render.native_poster import UnsupportedDrawError
@@ -835,8 +835,12 @@ class _RecordingProcessPool(ProcessPoolExecutor):
 
     submitted: ClassVar[list[str]] = []
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, mp_context=multiprocessing.get_context("spawn"), **kwargs)
+    def __init__(
+        self, max_workers: int | None = None, *, initializer: Callable[[bool], None], initargs: tuple[bool]
+    ) -> None:
+        super().__init__(
+            max_workers, mp_context=multiprocessing.get_context("spawn"), initializer=initializer, initargs=initargs
+        )
 
     @override
     def submit(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Future[Any]:
@@ -900,10 +904,10 @@ def test_all_themes_holds_a_bounded_number_of_captures(
     native: ModuleType, venice: dict[str, Any], venice_cache: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """With slow renders on one thread, the main thread stops capturing at 1 + QUEUED_CAPTURES unfinished captures."""
-    monkeypatch.setattr(parallel.bands, "thread_count", lambda: 1)
+    monkeypatch.setattr(bands, "thread_count", lambda: 1)
     spy = _spy_render(monkeypatch, native, delay=0.05)
     in_flight: list[int] = []
-    real_render_poster = parallel.render_poster
+    real_render_poster = poster.render_poster
 
     def counting(*args: Any, **kwargs: Any) -> poster.NativeJob | None:
         job = real_render_poster(*args, **kwargs)
@@ -926,9 +930,9 @@ def test_all_themes_error_stops_cleanly(
     native: ModuleType, venice: dict[str, Any], venice_cache: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A theme that raises: the error comes out, queued renders are cancelled, no render thread is left, no hang."""
-    monkeypatch.setattr(parallel.bands, "thread_count", lambda: 1)
+    monkeypatch.setattr(bands, "thread_count", lambda: 1)
     spy = _spy_render(monkeypatch, native, delay=0.05)
-    real_render_poster = parallel.render_poster
+    real_render_poster = poster.render_poster
     jobs = _jobs(tmp_path, ALL_THEMES)
 
     def raising(prepared: PreparedData, theme: Theme, output_file: str, options: RenderOptions, **kwargs: Any) -> poster.NativeJob | None:
@@ -960,7 +964,7 @@ def test_all_themes_stopped_by_the_caller_does_not_hang(
     native: ModuleType, venice: dict[str, Any], venice_cache: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Closing the iteration early (as a KeyboardInterrupt in the caller's loop does) waits for running renders and returns."""
-    monkeypatch.setattr(parallel.bands, "thread_count", lambda: 1)
+    monkeypatch.setattr(bands, "thread_count", lambda: 1)
     _spy_render(monkeypatch, native, delay=0.05)
     renders = parallel.render_all_themes(venice_cache, _jobs(tmp_path, ALL_THEMES), _options(venice), verbose=False)
     next(renders)
