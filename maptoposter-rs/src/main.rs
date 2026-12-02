@@ -4,6 +4,7 @@
 //! Usage:
 //!   mtp-render SCENE_DIR OUT.png [--threads N] [--bands N] [--text shaped|bitmaps]
 //!              [--raster skia|agg] [--verbose]
+//!   mtp-render bundle-info BUNDLE.mtpb
 //!
 //!   SCENE_DIR          directory with scene.bin (export_scene.py output)
 //!   OUT.png            output file (8-bit RGB, pHYs at the scene dpi)
@@ -18,11 +19,14 @@
 //!                      cell rasterizer and straight-alpha blender (agg.rs)
 //!   --verbose, -v      print stage timings and the operations drawn per band
 //!                      to stderr
+//!   bundle-info        validate a prepared render bundle (maptoposter/BUNDLE_FORMAT.md)
+//!                      and print its array table and metadata
 //!
 //! Relative font paths in the scene are read from the working directory, else
 //! from the repository root.
 
 mod agg;
+mod bundle;
 mod geom;
 #[path = "../../native/src/idat.rs"]
 mod idat;
@@ -50,7 +54,7 @@ struct Args {
     verbose: bool,
 }
 
-const USAGE: &str = "usage: mtp-render SCENE_DIR OUT.png [--threads N] [--bands N] [--text shaped|bitmaps] [--raster skia|agg] [--verbose]";
+const USAGE: &str = "usage: mtp-render SCENE_DIR OUT.png [--threads N] [--bands N] [--text shaped|bitmaps] [--raster skia|agg] [--verbose]\n       mtp-render bundle-info BUNDLE.mtpb";
 
 fn parse_args() -> Result<Args> {
     let mut positional = Vec::new();
@@ -120,8 +124,27 @@ fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0
 }
 
+/// `mtp-render bundle-info BUNDLE.mtpb`: validate a bundle and print its array table.
+fn bundle_info(mut args: impl Iterator<Item = String>) -> Result<()> {
+    let (Some(path), None) = (args.next(), args.next()) else {
+        bail!("expected one BUNDLE.mtpb\n{USAGE}");
+    };
+    let bundle = bundle::Bundle::open(std::path::Path::new(&path))
+        .with_context(|| format!("invalid bundle {path}"))?;
+    print!(
+        "{}",
+        bundle
+            .table_text()
+            .with_context(|| format!("invalid bundle {path}"))?
+    );
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let start = Instant::now();
+    if std::env::args().nth(1).as_deref() == Some("bundle-info") {
+        return bundle_info(std::env::args().skip(2));
+    }
     let args = parse_args()?;
     rayon::ThreadPoolBuilder::new()
         .num_threads(args.threads)
