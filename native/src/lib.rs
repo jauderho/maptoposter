@@ -155,89 +155,11 @@ fn region_rows(region: &mut PyBuffer<u8>) -> PyResult<Vec<&mut [u8]>> {
         .collect())
 }
 
-/// A C-contiguous buffer as a slice.
-fn input_slice<'a, T: pyo3::buffer::Element>(
-    buffer: &'a PyBuffer<T>,
-    name: &str,
-) -> PyResult<&'a [T]> {
-    let pointer = buffer
-        .as_slice_ptr()
-        .ok_or_else(|| PyValueError::new_err(format!("{name} must be a C-contiguous buffer")))?;
-    // SAFETY: the pointer and length come from the buffer protocol and
-    // `buffer` keeps the buffer alive while the slice is borrowed from it. The
-    // caller must not change the buffer during the call (documented on the
-    // functions).
-    Ok(unsafe { pointer.as_ref() })
-}
-
-/// The addresses of a slice's bytes.
-fn address_range<T>(slice: &[T]) -> std::ops::Range<usize> {
-    let range = slice.as_ptr_range();
-    range.start as usize..range.end as usize
-}
-
-/// A writable C-contiguous buffer as a slice. It must not overlap the
-/// address ranges `inputs` (see `address_range`).
-fn output_slice<'a, T: pyo3::buffer::Element>(
-    buffer: &'a mut PyBuffer<T>,
-    name: &str,
-    inputs: &[std::ops::Range<usize>],
-) -> PyResult<&'a mut [T]> {
-    if buffer.readonly() {
-        return Err(PyValueError::new_err(format!("{name} must be writable")));
-    }
-    let mut pointer = buffer
-        .as_slice_ptr()
-        .ok_or_else(|| PyValueError::new_err(format!("{name} must be a C-contiguous buffer")))?;
-    let start = pointer.as_ptr().cast::<u8>() as usize;
-    let range = start..start + pointer.len() * std::mem::size_of::<T>();
-    if inputs
-        .iter()
-        .any(|other| range.start < other.end && other.start < range.end)
-    {
-        return Err(PyValueError::new_err(format!(
-            "{name} must not overlap the inputs"
-        )));
-    }
-    // SAFETY: as in `input_slice`; the buffer is writable and does not
-    // overlap the input slices (checked above). The caller must not use it
-    // during the call.
-    Ok(unsafe { pointer.as_mut() })
-}
-
-/// Run `work` on a rayon pool of `threads` threads; a panic becomes a RuntimeError.
-fn on_pool<T: Send>(threads: usize, work: impl FnOnce() -> PyResult<T> + Send) -> PyResult<T> {
-    if threads == 0 {
-        return Err(PyValueError::new_err("threads must be at least 1"));
-    }
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .build()
-        .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-    match catch_unwind(AssertUnwindSafe(|| pool.install(work))) {
-        Ok(result) => result,
-        Err(payload) => Err(PyRuntimeError::new_err(format!(
-            "the native kernel panicked: {}",
-            payload
-                .downcast_ref::<&str>()
-                .map(|s| (*s).to_owned())
-                .or_else(|| payload.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "unknown panic".to_owned())
-        ))),
-    }
-}
-
 #[pymodule]
 mod maptoposter_native {
     use std::path::PathBuf;
 
-    use super::{
-        address_range, blend, idat, idat_error, input_slice, on_pool, output_slice, region_rows,
-        render_poster_file,
-    };
-    use mtp_render::twins;
-    #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
-    use mtp_render::utm;
+    use super::{blend, idat, idat_error, region_rows, render_poster_file};
     use pyo3::buffer::PyBuffer;
     use pyo3::exceptions::PyValueError;
     use pyo3::prelude::*;
@@ -396,107 +318,6 @@ mod maptoposter_native {
         py.detach(|| blend::fade(&mut rows, width, &tables, &starts, band_rows, threads))?;
         Ok(())
     }
-
-    // utm_forward is verified bit-identical to pyproj's PROJ build on macOS
-    // arm64 only (Apple's libm, clang's FMA contraction); other targets use pyproj.
-    /// utm_forward(lon, lat, x, y, zone, south, threads)
-    /// --
-    ///
-    /// Project the points (lon[i], lat[i]) (float64 degrees) to WGS 84 / UTM
-    /// zone zone (1 to 60; south for a southern zone), writing the easting to
-    /// x[i] and the northing to y[i] (writable float64 buffers of the same
-    /// length, not overlapping lon or lat). macOS arm64 only. The arithmetic follows PROJ 9.8.1's
-    /// Poder/Engsager transverse Mercator as compiled for macOS arm64, so the
-    /// result is bit-identical to pyproj's Transformer.from_crs("epsg:4326",
-    /// <UTM CRS>, always_xy=True) there; another PROJ build can differ in the
-    /// last bits, so compare a sample with PROJ. NaN in gives NaN, a point
-    /// PROJ cannot project gives inf. All buffers must be C-contiguous. Runs on
-    /// threads threads; the result does not depend on them. The GIL is
-    /// released while it works; do not use the buffers during the call.
-    /// Raises ValueError for a bad argument.
-    #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
-    #[pyfunction]
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one keyword per input of the projection"
-    )]
-    fn utm_forward(
-        py: Python<'_>,
-        lon: PyBuffer<f64>,
-        lat: PyBuffer<f64>,
-        mut x: PyBuffer<f64>,
-        mut y: PyBuffer<f64>,
-        zone: u8,
-        south: bool,
-        threads: usize,
-    ) -> PyResult<()> {
-        let projection =
-            utm::Utm::new(zone, south).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let (lon_s, lat_s) = (input_slice(&lon, "lon")?, input_slice(&lat, "lat")?);
-        let inputs = [address_range(lon_s), address_range(lat_s)];
-        let x_s = output_slice(&mut x, "x", &inputs)?;
-        let y_s = output_slice(
-            &mut y,
-            "y",
-            &[inputs[0].clone(), inputs[1].clone(), address_range(x_s)],
-        )?;
-        py.detach(|| {
-            on_pool(threads, || {
-                utm::project(&projection, lon_s, lat_s, x_s, y_s)
-                    .map_err(|e| PyValueError::new_err(e.to_string()))
-            })
-        })
-    }
-
-    /// road_twin_flags(coords, offsets, classes, out, threads)
-    /// --
-    ///
-    /// Write the reverse twin flag (0 or 1) of each road edge to out, as
-    /// maptoposter.prepare._road_twin_flags: coords is the (V, 2) float64
-    /// vertex array, edge i the vertices offsets[i] to offsets[i + 1] (int64,
-    /// from 0 to V, not decreasing), classes its uint8 road class; out is a
-    /// writable uint8 buffer of one byte per edge (a bool array's view). All
-    /// buffers must be C-contiguous. Runs on threads threads; the result does
-    /// not depend on them. The GIL is released while it works; do not use the
-    /// buffers during the call. Raises ValueError for a bad argument.
-    #[pyfunction]
-    fn road_twin_flags(
-        py: Python<'_>,
-        coords: PyBuffer<f64>,
-        offsets: PyBuffer<i64>,
-        classes: PyBuffer<u8>,
-        mut out: PyBuffer<u8>,
-        threads: usize,
-    ) -> PyResult<()> {
-        let coords_s = input_slice(&coords, "coords")?;
-        let (offsets_s, classes_s) = (
-            input_slice(&offsets, "offsets")?,
-            input_slice(&classes, "classes")?,
-        );
-        let inputs = [
-            address_range(coords_s),
-            address_range(offsets_s),
-            address_range(classes_s),
-        ];
-        let out_s = output_slice(&mut out, "out", &inputs)?;
-        if out_s.len() != classes_s.len() {
-            return Err(PyValueError::new_err(format!(
-                "out must have one byte per edge: {} bytes, {} classes",
-                out_s.len(),
-                classes_s.len()
-            )));
-        }
-        py.detach(|| {
-            on_pool(threads, || {
-                let flags = twins::road_twin_flags(coords_s, offsets_s, classes_s)
-                    .map_err(|e| PyValueError::new_err(e.to_string()))?;
-                for (o, flag) in out_s.iter_mut().zip(flags) {
-                    *o = u8::from(flag);
-                }
-                Ok(())
-            })
-        })
-    }
 }
 
 #[cfg(test)]
@@ -530,13 +351,6 @@ mod tests {
             "{failure:?}"
         );
         assert!(unwind_guard(|| Ok(())).is_ok());
-    }
-
-    #[test]
-    fn pool_errors_and_panics_are_errors() {
-        assert!(on_pool(0, || Ok(())).is_err());
-        assert!(on_pool(2, || -> PyResult<()> { panic!("boom") }).is_err());
-        assert_eq!(on_pool(3, || Ok(rayon::current_num_threads())).unwrap(), 3);
     }
 
     #[test]
