@@ -403,9 +403,19 @@ def read_bundle(path: Path) -> PreparedData:
         if size < HEADER_SIZE:
             raise BundleError(f"truncated: {size} bytes, header needs {HEADER_SIZE}")
         buf = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
-    entries, meta = read_table(buf)
-    arrays = {e.name: _array(buf, e) for e in entries}
-    return bundle_to_prepared(arrays, meta)
+    arrays: dict[str, np.ndarray] = {}
+    try:
+        entries, meta = read_table(buf)
+        arrays = {e.name: _array(buf, e) for e in entries}
+        prepared = bundle_to_prepared(arrays, meta)
+    except BaseException as error:
+        # Unmap now: Windows cannot replace a mapped file when the caller
+        # rebuilds it. The traceback's frames hold views of buf; drop them.
+        error.__traceback__ = None
+        arrays = {}
+        buf.close()
+        raise
+    return prepared
 
 
 def load_prepared(key: str) -> PreparedData | None:

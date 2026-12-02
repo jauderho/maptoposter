@@ -6,6 +6,7 @@ polygon layers) plus a few synthetic rail lines, as test_golden builds it.
 
 import importlib.util
 import logging
+import mmap
 import pickle
 import socket
 import struct
@@ -299,6 +300,25 @@ def _truncate(at: int | None) -> Any:
 
 for _at in (0, 7, bundle.HEADER_SIZE - 1, bundle.HEADER_SIZE + 5, None, -1):
     CORRUPTIONS[f"truncated at {'half' if _at is None else _at}"] = _truncate(_at)
+
+
+@pytest.mark.parametrize("name", list(CORRUPTIONS))
+def test_invalid_file_is_unmapped(venice: dict[str, Any], monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """A file that fails to load is unmapped at once: Windows cannot replace a mapped file when it is rebuilt."""
+    _build(venice)
+    path = _bundle_file(venice)
+    data = bytearray(path.read_bytes())
+    CORRUPTIONS[name](data)
+    path.write_bytes(bytes(data))
+    maps: list[mmap.mmap] = []
+
+    class RecordingMmap(mmap.mmap):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            maps.append(self)
+
+    monkeypatch.setattr(mmap, "mmap", RecordingMmap)  # bundle calls mmap.mmap
+    assert bundle.load_prepared(venice["key"]) is None
+    assert all(m.closed for m in maps), "a mapping of the invalid file is still open"
 
 
 def _corrupt_and_check_rebuild(venice: dict[str, Any], corrupt: Any, caplog: pytest.LogCaptureFixture) -> None:
