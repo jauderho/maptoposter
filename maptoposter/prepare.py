@@ -14,7 +14,10 @@ from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 
 lazy import geopandas as gpd
 lazy import osmnx as ox
+lazy import shapely
+lazy from pyproj import CRS as ProjCRS
 lazy from pyproj import Transformer
+lazy from maptoposter.render.bands import thread_count
 lazy from maptoposter.fetch import street_network
 lazy from maptoposter.fetch.osm import fetch_layers
 # --ocean only.
@@ -27,6 +30,7 @@ from numpy.typing import NDArray
 from maptoposter.bundle import load_prepared, store_prepared
 from maptoposter.cache import CacheError, _prepared_key
 from maptoposter.layers import LayersConfig, _layers_config_hash
+from maptoposter.render.native import native_module
 from maptoposter.road_classes import ROAD_CLASSES, _classify_highway
 
 if TYPE_CHECKING:
@@ -65,6 +69,98 @@ class PreparedData(TypedDict):
     bundle_path: NotRequired[str]
 
 
+# The native UTM projection (maptoposter_native.utm_forward) is compared with
+# pyproj on about this many points of each call (a strided sample).
+_UTM_CHECK_POINTS = 1024
+# EPSG codes of WGS 84 / UTM north zones 1-60 start at 32601, south at 32701.
+_UTM_NORTH_EPSG = 32600
+_UTM_SOUTH_EPSG = 32700
+_UTM_ZONES = 60
+_WGS84_EPSG = 4326
+# False after the native projection differed from pyproj in this process.
+_native_utm_ok = True
+
+
+def _utm_zone(src_crs: Any, crs: Any) -> tuple[int, bool] | None:
+    """(zone, south) when src_crs is WGS 84 degrees and crs a WGS 84 / UTM zone, else None."""
+    if ProjCRS.from_user_input(src_crs).to_epsg() != _WGS84_EPSG:
+        return None
+    epsg = ProjCRS.from_user_input(crs).to_epsg()
+    for base, south in ((_UTM_NORTH_EPSG, False), (_UTM_SOUTH_EPSG, True)):
+        if epsg is not None and base < epsg <= base + _UTM_ZONES:
+            return epsg - base, south
+    return None
+
+
+def _native_utm(
+    lon: np.ndarray, lat: np.ndarray, zone: tuple[int, bool], reference: Any
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """
+    maptoposter_native.utm_forward of the points, or None for pyproj.
+
+    None (and a warning) on a native error or when a sample of the result is
+    not bit-identical to pyproj's (reference.transform); after a mismatch the
+    native projection stays off for this process.
+    """
+    global _native_utm_ok
+    native = native_module()
+    if native is None or not _native_utm_ok:
+        return None
+    lon = np.ascontiguousarray(lon, dtype=np.float64)
+    lat = np.ascontiguousarray(lat, dtype=np.float64)
+    x, y = np.empty_like(lon), np.empty_like(lat)
+    try:
+        native.utm_forward(lon, lat, x, y, zone[0], zone[1], thread_count())
+    except Exception as e:  # noqa: BLE001 - pyproj projects the points instead.
+        logger.warning("⚠ Native projection failed (%s: %s); projecting with pyproj", type(e).__name__, e)
+        return None
+    # The first and last points and about _UTM_CHECK_POINTS between them.
+    sample = np.unique(np.append(np.arange(0, len(lon), max(1, len(lon) // _UTM_CHECK_POINTS)), len(lon) - 1))
+    sample = sample[sample >= 0]
+    sx, sy = (np.asarray(v, dtype=np.float64) for v in reference.transform(lon[sample], lat[sample]))
+    if not (
+        np.array_equal(sx.view(np.uint64), x[sample].view(np.uint64))
+        and np.array_equal(sy.view(np.uint64), y[sample].view(np.uint64))
+    ):
+        _native_utm_ok = False
+        logger.warning("⚠ Native projection differs from pyproj on this system; projecting with pyproj")
+        return None
+    return x, y
+
+
+def _transform(src_crs: Any, crs: Any, lon: np.ndarray, lat: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """
+    pyproj's Transformer.from_crs(src_crs, crs, always_xy=True).transform(lon, lat), as float64 arrays.
+
+    WGS 84 to a WGS 84 / UTM zone uses the native kernel when it is
+    installed: the same bits (checked on a sample of every call), on threads.
+    """
+    transformer = Transformer.from_crs(src_crs, crs, always_xy=True)
+    zone = _utm_zone(src_crs, crs)
+    if zone is not None:
+        projected = _native_utm(lon, lat, zone, transformer)
+        if projected is not None:
+            return projected
+    x, y = transformer.transform(lon, lat)
+    return np.asarray(x, dtype=np.float64), np.asarray(y, dtype=np.float64)
+
+
+def _projected_geometries(gdf: GeoDataFrame, crs: Any) -> np.ndarray:
+    """
+    The geometries of gdf projected into crs: the same coordinates as
+    gdf.to_crs(crs).geometry, as an object array of shapely geometries.
+
+    Uses _transform (the native UTM kernel) for 2D geometries in WGS 84;
+    geopandas' to_crs for anything else.
+    """
+    geoms = np.asarray(gdf.geometry.array, dtype=object)
+    if gdf.crs is None or bool(shapely.has_z(geoms).any()) or _utm_zone(gdf.crs, crs) is None:
+        return np.asarray(gdf.to_crs(crs).geometry.array, dtype=object)
+    coords = shapely.get_coordinates(geoms)
+    x, y = _transform(gdf.crs, crs, coords[:, 0], coords[:, 1])
+    return shapely.set_coordinates(geoms.copy(), np.column_stack((x, y)))
+
+
 def _polygon_paths(gdf: GeoDataFrame | None, crs: Any) -> list[MplPath] | None:
     """
     Filter a features GeoDataFrame to Polygon/MultiPolygon geometries, project it
@@ -86,10 +182,8 @@ def _polygon_paths(gdf: GeoDataFrame | None, crs: Any) -> list[MplPath] | None:
     if polys.empty:
         return None
 
-    polys = polys.to_crs(crs)
-
     paths: list[MplPath] = []
-    for geom in polys.geometry:
+    for geom in _projected_geometries(polys, crs):
         if geom is None or geom.is_empty:
             continue
         # geopandas' _sanitize_geoms() normalizes geometries before extracting
@@ -129,10 +223,8 @@ def _line_segments(gdf: GeoDataFrame | None, crs: Any) -> list[np.ndarray] | Non
     if lines.empty:
         return None
 
-    lines = lines.to_crs(crs)
-
     segments: list[np.ndarray] = []
-    for geom in lines.geometry:
+    for geom in _projected_geometries(lines, crs):
         if geom is None or geom.is_empty:
             continue
         parts = geom.geoms if geom.geom_type == "MultiLineString" else (geom,)
@@ -192,7 +284,7 @@ def _project_road_segments(g: MultiDiGraph) -> tuple[list[np.ndarray], list[str]
 
     if geom_coords:
         flat = np.concatenate(geom_coords)
-        x, y = Transformer.from_crs(src_crs, crs, always_xy=True).transform(flat[:, 0], flat[:, 1])
+        x, y = _transform(src_crs, crs, flat[:, 0], flat[:, 1])
         bounds = np.cumsum([len(c) for c in geom_coords])[:-1]
         for i, coords in zip(geom_index, np.split(np.column_stack((x, y)), bounds)):
             segments[i] = coords
@@ -236,7 +328,7 @@ def _project_street_network(net: street_network.StreetNetwork) -> tuple[list[np.
     """
     n = net.n_nodes
     crs = _street_crs(net.lon[:n], net.lat[:n])
-    x, y = Transformer.from_crs(street_network.SOURCE_CRS, crs, always_xy=True).transform(net.lon, net.lat)
+    x, y = _transform(street_network.SOURCE_CRS, crs, net.lon, net.lat)
     coords = np.column_stack((x, y))[net.edge_coords]
     # Slicing is ~3x faster than np.split here and gives the same views.
     bounds = net.edge_offsets.tolist()
@@ -319,7 +411,7 @@ def prepare_render_data(
         "road_coords": road_coords,
         "road_offsets": road_offsets,
         "road_classes": road_classes,
-        "road_twins": _road_twin_flags(road_coords, road_offsets, road_classes),
+        "road_twins": _twin_flags(road_coords, road_offsets, road_classes),
         "polygons": polygons,
         "lines": lines,
         "crs": crs,
@@ -452,3 +544,27 @@ def _road_twin_flags(coords: np.ndarray, offsets: np.ndarray, classes: np.ndarra
     equal = (bits[starts[b][pair_of] + k] == bits[starts[a][pair_of] + pair_len[pair_of] - 1 - k]).all(axis=1)
     twins[b[np.logical_and.reduceat(equal, pair_start)]] = True
     return twins
+
+
+def _twin_flags(coords: np.ndarray, offsets: np.ndarray, classes: np.ndarray) -> NDArray[np.bool_]:
+    """
+    _road_twin_flags with the native kernel (maptoposter_native.road_twin_flags)
+    when it is installed: the same flags. Falls back to numpy, with a warning,
+    on a native error.
+    """
+    native = native_module()
+    if native is not None:
+        twins = np.zeros(len(offsets) - 1, dtype=bool)
+        try:
+            native.road_twin_flags(
+                np.ascontiguousarray(coords, dtype=np.float64),
+                np.ascontiguousarray(offsets, dtype=np.int64),
+                np.ascontiguousarray(classes, dtype=np.uint8),
+                twins.view(np.uint8),
+                thread_count(),
+            )
+        except Exception as e:  # noqa: BLE001 - numpy computes the flags instead.
+            logger.warning("⚠ Native road twin flags failed (%s: %s); using numpy", type(e).__name__, e)
+        else:
+            return twins
+    return _road_twin_flags(coords, offsets, classes)
