@@ -8,7 +8,8 @@ with matplotlib's own Agg primitives and compares it to the poster PNG.
 The native renderer uses the same format for the extra records of a poster
 (the records after the map, LAYOUT.md): `maptoposter/render/native_poster.py`
 writes them (float64 coordinates, one layer named `extras`, no IMAGE
-records) and `src/poster.rs` renders them after the map.
+records, HILLSHADE records for `--topo`) and `src/poster.rs` renders them
+at their places between the map layers (LAYOUT.md `extras_at`).
 
 ## Conventions
 
@@ -46,7 +47,7 @@ Records      n_records x (record header, payload)
 Record header, 8 bytes:
 
 ```
-  u8   tag          1 PATH, 2 IMAGE, 3 FADE, 4 TEXT
+  u8   tag          1 PATH, 2 IMAGE, 3 FADE, 4 TEXT, 5 HILLSHADE
   u8   sub          PATH: source (0 draw_path, 1 draw_path_collection, 2 draw_markers); else 0
   u16  layer        layer id
   u32  payload_len  bytes of the payload that follows (a reader can skip unknown tags)
@@ -150,6 +151,31 @@ runs over opaque pixels). Each color channel `p` becomes, in integers
 Alpha stays 255. In the posters the color is the theme's gradient color, the
 alpha runs 0..255 over a quarter of the canvas height, and the edge columns
 are 2 px wide.
+
+## HILLSHADE (tag 5)
+
+maptoposter's `--topo` hillshade (`maptoposter/render/terrain.py`,
+`_HillshadeImage._draw_agg`): blended directly into the pixel buffer, not
+through a renderer call. Only the native renderer's extra records have it
+(`export_scene.py` does not record it).
+
+```
+  u8[4]   0
+  i32     x0, y0, x1, y1 region [x0, x1) x [y0, y1)
+  u8[3]   rgb            the hillshade color
+  u8      0
+  u32     grid_width, grid_height
+  f32[grid_height*grid_width]   alpha grid (0..1), row-major, rows in grid order
+  f64[x1-x0]             u: the fractional grid column of each region column (pixel centre)
+  f64[y1-y0]             v: the fractional grid row of each region row (row y0 + i)
+```
+
+The region must be opaque (matplotlib draws an image otherwise; the native
+renderer fails). Each pixel takes the bilinear sample of the grid at
+(u, v) (clipped to the grid, float32 as numpy's `_upsample_bilinear`),
+alpha = trunc(sample * 256 + 0.5), and each color channel `p` becomes
+`p + (((c - p) * alpha) >> 8)` (arithmetic shift). Alpha stays 255.
+`src/hillshade.rs` is the blend, shared with the extension's `blend_hillshade`.
 
 ## TEXT (tag 4)
 

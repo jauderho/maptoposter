@@ -11,7 +11,8 @@ use crate::cleanup::Snap;
 use crate::scene::MAX_SIDE;
 
 pub const FORMAT: &str = "maptoposter-layout";
-pub const VERSION: u32 = 1;
+/// Version 2 adds `extras_at`; version 1 layouts are still read.
+pub const VERSION: u32 = 2;
 
 #[derive(Debug, Error)]
 pub enum LayoutError {
@@ -21,12 +22,14 @@ pub enum LayoutError {
     Json(#[from] serde_json::Error),
     #[error("not a layout file (format {0:?})")]
     Format(String),
-    #[error("layout version {0}, expected {VERSION}")]
+    #[error("layout version {0}, expected 1 to {VERSION}")]
     Version(u32),
     #[error("canvas {0}x{1} outside 1..={MAX_SIDE}")]
     Canvas(u32, u32),
     #[error("dpi {0} is not positive")]
     Dpi(f64),
+    #[error("extras_at: {0}")]
+    ExtrasAt(&'static str),
     #[error("layer {index} ({label}): {reason}")]
     Layer {
         index: usize,
@@ -129,6 +132,10 @@ pub struct Layout {
     pub height: u32,
     pub dpi: f64,
     pub layers: Vec<Layer>,
+    /// Version 2: for each extra record, the map layers drawn before it (not
+    /// decreasing, at most the layer count). None: every extra record after the map.
+    #[serde(default)]
+    pub extras_at: Option<Vec<usize>>,
 }
 
 impl Layout {
@@ -144,8 +151,18 @@ impl Layout {
         if layout.format != FORMAT {
             return Err(LayoutError::Format(layout.format));
         }
-        if layout.version != VERSION {
+        if !(1..=VERSION).contains(&layout.version) {
             return Err(LayoutError::Version(layout.version));
+        }
+        if let Some(at) = &layout.extras_at {
+            if layout.version < 2 {
+                return Err(LayoutError::ExtrasAt("needs layout version 2"));
+            }
+            if !at.is_sorted() || at.last().is_some_and(|&n| n > layout.layers.len()) {
+                return Err(LayoutError::ExtrasAt(
+                    "must not decrease and must be at most the layer count",
+                ));
+            }
         }
         let side = 1..=MAX_SIDE;
         if !side.contains(&layout.width) || !side.contains(&layout.height) {
@@ -233,7 +250,29 @@ mod tests {
             Layout::parse(&text).unwrap_err().to_string()
         };
         assert!(bad("maptoposter-layout", "x").contains("not a layout"));
-        assert!(bad(r#""version": 1"#, r#""version": 2"#).contains("version 2"));
+        assert!(bad(r#""version": 1"#, r#""version": 3"#).contains("version 3"));
+        assert!(bad(r#""version": 1"#, r#""version": 0"#).contains("version 0"));
+        assert!(bad(r#""version": 1"#, r#""version": 1, "extras_at": [2]"#).contains("version 2"));
+        let v2 = |at: &str| {
+            GOOD.replacen(
+                r#""version": 1"#,
+                &format!(r#""version": 2, "extras_at": {at}"#),
+                1,
+            )
+        };
+        assert!(Layout::parse(&v2("[0, 2, 2]")).is_ok());
+        assert!(
+            Layout::parse(&v2("[1, 0]"))
+                .unwrap_err()
+                .to_string()
+                .contains("decrease")
+        );
+        assert!(
+            Layout::parse(&v2("[3]"))
+                .unwrap_err()
+                .to_string()
+                .contains("layer count")
+        );
         assert!(bad(r#""width": 40"#, r#""width": 0"#).contains("canvas"));
         assert!(bad(r#""dpi": 300.0"#, r#""dpi": -1"#).contains("dpi"));
         assert!(bad(r#""simplify": false}"#, r#""simplify": true}"#).contains("simplification"));

@@ -1,6 +1,7 @@
 //! A whole poster PNG: the map paths built from a prepared bundle and a
-//! layout (LAYOUT.md, map.rs), then the records drawn after the map (fades,
-//! text and other paths, a scene in the FORMAT.md layout), rendered with Agg
+//! layout (LAYOUT.md, map.rs) and the extra records (the --topo hillshade
+//! and contours, fades, text and other paths, a scene in the FORMAT.md
+//! layout) at their places between the map layers, rendered with Agg
 //! in bands and written with the chunks of maptoposter/render/png.py. The
 //! Python extension in native/ calls `render_png` for maptoposter's PNG posters.
 
@@ -43,6 +44,8 @@ pub enum PosterError {
     Extras(anyhow::Error),
     #[error("the extra records are for a {0}x{1} canvas, the layout for {2}x{3}")]
     Canvas(u32, u32, u32, u32),
+    #[error("the layout places {0} extra records, the extras have {1}")]
+    ExtrasCount(usize, usize),
     #[error("threads, PNG threads and bands must be at least 1")]
     Threads,
     #[error("cannot prepare the drawing: {0:#}")]
@@ -69,13 +72,42 @@ impl PosterError {
             | Self::Map(_)
             | Self::Extras(_)
             | Self::Canvas(..)
+            | Self::ExtrasCount(..)
             | Self::Threads => true,
             Self::Prepare(_) | Self::ThreadPool(_) | Self::Render(_) | Self::Png(_) => false,
         }
     }
 }
 
-/// The straight-alpha RGBA pixels of the poster: map, then extra records.
+/// The map paths and the extra records in draw order: each extra record
+/// after the paths of the first `extras_at[i]` layers (all of them without
+/// `extras_at`).
+fn draw_order<'a>(
+    paths: &'a [map::MapPath],
+    extras: Vec<Record<'a>>,
+    layout: &Layout,
+) -> Result<Vec<Record<'a>>, PosterError> {
+    let layers = layout.layers.len();
+    let at: Vec<usize> = match &layout.extras_at {
+        Some(at) if at.len() != extras.len() => {
+            return Err(PosterError::ExtrasCount(at.len(), extras.len()));
+        }
+        Some(at) => at.clone(),
+        None => vec![layers; extras.len()],
+    };
+    let mut records = Vec::with_capacity(paths.len() + extras.len());
+    let mut extras = extras.into_iter().zip(at).peekable();
+    for path in paths {
+        while let Some((record, _)) = extras.next_if(|&(_, at)| at <= path.layer) {
+            records.push(record);
+        }
+        records.push(Record::Path(path.record()));
+    }
+    records.extend(extras.map(|(record, _)| record));
+    Ok(records)
+}
+
+/// The straight-alpha RGBA pixels of the poster: map and extra records.
 fn render_rgba(
     bundle: &Bundle,
     layout: &Layout,
@@ -93,11 +125,7 @@ fn render_rgba(
     }
     let fonts = Fonts::load(&scene, TextMode::Bitmaps).map_err(PosterError::Prepare)?;
     let paths = map::build(bundle, layout)?;
-    let records: Vec<Record<'_>> = paths
-        .iter()
-        .map(|p| Record::Path(p.record()))
-        .chain(scene.records)
-        .collect();
+    let records = draw_order(&paths, scene.records, layout)?;
     let ops = prepare::prepare_records(
         &records,
         layout.width,
@@ -329,6 +357,137 @@ mod tests {
         // Nothing is written on an error.
         assert!(render_png(&good.0, "{", &good.2, &options(1, 1), &mut out).is_err());
         assert!(out.is_empty());
+    }
+
+    /// The layout as version 2 with `extras_at`.
+    fn layout_at(extras_at: &str) -> String {
+        layout_json().replacen(
+            "\"version\": 1",
+            &format!("\"version\": 2, \"extras_at\": {extras_at}"),
+            1,
+        )
+    }
+
+    /// Extra records: one hillshade of alpha 0.5 in `rgb` over the whole 100x100 canvas.
+    fn hillshade_extras(rgb: [u8; 3]) -> Vec<u8> {
+        let mut w = SceneWriter::new(100, 100, true);
+        let edge: Vec<f64> = (0..100).map(|i| f64::from(i) / 99.0).collect();
+        w.hillshade([0, 0, 100, 100], rgb, 2, &[0.5; 4], &edge, &edge);
+        w.finish()
+    }
+
+    fn render_with(
+        layout: &str,
+        extras: &[u8],
+        threads: usize,
+        bands: u32,
+    ) -> Result<Vec<u8>, PosterError> {
+        let mut out = Vec::new();
+        render_png(
+            &fixture(),
+            layout,
+            extras,
+            &options(threads, bands),
+            &mut out,
+        )?;
+        Ok(out)
+    }
+
+    fn rgb_pixels(png_bytes: &[u8]) -> Vec<u8> {
+        let decoder = ::png::Decoder::new(std::io::Cursor::new(png_bytes));
+        let mut reader = decoder.read_info().expect("png");
+        let mut rgb = vec![0; reader.output_buffer_size().expect("size")];
+        reader.next_frame(&mut rgb).expect("frame");
+        rgb
+    }
+
+    #[test]
+    fn extra_records_are_drawn_between_the_map_layers() {
+        // After the background (layer 0), before rail and roads.
+        let bytes = render_with(&layout_at("[1]"), &hillshade_extras([255, 255, 255]), 1, 1)
+            .expect("render");
+        let rgb = rgb_pixels(&bytes);
+        let px = |x: usize, y: usize| &rgb[(y * 100 + x) * 3..][..3];
+        // Background (26, 51, 77) with alpha trunc(0.5 * 256 + 0.5) = 128:
+        // p + (((255 - p) * 128) >> 8).
+        let blend = |p: u8| p + ((((255 - i32::from(p)) * 128) >> 8) as u8);
+        assert_eq!(px(50, 99), [blend(26), blend(51), blend(77)]);
+        // Rail and roads are drawn over the hillshade: the pixels they cover
+        // fully are the same as without the hillshade.
+        let without = rgb_pixels(
+            &render_with(
+                &layout_json(),
+                &SceneWriter::new(100, 100, true).finish(),
+                1,
+                1,
+            )
+            .expect("plain"),
+        );
+        let road_pixels = (0..rgb.len() / 3)
+            .filter(|&i| without[i * 3..][..3] != [26, 51, 77])
+            .collect::<Vec<_>>();
+        assert!(!road_pixels.is_empty());
+        let fully_covered = road_pixels
+            .iter()
+            .filter(|&&i| rgb[i * 3..][..3] == without[i * 3..][..3])
+            .count();
+        assert!(fully_covered > 0, "map layers drawn under the hillshade");
+        // After every layer instead: every rail and road pixel changes (white ones stay white).
+        let last = rgb_pixels(
+            &render_with(&layout_at("[3]"), &hillshade_extras([255, 255, 255]), 1, 1)
+                .expect("last"),
+        );
+        assert!(
+            road_pixels
+                .iter()
+                .all(|&i| last[i * 3..][..3] != without[i * 3..][..3]
+                    || without[i * 3..][..3] == [255, 255, 255])
+        );
+        // The same bytes on any thread and band count.
+        for (threads, bands) in [(2, 2), (4, 16), (3, 7)] {
+            assert!(
+                render_with(
+                    &layout_at("[1]"),
+                    &hillshade_extras([255, 255, 255]),
+                    threads,
+                    bands
+                )
+                .expect("threads")
+                    == bytes,
+                "{threads} threads, {bands} bands"
+            );
+        }
+    }
+
+    #[test]
+    fn extras_at_must_match_the_extra_records() {
+        let extras = hillshade_extras([1, 2, 3]);
+        for (layout, reason) in [
+            (layout_at("[1, 2]"), "more positions than records"),
+            (layout_at("[]"), "fewer positions than records"),
+            (layout_at("[4]"), "past the last layer"),
+            (
+                layout_json().replacen("\"version\": 1", "\"version\": 1, \"extras_at\": [1]", 1),
+                "version 1",
+            ),
+        ] {
+            let error = render_with(&layout, &extras, 1, 1).unwrap_err();
+            assert!(error.is_invalid_input(), "{reason}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_hillshade_over_transparent_pixels_is_an_error() {
+        // Before the background: the canvas is transparent.
+        let error = render_with(&layout_at("[0]"), &hillshade_extras([1, 2, 3]), 2, 4).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                PosterError::Render(RenderError::HillshadeNotOpaque(_))
+            ),
+            "{error}"
+        );
+        assert!(!error.is_invalid_input());
     }
 
     #[test]

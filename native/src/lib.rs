@@ -170,10 +170,11 @@ mod maptoposter_native {
     ///
     /// Render a poster and write it as an RGB PNG to out_path: the map
     /// layers of layout_json (maptoposter-rs/LAYOUT.md) built from the
-    /// prepared bundle file bundle_path (memory-mapped), then the records of
+    /// prepared bundle file bundle_path (memory-mapped) and the records of
     /// extras (bytes of a maptoposter-rs/FORMAT.md scene for the same canvas:
-    /// fades, glyph bitmaps, other paths), drawn as matplotlib's Agg draws
-    /// them. The PNG has the chunks of maptoposter.render.png: IHDR, a tEXt
+    /// the --topo hillshade, fades, glyph bitmaps, other paths) at their
+    /// places between the map layers (the layout's extras_at; after the map
+    /// without it), drawn as matplotlib's Agg draws them. The PNG has the chunks of maptoposter.render.png: IHDR, a tEXt
     /// "Software" chunk with the Latin-1 bytes software (None: no chunk),
     /// pHYs at the layout dpi, IDAT, IEND. The map is rendered on threads
     /// threads and the PNG compressed on png_threads threads; the bytes do

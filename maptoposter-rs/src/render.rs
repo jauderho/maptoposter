@@ -23,13 +23,16 @@ use tiny_skia::{FillRule, Paint, PathBuilder, PixmapMut, Transform};
 
 use crate::agg::{Rasterizer, blend_span};
 use crate::geom::{Raster, STRIP, Shape};
-use crate::prepare::{GlyphRun, Op, OpKind};
+use crate::prepare::{GlyphRun, HillshadeOp, Op, OpKind};
 use crate::scene::FadeRecord;
 
 #[derive(Debug, Error)]
 pub enum RenderError {
     #[error("band buffer has the wrong size")]
     BandBuffer,
+    /// matplotlib blends the hillshade only over opaque pixels (else it draws an image).
+    #[error("hillshade over a pixel that is not opaque (row {0})")]
+    HillshadeNotOpaque(u32),
 }
 
 /// What one band did.
@@ -122,6 +125,7 @@ fn render_band(
                 }
             }
             OpKind::Fade(fade) => fade_rows(band, width, top, rows, fade),
+            OpKind::Hillshade(hs) => hillshade_rows(band, width, top, rows, hs)?,
             OpKind::Glyphs(run) => blit_glyphs(band, width, top, rows, run),
         };
         if drawn {
@@ -129,7 +133,7 @@ fn render_band(
             let spent = start.elapsed();
             match (&op.kind, op.text) {
                 (_, true) => stats.text += spent,
-                (OpKind::Fade(_), _) => stats.fades += spent,
+                (OpKind::Fade(_) | OpKind::Hillshade(_), _) => stats.fades += spent,
                 _ => stats.paths += spent,
             }
         }
@@ -261,6 +265,39 @@ fn fade_rows(buf: &mut [u8], width: u32, top: u32, rows: u32, f: &FadeRecord<'_>
         }
     }
     true
+}
+
+/// Blend the hillshade into the band's rows of its region. True if any row is in the band.
+fn hillshade_rows(
+    buf: &mut [u8],
+    width: u32,
+    top: u32,
+    rows: u32,
+    hs: &HillshadeOp<'_>,
+) -> Result<bool, RenderError> {
+    let region_rows = u32::try_from(hs.blender.rows()).unwrap_or(u32::MAX);
+    let (y0, y1) = (hs.y0.max(top), (hs.y0 + region_rows).min(top + rows));
+    let columns = hs.blender.width();
+    if y0 >= y1 || columns == 0 {
+        return Ok(false);
+    }
+    let row_bytes = width as usize * 4;
+    let start = |y: u32| (y - top) as usize * row_bytes + hs.x0 as usize * 4;
+    let span = columns * 4;
+    // As matplotlib: the whole region opaque before any pixel changes.
+    for y in y0..y1 {
+        let pixels = &buf[start(y)..][..span];
+        if pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 255) {
+            return Err(RenderError::HillshadeNotOpaque(y));
+        }
+    }
+    let mut line = hs.blender.line();
+    for y in y0..y1 {
+        let pixels = &mut buf[start(y)..][..span];
+        hs.blender
+            .blend_row((y - hs.y0) as usize, &mut line, pixels);
+    }
+    Ok(true)
 }
 
 /// The source RGBA of region row `i`, column `x` if the column is in an edge block.

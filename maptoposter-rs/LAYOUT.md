@@ -1,4 +1,4 @@
-# Poster map layout (layout JSON), version 1
+# Poster map layout (layout JSON), version 2
 
 The layout tells the Rust renderer how to draw the map part of a poster from
 a prepared bundle (`maptoposter/BUNDLE_FORMAT.md`): the canvas, and for each
@@ -10,21 +10,24 @@ from the real matplotlib figure of a poster, as its savefig draws it
 `src/cleanup.rs` cleans them as Agg does. The built paths are scene PATH
 records (FORMAT.md), equal to the recorded ones (`mtp-render check-bundle`).
 
-The map part is the start of the display list: figure background, axes
-background, then the axes' polygon, road and line collections by zorder.
-Everything after it (fades, text, the divider, the attribution) is in the
-extra records, a scene (FORMAT.md) that `native_poster.py` writes with the
-layout; `src/poster.rs` renders the map and then the extra records.
+The map layers are the figure background, the axes background, then the
+axes' polygon, road and line collections by zorder. Every other drawing is
+in the extra records, a scene (FORMAT.md) that `native_poster.py` writes
+with the layout: the `--topo` hillshade (after the backgrounds) and
+contours (after the polygon layers), then the fades, text, the divider and
+the attribution after the map. `extras_at` places each extra record
+between the map layers; `src/poster.rs` renders both in that order.
 
 ## Top level
 
 | Key | Type | Meaning |
 |---|---|---|
 | `format` | string | `"maptoposter-layout"` |
-| `version` | int | 1 |
+| `version` | int | 2 (version 1, without `extras_at`, is still read) |
 | `width`, `height` | int | canvas pixels after the savefig crop (`int(fig.bbox.size)`) |
 | `dpi` | float | savefig dpi |
 | `layers` | array | the map layers in draw order (below) |
+| `extras_at` | [ints] or absent | version 2: for each extra record, in order, the number of map layers drawn before it (not decreasing, at most the layer count; one value per extra record). Absent: every extra record after the map |
 | `crop_inches` | [4 floats] | information: the savefig `bbox_inches` (figure inches, y up) |
 | `bundle` | string | information: the bundle file of the run |
 | `cli_args` | [strings] | information (`export_layout.py`): the maptoposter CLI arguments |
@@ -77,10 +80,11 @@ horizontal or vertical LINETO segments).
 ## Not supported (matplotlib draws the poster)
 
 `native_poster.ineligible_reason` sends these posters to matplotlib before
-any capture: SVG and PDF, `--road-render separate`, `--topo`, `--gpx`, a
+any capture: SVG and PDF, `--road-render separate`, `--gpx`, a
 non-opaque theme background, data that is not in a bundle file. The capture
 refuses (UnsupportedDrawError: matplotlib draws the poster) dashed lines,
 hatches, clip paths, curves after the map, per-path styles inside a
-collection, a collection that is not a map layer of the bundle, a map
-layer after the fades or text, images other than the fades, mathtext and
+collection (the `--topo` contours excepted: a PATH extra record per
+path), a collection that is not a map layer of the bundle or the contours,
+images other than the fades and the hillshade, mathtext and
 rotated text. `export_layout.py` exits 1 for all of them.

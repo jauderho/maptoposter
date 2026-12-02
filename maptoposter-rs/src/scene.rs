@@ -7,6 +7,8 @@
 
 use anyhow::{Context, Result, bail, ensure};
 
+use crate::hillshade::{Blender, Hillshade};
+
 pub const MAGIC: &[u8; 8] = b"MTPSCENE";
 pub const VERSION: u16 = 1;
 pub const HEADER_BYTES: usize = 32;
@@ -15,6 +17,7 @@ pub const TAG_PATH: u8 = 1;
 pub const TAG_IMAGE: u8 = 2;
 pub const TAG_FADE: u8 = 3;
 pub const TAG_TEXT: u8 = 4;
+pub const TAG_HILLSHADE: u8 = 5;
 
 pub const PATH_FILL: u8 = 1 << 0;
 pub const PATH_STROKE: u8 = 1 << 1;
@@ -116,11 +119,44 @@ pub struct TextRecord<'a> {
     pub glyphs: Vec<Glyph<'a>>,
 }
 
+/// The --topo hillshade blended into the region [x0, x1) x [y0, y1)
+/// (hillshade.rs), with owned arrays (the payload has no alignment).
+#[derive(Debug)]
+pub struct HillshadeRecord {
+    pub x0: i32,
+    pub y0: i32,
+    pub x1: i32,
+    pub y1: i32,
+    pub rgb: [u8; 3],
+    pub grid_width: usize,
+    /// Alpha grid, `grid_width` values per row.
+    pub grid: Vec<f32>,
+    /// Fractional grid column of each region column (pixel centre).
+    pub u: Vec<f64>,
+    /// Fractional grid row of each region row, top row first.
+    pub v: Vec<f64>,
+}
+
+impl HillshadeRecord {
+    /// The blend input (hillshade.rs).
+    #[must_use]
+    pub fn shade(&self) -> Hillshade<'_> {
+        Hillshade {
+            grid: &self.grid,
+            grid_width: self.grid_width,
+            u: &self.u,
+            v: &self.v,
+            rgb: self.rgb,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum Record<'a> {
     Path(PathRecord<'a>),
     Fade(FadeRecord<'a>),
     Text(TextRecord<'a>),
+    Hillshade(HillshadeRecord),
 }
 
 #[derive(Debug)]
@@ -293,6 +329,7 @@ pub fn parse(data: &[u8]) -> Result<Scene<'_>> {
                 TAG_PATH => Record::Path(parse_path(&mut p)?),
                 TAG_FADE => Record::Fade(parse_fade(&mut p, width, height)?),
                 TAG_TEXT => Record::Text(parse_text(&mut p)?),
+                TAG_HILLSHADE => Record::Hillshade(parse_hillshade(&mut p, width, height)?),
                 TAG_IMAGE => bail!("IMAGE records are not supported by this renderer"),
                 _ => bail!("unknown record tag {tag}"),
             };
@@ -397,6 +434,56 @@ fn parse_fade<'a>(r: &mut Reader<'a>, width: u32, height: u32) -> Result<FadeRec
         right_w,
         right,
     })
+}
+
+/// `count` little-endian values of `N` bytes each.
+fn values<const N: usize, T>(
+    r: &mut Reader<'_>,
+    count: usize,
+    from: impl Fn([u8; N]) -> T,
+) -> Result<Vec<T>> {
+    let n = count.checked_mul(N).context("array size overflows")?;
+    Ok(r.bytes(n)?
+        .as_chunks::<N>()
+        .0
+        .iter()
+        .map(|&b| from(b))
+        .collect())
+}
+
+fn parse_hillshade(r: &mut Reader<'_>, width: u32, height: u32) -> Result<HillshadeRecord> {
+    let _flags = r.array::<4>()?;
+    let (x0, y0, x1, y1) = (r.i32()?, r.i32()?, r.i32()?, r.i32()?);
+    let inside =
+        |lo: i32, hi: i32, size: u32| 0 <= lo && lo <= hi && i64::from(hi) <= i64::from(size);
+    ensure!(
+        inside(x0, x1, width) && inside(y0, y1, height),
+        "hillshade region [{x0}, {x1}) x [{y0}, {y1}) outside the {width}x{height} canvas"
+    );
+    let rgb = r.array::<3>()?;
+    let _pad = r.u8()?;
+    let grid_width = r.u32()? as usize;
+    let grid_height = r.u32()? as usize;
+    let cells = grid_width
+        .checked_mul(grid_height)
+        .context("grid size overflows")?;
+    let grid = values(r, cells, f32::from_le_bytes)?;
+    // The region is inside the canvas: x1 >= x0 and y1 >= y0.
+    let u = values(r, (x1 - x0) as usize, f64::from_le_bytes)?;
+    let v = values(r, (y1 - y0) as usize, f64::from_le_bytes)?;
+    let record = HillshadeRecord {
+        x0,
+        y0,
+        x1,
+        y1,
+        rgb,
+        grid_width,
+        grid,
+        u,
+        v,
+    };
+    Blender::new(&record.shade())?;
+    Ok(record)
 }
 
 fn parse_text<'a>(r: &mut Reader<'a>) -> Result<TextRecord<'a>> {
@@ -596,6 +683,34 @@ pub mod tests {
             self.record(TAG_TEXT, &p);
         }
 
+        /// A hillshade over [x0, x1) x [y0, y1): the alpha grid (`grid_width`
+        /// values per row), u (one per column) and v (one per row).
+        pub fn hillshade(
+            &mut self,
+            region: [i32; 4],
+            rgb: [u8; 3],
+            grid_width: u32,
+            grid: &[f32],
+            u: &[f64],
+            v: &[f64],
+        ) {
+            let mut p = vec![0, 0, 0, 0];
+            for value in region {
+                p.extend_from_slice(&value.to_le_bytes());
+            }
+            p.extend_from_slice(&rgb);
+            p.push(0);
+            p.extend_from_slice(&grid_width.to_le_bytes());
+            p.extend_from_slice(&(grid.len() as u32 / grid_width.max(1)).to_le_bytes());
+            for value in grid {
+                p.extend_from_slice(&value.to_le_bytes());
+            }
+            for value in u.iter().chain(v) {
+                p.extend_from_slice(&value.to_le_bytes());
+            }
+            self.record(TAG_HILLSHADE, &p);
+        }
+
         pub fn finish(&self) -> Vec<u8> {
             let mut out = Vec::new();
             out.extend_from_slice(MAGIC);
@@ -686,6 +801,59 @@ pub mod tests {
                 (3, 2, &[7_u8, 200][..])
             );
         }
+    }
+
+    #[test]
+    fn hillshade_round_trip_and_invalid_records() {
+        let write = |region: [i32; 4], grid: &[f32], u: &[f64], v: &[f64]| {
+            let mut w = SceneWriter::new(40, 30, true);
+            w.hillshade(region, [10, 20, 30], 2, grid, u, v);
+            w.finish()
+        };
+        let good = write(
+            [3, 4, 6, 6],
+            &[0.0, 0.25, 0.5, 1.0],
+            &[0.0, 0.5, 1.0],
+            &[1.0, 0.0],
+        );
+        let scene = parse(&good).unwrap();
+        let Record::Hillshade(h) = &scene.records[0] else {
+            panic!("not a hillshade")
+        };
+        assert_eq!((h.x0, h.y0, h.x1, h.y1, h.rgb), (3, 4, 6, 6, [10, 20, 30]));
+        assert_eq!(
+            (h.grid_width, h.grid.as_slice()),
+            (2, &[0.0, 0.25, 0.5, 1.0][..])
+        );
+        assert_eq!(
+            (h.u.as_slice(), h.v.as_slice()),
+            (&[0.0, 0.5, 1.0][..], &[1.0, 0.0][..])
+        );
+        for len in 0..good.len() {
+            assert!(parse(&good[..len]).is_err(), "truncated at {len} parsed");
+        }
+        let error = |data: Vec<u8>| format!("{:#}", parse(&data).unwrap_err());
+        assert!(error(write([30, 4, 41, 6], &[0.5; 4], &[0.0; 11], &[0.0; 2])).contains("outside"));
+        assert!(error(write([3, 4, 2, 6], &[0.5; 4], &[], &[0.0; 2])).contains("outside"));
+        assert!(
+            error(write(
+                [3, 4, 6, 6],
+                &[0.5, 1.5, 0.0, 0.0],
+                &[0.0; 3],
+                &[0.0; 2]
+            ))
+            .contains("not in 0 to 1")
+        );
+        assert!(
+            error(write(
+                [3, 4, 6, 6],
+                &[0.5; 4],
+                &[0.0, f64::NAN, 0.0],
+                &[0.0; 2]
+            ))
+            .contains("not finite")
+        );
+        assert!(error(write([3, 4, 6, 6], &[], &[0.0; 3], &[0.0; 2])).contains("at least 1x1"));
     }
 
     #[test]

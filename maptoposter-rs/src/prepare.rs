@@ -17,6 +17,7 @@ use rayon::prelude::*;
 use tiny_skia::{LineCap, LineJoin, PathBuilder, PathSegment, Stroke};
 
 use crate::geom::{ClipKind, Raster, Shape, ShapeBuilder, clip_box, color8};
+use crate::hillshade::Blender;
 #[cfg(feature = "shaped-text")]
 use crate::scene::TextRecord;
 use crate::scene::{CLOSEPOLY, FadeRecord, Glyph, MOVETO, PathRecord, Record, Scene};
@@ -48,7 +49,17 @@ pub struct GlyphRun<'a> {
 pub enum OpKind<'a> {
     Fill(Shape),
     Fade(&'a FadeRecord<'a>),
+    /// The --topo hillshade over its region (scene HILLSHADE record).
+    Hillshade(HillshadeOp<'a>),
     Glyphs(GlyphRun<'a>),
+}
+
+/// A hillshade blend and its region, y down.
+#[derive(Debug)]
+pub struct HillshadeOp<'a> {
+    pub blender: Blender<'a>,
+    pub x0: u32,
+    pub y0: u32,
 }
 
 /// One drawing operation; `text` marks the operations of TEXT records (timing).
@@ -175,6 +186,14 @@ fn record_ops<'a>(
         }
         Record::Fade(f) => ops.push(Op {
             kind: OpKind::Fade(f),
+            text: false,
+        }),
+        Record::Hillshade(hs) => ops.push(Op {
+            kind: OpKind::Hillshade(HillshadeOp {
+                blender: Blender::new(&hs.shade())?,
+                x0: u32::try_from(hs.x0).context("hillshade x0")?,
+                y0: u32::try_from(hs.y0).context("hillshade y0")?,
+            }),
             text: false,
         }),
         Record::Text(t) => {
