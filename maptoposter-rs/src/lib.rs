@@ -5,6 +5,7 @@
 //! both use this library.
 
 pub mod agg;
+pub mod arith;
 pub mod bundle;
 pub mod cleanup;
 pub mod geom;

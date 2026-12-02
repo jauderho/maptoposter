@@ -2,11 +2,12 @@
 //! `cleanup_path`, `path_converters.h`), for paths of MOVETO, LINETO and
 //! CLOSEPOLY codes. The stages, in matplotlib's order:
 //!
-//! 1. Transform (Agg `trans_affine`): `x' = fma(x, a, y c) + e`,
-//!    `y' = fma(x, b, y d) + f`. The fused multiply-add is what the matplotlib
-//!    build here does (macOS arm64 wheel): of the three evaluation orders only
-//!    this one matches `Path.cleaned` bit for bit on sheared transforms.
-//!    Without shear (`b = c = 0`, every poster) all orders give the same bits.
+//! 1. Transform (Agg `trans_affine`): `x' = x a + y c + e`,
+//!    `y' = x b + y d + f`, with `x a + y c` fused to `fma(x, a, y c)` where
+//!    matplotlib's build fuses (`arith`; the macOS arm64 wheel: of the three
+//!    evaluation orders only this one matches `Path.cleaned` bit for bit on
+//!    sheared transforms there). Without shear (`b = c = 0`, every poster)
+//!    all orders give the same bits.
 //!    CLOSEPOLY vertices are not transformed (Agg's `conv_transform`
 //!    transforms vertex commands only).
 //! 2. NaN removal (`PathNanRemover`), with the codes algorithm for a path that
@@ -25,6 +26,7 @@
 
 use thiserror::Error;
 
+use crate::arith::mul_add;
 use crate::scene::{CLOSEPOLY, LINETO, MOVETO};
 
 /// Snapping of a path (matplotlib `gc.get_snap()`: None, True, False).
@@ -110,8 +112,8 @@ impl Cleanup {
             } else {
                 V {
                     code,
-                    x: x.mul_add(a, y * c) + e,
-                    y: x.mul_add(b, y * d) + f,
+                    x: mul_add(x, a, y * c) + e,
+                    y: mul_add(x, b, y * d) + f,
                 }
             }
         });

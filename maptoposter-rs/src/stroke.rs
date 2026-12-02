@@ -3,16 +3,17 @@
 //! `miter_limit = width` (pixels), and maps "miter" to `miter_join_revert`;
 //! inner joins are Agg's default `inner_miter` with `inner_miter_limit = 1.01`; `approximation_scale = 1`.
 //!
-//! The arithmetic is that of the matplotlib build here (macOS arm64 wheel),
-//! whose compiler fuses multiply-adds within an expression (read from its
-//! disassembly): `a * b - c * d` is `fma(a, b, -(c * d))`,
-//! `sqrt(dx * dx + dy * dy)` is `sqrt(fma(dx, dx, dy * dy))` and `p + r * d`
-//! is `fma(r, d, p)`. The miter point of a nearly straight join is
-//! ill-conditioned, so one rounding can move it to the next 1/256 px.
+//! The arithmetic is that of matplotlib's build for the target (`arith`):
+//! where its compiler fuses multiply-adds, `a * b - c * d` is
+//! `fma(a, b, -(c * d))`, `sqrt(dx * dx + dy * dy)` is
+//! `sqrt(fma(dx, dx, dy * dy))` and `p + r * d` is `fma(r, d, p)`. The miter
+//! point of a nearly straight join is ill-conditioned, so one rounding can
+//! move it to the next 1/256 px.
 //!
 //! Not reproduced: curves (CURVE3/CURVE4 are fed as their end points; no
 //! poster stroke has curves), dashes and `shorten`.
 
+use crate::arith::{distance, mul_add, mul_sub_mul};
 use crate::geom::ShapeBuilder;
 use crate::scene::{CLOSEPOLY, MOVETO};
 
@@ -72,16 +73,6 @@ pub struct Stroker {
     out: Vec<[f64; 2]>,
 }
 
-/// `a * b - c * d` as matplotlib's Agg computes it.
-fn mul_sub_mul(a: f64, b: f64, c: f64, d: f64) -> f64 {
-    a.mul_add(b, -(c * d))
-}
-
-/// Agg's `calc_distance` of a vector.
-fn distance(dx: f64, dy: f64) -> f64 {
-    dx.mul_add(dx, dy * dy).sqrt()
-}
-
 /// Agg's `cross_product`.
 fn cross(x1: f64, y1: f64, x2: f64, y2: f64, x: f64, y: f64) -> f64 {
     mul_sub_mul(x - x2, y2 - y1, x2 - x1, y - y2)
@@ -100,7 +91,7 @@ fn intersection(
         return None;
     }
     let r = num / den;
-    Some((r.mul_add(bx - ax, ax), r.mul_add(by - ay, ay)))
+    Some((mul_add(r, bx - ax, ax), mul_add(r, by - ay, ay)))
 }
 
 impl Stroker {
@@ -278,8 +269,8 @@ impl Stroker {
                 let mut a1 = dy1.atan2(-dx1) + da;
                 for _ in 0..n {
                     self.out.push([
-                        a1.cos().mul_add(self.w, v0.x),
-                        a1.sin().mul_add(self.w, v0.y),
+                        mul_add(a1.cos(), self.w, v0.x),
+                        mul_add(a1.sin(), self.w, v0.y),
                     ]);
                     a1 += da;
                 }
@@ -287,8 +278,8 @@ impl Stroker {
                 let mut a1 = (-dy1).atan2(dx1) - da;
                 for _ in 0..n {
                     self.out.push([
-                        a1.cos().mul_add(self.w, v0.x),
-                        a1.sin().mul_add(self.w, v0.y),
+                        mul_add(a1.cos(), self.w, v0.x),
+                        mul_add(a1.sin(), self.w, v0.y),
                     ]);
                     a1 -= da;
                 }
@@ -319,7 +310,7 @@ impl Stroker {
             a1 += da;
             for _ in 0..n {
                 self.out
-                    .push([a1.cos().mul_add(self.w, x), a1.sin().mul_add(self.w, y)]);
+                    .push([mul_add(a1.cos(), self.w, x), mul_add(a1.sin(), self.w, y)]);
                 a1 += da;
             }
         } else {
@@ -331,7 +322,7 @@ impl Stroker {
             a1 -= da;
             for _ in 0..n {
                 self.out
-                    .push([a1.cos().mul_add(self.w, x), a1.sin().mul_add(self.w, y)]);
+                    .push([mul_add(a1.cos(), self.w, x), mul_add(a1.sin(), self.w, y)]);
                 a1 -= da;
             }
         }
@@ -487,8 +478,14 @@ mod tests {
         v
     }
 
-    // Expected vertices: Agg's math_stroke with the fused multiply-adds of
-    // matplotlib's compiled stroker (macOS arm64 wheel, from its disassembly).
+    // Expected vertices: Agg's math_stroke as matplotlib's build for the
+    // target computes it (`arith::FUSED`): fused multiply-adds (macOS arm64
+    // wheel, from its disassembly) or plain arithmetic (other targets).
+
+    /// `fused` where matplotlib's Agg fuses multiply-adds, else `plain`.
+    fn agg<T>(fused: T, plain: T) -> T {
+        if crate::arith::FUSED { fused } else { plain }
+    }
 
     #[test]
     fn near_straight_joins_are_agg_bit_for_bit() {
@@ -499,20 +496,20 @@ mod tests {
             (542.1877233514388, 1144.6875),
             (535.3125, 1137.6831041094847),
         ]);
+        let inner = agg(
+            [541.8125880934019, 1145.0488377954835],
+            [541.8125771426247, 1145.0488266389616],
+        );
+        let outer = agg(
+            [542.5628793119596, 1144.3261832959613],
+            [542.5628491947402, 1144.326152612896],
+        );
         for join in 0..3 {
             let mut s = Stroker::new(1.0416666666666667, 0, join);
             s.calc_join(v[0], v[1], v[2], v[0].dist, v[1].dist);
-            assert_eq!(
-                s.out,
-                vec![[541.8125880934019, 1145.0488377954835]],
-                "join {join}"
-            );
+            assert_eq!(s.out, vec![inner], "join {join}");
             s.calc_join(v[2], v[1], v[0], v[1].dist, v[0].dist);
-            assert_eq!(
-                s.out,
-                vec![[542.5628793119596, 1144.3261832959613]],
-                "join {join}"
-            );
+            assert_eq!(s.out, vec![outer], "join {join}");
         }
     }
 
@@ -525,7 +522,10 @@ mod tests {
             s.out,
             vec![
                 [10.323080316694858, 0.2621758742553326],
-                [11.123419838621077, 0.5878795228739945],
+                [
+                    11.123419838621077,
+                    agg(0.5878795228739945, 0.5878795228739944)
+                ],
                 [11.649401351510734, 1.2734228586149987],
             ]
         );
@@ -534,9 +534,15 @@ mod tests {
             s.out,
             vec![
                 [0.0999196833051409, 2.3378241257446675],
-                [-0.8245572434075915, 1.9074232920974807],
+                [
+                    agg(-0.8245572434075915, -0.8245572434075914),
+                    1.9074232920974807
+                ],
                 [-1.3194915254335122, 1.0158277996773488],
-                [-1.195835089236246, 0.0035968223725627068],
+                [
+                    -1.195835089236246,
+                    agg(0.0035968223725627068, 0.003596822372562758)
+                ],
                 [-0.5008204905154658, -0.7426318109519727],
                 [0.5000803166948591, -0.9378241257446673],
             ]
