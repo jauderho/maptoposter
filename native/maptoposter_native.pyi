@@ -62,3 +62,30 @@ def render_poster_png(
     count, OSError when a file cannot be read or written, RuntimeError for a
     failure in the renderer (a panic included).
     """
+
+def utm_forward(lon: Buffer, lat: Buffer, x: Buffer, y: Buffer, zone: int, south: bool, threads: int) -> None:
+    """
+    Project the points (lon[i], lat[i]) (float64 degrees) to WGS 84 / UTM zone
+    zone (1 to 60; south for a southern zone), writing the easting to x[i] and
+    the northing to y[i] (writable float64 buffers of the same length, not
+    overlapping lon or lat). The arithmetic follows PROJ 9.8.1's Poder/Engsager
+    transverse Mercator as compiled for macOS arm64, so the result is
+    bit-identical to pyproj's Transformer.from_crs("epsg:4326", <UTM CRS>,
+    always_xy=True) there; another PROJ build can differ in the last bits, so
+    compare a sample with PROJ. NaN in gives NaN, a point PROJ cannot project
+    gives inf. All buffers must be C-contiguous. Runs on threads threads; the
+    result does not depend on them. The GIL is released while it works; do not
+    use the buffers during the call. Raises ValueError for a bad argument.
+    """
+
+def road_twin_flags(coords: Buffer, offsets: Buffer, classes: Buffer, out: Buffer, threads: int) -> None:
+    """
+    Write the reverse twin flag (0 or 1) of each road edge to out, as
+    maptoposter.prepare._road_twin_flags: coords is the (V, 2) float64 vertex
+    array, edge i the vertices offsets[i] to offsets[i + 1] (int64, from 0 to
+    V, not decreasing), classes its uint8 road class; out is a writable uint8
+    buffer of one byte per edge (a bool array's view). All buffers must be
+    C-contiguous. Runs on threads threads; the result does not depend on them.
+    The GIL is released while it works; do not use the buffers during the
+    call. Raises ValueError for a bad argument.
+    """
