@@ -173,12 +173,12 @@ from maptoposter.render.roads import (
 )
 from maptoposter.themes import get_available_themes, list_themes, load_theme
 
-# --topo and --format stl only: elevation tiles.
-# --format stl only: the 3D-printable terrain model.
-lazy from maptoposter import model3d, terrain
-
 # Also lazy: modules that only the fetch/build path uses. tqdm and
 # ProcessPoolExecutor are imported in main(), where --all-themes uses them.
+# --topo and --format stl only: elevation tiles (terrain). --format stl only:
+# the 3D-printable terrain model (model3d).
+lazy from maptoposter import model3d, terrain
+
 # --ocean only.
 lazy from maptoposter.fetch.ocean import WATER_POLYGONS_ZIP_NAME
 
