@@ -5,6 +5,8 @@ test_bundle). Tests that render natively skip without the extension; the
 eligibility and fallback tests that fake the extension do not need it.
 """
 
+import hashlib
+import importlib.metadata
 import json
 import logging
 import multiprocessing
@@ -13,12 +15,12 @@ import struct
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
-from concurrent.futures import Future, ProcessPoolExecutor
+from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from pathlib import Path
 from types import ModuleType
-from typing import Any, ClassVar, Literal, override
+from typing import Any, ClassVar, Literal, cast, override
 
 import geopandas as gpd
 import networkx as nx
@@ -37,18 +39,18 @@ from PIL import Image
 from pyproj import Transformer
 from shapely.geometry import LineString
 
-from maptoposter import config, parallel, prepare
+from maptoposter import config, fonts, parallel, prepare
 from maptoposter import layers as layers_lib
 from maptoposter import themes as theme_lib
 from maptoposter.bundle import bundle_arrays, read_bundle, write_bundle
 from maptoposter.fetch import osm
 from maptoposter.options import RenderOptions
 from maptoposter.prepare import PreparedData
-from maptoposter.render import bands, native_poster, poster, roads
+from maptoposter.render import bands, capture_cache, native_poster, poster, roads
 from maptoposter.render import native as render_native
 from maptoposter.render import terrain as render_terrain
 from maptoposter.render.native_poster import UnsupportedDrawError
-from maptoposter.render.roads import RoadTwins
+from maptoposter.road_classes import RoadTwins
 from maptoposter.terrain import TerrainGrid
 from maptoposter.themes import Theme
 
@@ -113,10 +115,17 @@ def native() -> ModuleType:
 def _fresh_lookup(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Each test looks up the extension again (cached per process), with the switches unset."""
     monkeypatch.delenv(render_native.NATIVE_ENV, raising=False)
-    monkeypatch.delenv(native_poster.NATIVE_RENDER_ENV, raising=False)
+    monkeypatch.delenv(render_native.NATIVE_RENDER_ENV, raising=False)
     native_poster._native_render_poster_png.cache_clear()
     yield
     native_poster._native_render_poster_png.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_capture_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each test starts with an empty capture cache of its own: a capture of another test would skip the capture tested here."""
+    captures = tmp_path / "captures"
+    monkeypatch.setattr(capture_cache, "capture_path", lambda key: captures / f"{key}.mtpc")
 
 
 def _options(venice: dict[str, Any], **changes: Any) -> RenderOptions:
@@ -138,9 +147,9 @@ def _render_both(venice: dict[str, Any], tmp_path: Path, monkeypatch: pytest.Mon
     with caplog.at_level(logging.DEBUG, logger=LOGGER), caplog.at_level(logging.DEBUG, logger="maptoposter.render.poster"):
         native_bytes = _render(venice, tmp_path / "native.png", theme, **changes)
     log = caplog.text
-    monkeypatch.setenv(native_poster.NATIVE_RENDER_ENV, "0")
+    monkeypatch.setenv(render_native.NATIVE_RENDER_ENV, "0")
     matplotlib_bytes = _render(venice, tmp_path / "matplotlib.png", theme, **changes)
-    monkeypatch.delenv(native_poster.NATIVE_RENDER_ENV)
+    monkeypatch.delenv(render_native.NATIVE_RENDER_ENV)
     return native_bytes, matplotlib_bytes, log
 
 
@@ -202,7 +211,7 @@ def test_eligibility_needs_the_extension_an_opaque_theme_and_a_bundle_file(
     assert "not cached" in (native_poster.ineligible_reason(_prepared_with(None), theme, options) or "")
     missing = _prepared_with(str(tmp_path / "gone.mtpb"))
     assert "is missing" in (native_poster.ineligible_reason(missing, theme, options) or "")
-    monkeypatch.setenv(native_poster.NATIVE_RENDER_ENV, "0")
+    monkeypatch.setenv(render_native.NATIVE_RENDER_ENV, "0")
     assert native_poster.ineligible_reason(prepared, theme, options) == "MAPTOPOSTER_NATIVE_RENDER=0"
 
 
@@ -351,7 +360,7 @@ def test_native_separate_roads_with_odd_edges_are_byte_identical(
     with caplog.at_level(logging.DEBUG, logger=LOGGER):
         poster.render_poster(_odd_edges_bundle(venice, tmp_path), theme, str(tmp_path / "native.png"), options)
     assert "Native render: " in caplog.text and "map layers" in caplog.text, caplog.text
-    monkeypatch.setenv(native_poster.NATIVE_RENDER_ENV, "0")
+    monkeypatch.setenv(render_native.NATIVE_RENDER_ENV, "0")
     poster.render_poster(_odd_edges_bundle(venice, tmp_path), theme, str(tmp_path / "matplotlib.png"), options)
     assert (tmp_path / "native.png").read_bytes() == (tmp_path / "matplotlib.png").read_bytes()
 
@@ -363,9 +372,9 @@ def test_a_failing_native_separate_render_falls_back_with_a_warning(
 ) -> None:
     """The extension raising: a warning, and matplotlib draws the same poster (the stand-in edges filled in)."""
     theme = _class_colored_theme()
-    monkeypatch.setenv(native_poster.NATIVE_RENDER_ENV, "0")
+    monkeypatch.setenv(render_native.NATIVE_RENDER_ENV, "0")
     reference = _render(venice, tmp_path / "reference.png", theme, road_render="separate", road_twins=twins)
-    monkeypatch.delenv(native_poster.NATIVE_RENDER_ENV)
+    monkeypatch.delenv(render_native.NATIVE_RENDER_ENV)
     layouts: list[str] = []
 
     def failing(bundle_path: str, layout_json: str, *_args: object) -> None:
@@ -566,9 +575,9 @@ def test_a_failing_native_topo_render_falls_back_with_a_warning(
     venice: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     grid = _terrain(venice)
-    monkeypatch.setenv(native_poster.NATIVE_RENDER_ENV, "0")
+    monkeypatch.setenv(render_native.NATIVE_RENDER_ENV, "0")
     reference = _render(venice, tmp_path / "reference.png", terrain_grid=grid)
-    monkeypatch.delenv(native_poster.NATIVE_RENDER_ENV)
+    monkeypatch.delenv(render_native.NATIVE_RENDER_ENV)
     extras: list[bytes] = []
 
     def failing(bundle_path: str, layout_json: str, extra_records: bytes, *_args: object) -> None:
@@ -604,9 +613,9 @@ def test_native_hillshade_over_transparent_pixels_is_an_error(
 
 
 def _reference(venice: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> bytes:
-    monkeypatch.setenv(native_poster.NATIVE_RENDER_ENV, "0")
+    monkeypatch.setenv(render_native.NATIVE_RENDER_ENV, "0")
     data = _render(venice, tmp_path / "reference.png")
-    monkeypatch.delenv(native_poster.NATIVE_RENDER_ENV)
+    monkeypatch.delenv(render_native.NATIVE_RENDER_ENV)
     return data
 
 
@@ -720,7 +729,7 @@ def _worker_render(cache_dir: str, theme: Theme, key: str, out: str, options: Re
 
     setattr(native_poster, "save_png", spy)  # noqa: B010 - a spy of another signature
     parallel._render_worker(theme, key, out, options)
-    return used == [True], native_poster.render_threads()
+    return used == [True], render_native.render_threads()
 
 
 def test_all_themes_worker_draws_natively_on_one_thread(
@@ -732,7 +741,7 @@ def test_all_themes_worker_draws_natively_on_one_thread(
     with ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn")) as pool:
         drew, threads = pool.submit(_worker_render, str(venice["cache"]), theme, key, str(tmp_path / "w.png"), options).result()
     assert (drew, threads) == (True, 1)
-    monkeypatch.setenv(native_poster.NATIVE_RENDER_ENV, "0")
+    monkeypatch.setenv(render_native.NATIVE_RENDER_ENV, "0")
     poster.render_poster(read_bundle(venice["bundle"]), theme, str(tmp_path / "m.png"), options)
     assert (tmp_path / "w.png").read_bytes() == (tmp_path / "m.png").read_bytes()
 
@@ -796,7 +805,7 @@ def _matplotlib_posters(venice: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
                         options: RenderOptions) -> list[bytes]:
     """The posters of jobs drawn one by one by matplotlib (MAPTOPOSTER_NATIVE_RENDER=0), in job order."""
     with monkeypatch.context() as mp:
-        mp.setenv(native_poster.NATIVE_RENDER_ENV, "0")
+        mp.setenv(render_native.NATIVE_RENDER_ENV, "0")
         posters = []
         for i, job in enumerate(jobs):
             out = Path(job.output_file).with_name(f"reference-{i}.png")
@@ -919,14 +928,14 @@ def test_all_themes_holds_a_bounded_number_of_captures(
     real_render_poster = poster.render_poster
     real_completed = parallel._completed
 
-    def counting(*args: Any, **kwargs: Any) -> poster.NativeJob | None:
+    def counting(*args: Any, **kwargs: Any) -> capture_cache.NativeJob | None:
         job = real_render_poster(*args, **kwargs)
         with spy.lock:
             # Captures made (this one included) minus renders finished.
             in_flight.append(len(in_flight) + 1 - spy.finished)
         return job
 
-    def gated(pending: dict[Future[str], poster.NativeJob | None], block: bool) -> Iterator[str]:
+    def gated(pending: dict[Future[str], capture_cache.NativeJob | None], block: bool) -> Iterator[str]:
         if block:
             gate.set()
         yield from real_completed(pending, block)
@@ -952,7 +961,7 @@ def test_all_themes_error_stops_cleanly(
     real_render_poster = poster.render_poster
     jobs = _jobs(tmp_path, ALL_THEMES)
 
-    def raising(prepared: PreparedData, theme: Theme, output_file: str, options: RenderOptions, **kwargs: Any) -> poster.NativeJob | None:
+    def raising(prepared: PreparedData, theme: Theme, output_file: str, options: RenderOptions, **kwargs: Any) -> capture_cache.NativeJob | None:
         if output_file == jobs[3].output_file:
             raise ValueError("bad theme")
         return real_render_poster(prepared, theme, output_file, options, **kwargs)
@@ -1155,3 +1164,347 @@ def test_nearly_straight_join_is_drawn_as_matplotlib_draws_it(native: ModuleType
     assert drawn.shape == expected.shape
     differ = np.argwhere((drawn != expected).any(axis=2))
     assert differ.size == 0, f"{len(differ)} pixels differ, first (y, x): {differ[:5].tolist()}"
+
+
+# --- Capture cache (render.capture_cache) ------------------------------------------
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _captures(tmp_path: Path) -> list[Path]:
+    """The capture cache files of the test (_fresh_capture_cache)."""
+    return sorted((tmp_path / "captures").glob("*.mtpc"))
+
+
+def _no_capture(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail on a capture: a poster must come from the capture cache."""
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("captured, not read from the capture cache")
+
+    monkeypatch.setattr(native_poster, "capture", refuse)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{}, {"road_render": "separate", "road_twins": "keep"}, {"gpx": True}, {"topo": True, "gpx": True}, {"no_text": True}],
+    ids=["default", "separate-keep", "gpx", "topo-gpx", "no-text"],
+)
+def test_cached_capture_gives_the_same_bytes(
+    native: ModuleType, venice: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changes: dict[str, Any]
+) -> None:
+    """Miss (capture written), then hit (no capture): the same PNG as the miss and as matplotlib."""
+    if changes.pop("gpx", False):
+        changes["routes"] = [_route(200, 0.004, 0.004)]
+    if changes.pop("topo", False):
+        changes["terrain_grid"] = _terrain(venice)
+    miss = _render(venice, tmp_path / "miss.png", **changes)
+    assert len(_captures(tmp_path)) == 1
+    written = _captures(tmp_path)[0].read_bytes()
+    with monkeypatch.context() as mp:
+        _no_capture(mp)
+        hit = _render(venice, tmp_path / "hit.png", **changes)
+    assert _captures(tmp_path)[0].read_bytes() == written
+    monkeypatch.setenv(render_native.NATIVE_RENDER_ENV, "0")
+    reference = _render(venice, tmp_path / "matplotlib.png", **changes)
+    assert _sha256(hit) == _sha256(miss) == _sha256(reference)
+
+
+def test_cached_capture_deferred_and_all_themes(
+    native: ModuleType, venice: dict[str, Any], venice_cache: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """render_all_themes captures each poster once; the second run renders every poster from the cache, same bytes."""
+    jobs, options = _jobs(tmp_path, ALL_THEMES, "first"), _options(venice)
+    list(parallel.render_all_themes(venice_cache, jobs, options, verbose=False))
+    assert len(_captures(tmp_path)) == len(ALL_THEMES)
+    again = _jobs(tmp_path, ALL_THEMES, "again")
+    with monkeypatch.context() as mp:
+        _no_capture(mp)
+        list(parallel.render_all_themes(venice_cache, again, options, verbose=False))
+    for first, second in zip(jobs, again, strict=True):
+        assert _sha256(Path(first.output_file).read_bytes()) == _sha256(Path(second.output_file).read_bytes())
+
+
+def test_render_cached_themes_needs_no_capture_and_falls_back(
+    native: ModuleType, venice: dict[str, Any], venice_cache: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """parallel.render_cached_themes: the cached posters on the render threads; a failed render goes to the fallback."""
+    jobs, options = _jobs(tmp_path, ALL_THEMES, "first"), _options(venice)
+    list(parallel.render_all_themes(venice_cache, jobs, options, verbose=False))
+    bundle = str(venice["bundle"])
+    posters: list[capture_cache.CapturedPoster] = []
+    for job in jobs:
+        key = capture_cache.capture_key(bundle, job.theme, options)
+        assert key is not None
+        cached = capture_cache.load(key)
+        assert cached is not None
+        posters.append(cached)
+    again = _jobs(tmp_path, ALL_THEMES, "again")
+    spy = _RenderSpy(native.render_poster_png, fail_for=again[1].output_file)
+    fell_back: list[str] = []
+
+    def fallback(job: parallel.ThemeJob) -> None:
+        fell_back.append(job.output_file)
+        poster.draw_matplotlib(read_bundle(venice["bundle"]), job.theme, job.output_file, options)
+
+    _no_capture(monkeypatch)
+    with caplog.at_level(logging.WARNING):
+        done = list(parallel.render_cached_themes(spy, bundle, again, posters, options, fallback))
+    assert sorted(done) == sorted(job.output_file for job in again)
+    assert fell_back == [again[1].output_file]
+    assert "⚠ Native render failed (RuntimeError: renderer exploded); drawing with matplotlib" in caplog.text
+    assert all(name.startswith("maptoposter-render") and (t, pt) == (1, 1) for name, t, pt, _ in spy.calls)
+    for first, second in zip(jobs, again, strict=True):
+        assert _sha256(Path(first.output_file).read_bytes()) == _sha256(Path(second.output_file).read_bytes())
+
+
+def test_failed_render_of_a_cached_capture_falls_back_to_matplotlib(
+    native: ModuleType, venice: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    reference = _reference(venice, tmp_path, monkeypatch)
+    _render(venice, tmp_path / "miss.png")
+
+    def failing(*_args: object) -> None:
+        raise RuntimeError("renderer exploded")
+
+    _fake_extension(monkeypatch, failing)
+    native_poster._native_render_poster_png.cache_clear()
+    _no_capture(monkeypatch)
+    with caplog.at_level(logging.WARNING):
+        assert _render(venice, tmp_path / "fallback.png") == reference
+    assert "Native render failed (RuntimeError: renderer exploded); drawing with matplotlib" in caplog.text
+
+
+def _key(venice: dict[str, Any], theme: Theme | None = None, bundle: Path | None = None, **changes: Any) -> str:
+    key = capture_cache.capture_key(
+        str(bundle or venice["bundle"]), theme or theme_lib.load_theme("noir"), _options(venice, **changes)
+    )
+    assert key is not None and len(key) == 64
+    return key
+
+
+def test_capture_key_is_stable(venice: dict[str, Any]) -> None:
+    """The same inputs give the same key (theme key order does not count)."""
+    theme = theme_lib.load_theme("noir")
+    reordered = cast("Theme", dict(reversed(list(theme.items()))))
+    assert _key(venice) == _key(venice) == _key(venice, reordered)
+
+
+def test_capture_key_changes_with_each_input(venice: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    base = _key(venice)
+    noir = theme_lib.load_theme("noir")
+    keys: dict[str, str] = {
+        "theme colour": _key(venice, {**noir, "road_primary": "#fefefe"}),
+        "theme name": _key(venice, {**noir, "name": "Noir 2"}),
+        "dpi": _key(venice, dpi=101),
+        "width": _key(venice, width=3.5),
+        "height": _key(venice, height=4.5),
+        "city": _key(venice, city="Venezia"),
+        "display city": _key(venice, display_city="VENEZIA"),
+        "country label": _key(venice, country_label="Italia"),
+        "no text": _key(venice, no_text=True),
+        "point": _key(venice, point=(POINT[0] + 1e-9, POINT[1])),
+        "dist": _key(venice, dist=DIST + 0.5),
+        "road render": _key(venice, road_render="separate"),
+        "road twins": _key(venice, road_twins="keep"),
+        "gpx": _key(venice, routes=[_route(50, 0.004, 0.004)]),
+        "gpx point": _key(venice, routes=[_route(50, 0.004, 0.004, 1e-9)]),
+        "topo": _key(venice, terrain_grid=_terrain(venice)),
+        "topo elevation": _key(venice, terrain_grid=_terrain(venice, peak=181.0)),
+        "contour interval": _key(venice, contour_interval=5.0),
+        "layers config": _key(venice, layers_config={**venice["layers"], "line_layers": []}),
+    }
+    # A font file byte (--font-family fonts).
+    font_files: dict[str, str] = {}
+    for weight in ("bold", "regular", "light"):
+        font_files[weight] = str(tmp_path / f"{weight}.ttf")
+        Path(font_files[weight]).write_bytes(Path(fonts.default_font_paths()[weight]).read_bytes())
+    keys["fonts"] = _key(venice, fonts=font_files)
+    light = bytearray(Path(font_files["light"]).read_bytes())
+    light[1000] ^= 1
+    Path(font_files["light"]).write_bytes(bytes(light))
+    keys["a font file byte"] = _key(venice, fonts=font_files)
+    # The bundle rebuilt (same bytes, a new file), and another bundle file.
+    copy = tmp_path / "bundle.mtpb"
+    copy.write_bytes(venice["bundle"].read_bytes())
+    keys["bundle copy"] = _key(venice, bundle=copy)
+    rebuilt = tmp_path / "rebuilt.tmp"
+    rebuilt.write_bytes(copy.read_bytes())
+    rebuilt.replace(copy)
+    keys["bundle rebuilt"] = _key(venice, bundle=copy)
+    # A user matplotlibrc.
+    with monkeypatch.context() as mp:
+        (tmp_path / "matplotlibrc").write_text("text.hinting: none\n")
+        mp.setenv("MATPLOTLIBRC", str(tmp_path / "matplotlibrc"))
+        keys["matplotlibrc"] = _key(venice)
+    # The matplotlib version, the code and the file format.
+    real_version = importlib.metadata.version
+    with monkeypatch.context() as mp:
+        mp.setattr(importlib.metadata, "version", lambda name: "0.0.0" if name == "matplotlib" else real_version(name))
+        capture_cache._runtime_digest.cache_clear()
+        keys["matplotlib version"] = _key(venice)
+    capture_cache._runtime_digest.cache_clear()
+    with monkeypatch.context() as mp:
+        mp.setattr(capture_cache, "_code_digest", lambda: b"other code")
+        capture_cache._runtime_digest.cache_clear()
+        keys["code"] = _key(venice)
+    capture_cache._runtime_digest.cache_clear()
+    with monkeypatch.context() as mp:
+        mp.setattr(capture_cache, "FORMAT_VERSION", capture_cache.FORMAT_VERSION + 1)
+        keys["format version"] = _key(venice)
+    assert _key(venice) == base, "the key is back after the changes"
+    assert base not in keys.values()
+    assert len(set(keys.values())) == len(keys), "each input gives its own key"
+
+
+def test_code_digest_changes_with_a_source_byte(tmp_path: Path) -> None:
+    package = Path(capture_cache.__file__).resolve().parent.parent
+    copy = tmp_path / "maptoposter"
+    for source in package.rglob("*.py"):
+        target = copy / source.relative_to(package)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(source.read_bytes())
+    before = capture_cache._code_digest(copy)
+    assert before == capture_cache._code_digest(package)
+    capture_cache._code_digest.cache_clear()
+    poster_source = copy / "render" / "native_poster.py"
+    poster_source.write_bytes(poster_source.read_bytes().replace(b"LAYOUT_VERSION = 3", b"LAYOUT_VERSION = 4"))
+    assert capture_cache._code_digest(copy) != before
+    capture_cache._code_digest.cache_clear()
+
+
+def test_no_key_without_the_default_fonts_or_with_the_cache_off(
+    venice: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The monospace fallback depends on the system fonts: not cached. MAPTOPOSTER_CAPTURE_CACHE=0: no key."""
+    theme = theme_lib.load_theme("noir")
+    with monkeypatch.context() as mp:
+        mp.setattr(capture_cache, "default_font_paths", lambda: {"bold": str(tmp_path / "missing.ttf")})
+        assert capture_cache.capture_key(str(venice["bundle"]), theme, _options(venice)) is None
+    with monkeypatch.context() as mp:
+        mp.setenv(capture_cache.CAPTURE_CACHE_ENV, "0")
+        assert capture_cache.capture_key(str(venice["bundle"]), theme, _options(venice)) is None
+    assert capture_cache.capture_key(str(tmp_path / "missing.mtpb"), theme, _options(venice)) is None
+    missing_font = _options(venice, fonts={"bold": str(tmp_path / "no.ttf")})
+    assert capture_cache.capture_key(str(venice["bundle"]), theme, missing_font) is None
+
+
+def _corrupt(data: bytes, kind: str, other: bytes) -> bytes:
+    header = capture_cache.HEADER_SIZE
+    match kind:
+        case "empty":
+            return b""
+        case "header-only":
+            return data[:header - 1]
+        case "truncated":
+            return data[: len(data) // 2]
+        case "longer":
+            return data + b"\0"
+        case "payload-byte":
+            return data[:header + 10] + bytes([data[header + 10] ^ 1]) + data[header + 11:]
+        case "magic":
+            return b"MTPCAPTX" + data[8:]
+        case "version":
+            return data[:8] + struct.pack("<I", capture_cache.FORMAT_VERSION + 1) + data[12:]
+        case "other-key":
+            return other
+    raise AssertionError(kind)
+
+
+@pytest.mark.parametrize(
+    "kind", ["empty", "header-only", "truncated", "longer", "payload-byte", "magic", "version", "other-key"]
+)
+def test_a_bad_capture_file_is_a_miss_and_is_written_again(
+    native: ModuleType, venice: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture, kind: str,
+) -> None:
+    good = _render(venice, tmp_path / "good.png")
+    _render(venice, tmp_path / "blueprint.png", "blueprint")
+    files = {path.name: path.read_bytes() for path in _captures(tmp_path)}
+    key = _key(venice)
+    path = capture_cache.capture_path(key)
+    other = next(data for name, data in files.items() if name != path.name)
+    path.write_bytes(_corrupt(files[path.name], kind, other))
+    assert capture_cache.load(key, report=False) is None
+    with caplog.at_level(logging.WARNING):
+        again = _render(venice, tmp_path / "again.png")
+    assert "⚠ Capture cache file unreadable" in caplog.text
+    assert _sha256(again) == _sha256(good)
+    assert path.read_bytes() == files[path.name], "written again"
+    with monkeypatch.context() as mp:
+        _no_capture(mp)
+        assert _sha256(_render(venice, tmp_path / "hit.png")) == _sha256(good)
+
+
+def test_an_unreadable_capture_path_is_a_miss(
+    native: ModuleType, venice: dict[str, Any], tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A directory where the file goes: a warning on read and on write; the poster is still drawn."""
+    good = _render(venice, tmp_path / "good.png")
+    path = capture_cache.capture_path(_key(venice))
+    path.unlink()
+    path.mkdir()
+    with caplog.at_level(logging.WARNING):
+        assert _render(venice, tmp_path / "again.png") == good
+    assert "⚠ Capture cache file unreadable" in caplog.text
+    assert "⚠ Capture cache write failed" in caplog.text
+
+
+@pytest.mark.parametrize("case", ["svg", "translucent", "native-render-off", "cache-off"])
+def test_posters_without_the_cache_are_unchanged(
+    venice: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Non-native posters (and MAPTOPOSTER_CAPTURE_CACHE=0) read and write no capture file; same output without the cache code."""
+
+    def refuse(*_args: object) -> None:
+        raise AssertionError("the capture cache is not used for this poster")
+
+    theme: Theme = theme_lib.load_theme("noir")
+    changes: dict[str, Any] = {}
+    suffix = ".png"
+    if case == "svg":
+        changes["output_format"], suffix = "svg", ".svg"
+    elif case == "translucent":
+        theme = {**theme, "bg": "#20304080"}
+    elif case == "native-render-off":
+        monkeypatch.setenv(render_native.NATIVE_RENDER_ENV, "0")
+    else:
+        monkeypatch.setenv(capture_cache.CAPTURE_CACHE_ENV, "0")
+    with monkeypatch.context() as mp:
+        for name in ("load", "store", *(("capture_key",) if case != "cache-off" else ())):
+            mp.setattr(capture_cache, name, refuse)
+        first = _render(venice, tmp_path / f"first{suffix}", theme, **changes)
+        again = _render(venice, tmp_path / f"again{suffix}", theme, **changes)
+    assert not (tmp_path / "captures").exists()
+    if suffix == ".png":
+        assert _sha256(first) == _sha256(again)
+
+
+def test_concurrent_writers_never_leave_a_partial_file(tmp_path: Path) -> None:
+    """Threads write the same key (atomic replace) while a reader reads it: every read is a miss or the whole capture."""
+    key = "ab" * 32
+    poster = capture_cache.CapturedPoster(30, 40, json.dumps({"layers": list(range(1000))}), bytes(range(256)) * 4000, b"sw")
+    stop = threading.Event()
+    reads: list[capture_cache.CapturedPoster | None] = []
+
+    def read() -> None:
+        while not stop.is_set():
+            reads.append(capture_cache.load(key, report=False))
+
+    def write(_: int) -> None:
+        for _ in range(20):
+            capture_cache.store(key, poster)
+
+    reader = threading.Thread(target=read)
+    reader.start()
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(write, range(8)))
+    stop.set()
+    reader.join()
+    assert reads and all(r is None or r == poster for r in reads)
+    assert capture_cache.load(key) == poster
+    assert sorted(p.name for p in (tmp_path / "captures").iterdir()) == [f"{key}.mtpc"], "no temporary file left"

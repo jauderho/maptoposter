@@ -61,7 +61,7 @@ def _vertices(path: MplPath) -> NDArray[np.float64]:
 
 
 def _render_roads(
-    prepared: prepare.PreparedData, road_render: roads.RoadRender, road_twins: roads.RoadTwins = "keep"
+    prepared: prepare.PreparedData, road_render: road_classes.RoadRender, road_twins: road_classes.RoadTwins = "keep"
 ) -> NDArray[np.uint8]:
     """RGBA pixels of only the road layer on a small Agg canvas."""
     fig = Figure(figsize=(2, 2), dpi=100, facecolor="black")
@@ -195,7 +195,7 @@ def test_road_artists_per_mode() -> None:
 
 
 @pytest.mark.parametrize("road_twins", ["keep", "drop"])
-def test_separate_colors_and_widths_per_edge(road_twins: roads.RoadTwins) -> None:
+def test_separate_colors_and_widths_per_edge(road_twins: road_classes.RoadTwins) -> None:
     """One color, width and solid dash pattern per drawn edge, from its class, in edge order."""
     classes = ["primary", "default", "motorway", "residential", "secondary", "tertiary", "primary", "residential"]
     segments = [_seg((i, 0), (i, 1)) for i in range(len(classes))]
@@ -276,7 +276,7 @@ def test_render_poster_defaults_are_combined_and_drop(tmp_path: Path) -> None:
     )
     theme = theme_lib.load_theme("noir")
 
-    def render(options: tuple[roads.RoadRender, roads.RoadTwins] | None) -> bytes:
+    def render(options: tuple[road_classes.RoadRender, road_classes.RoadTwins] | None) -> bytes:
         out = tmp_path / f"{options}.png"
         args = ((45.0, 12.3), 500.0, "png", layers_lib.DEFAULT_LAYERS_CONFIG)
         if options is None:
@@ -432,7 +432,7 @@ def test_render_poster_road_twins(tmp_path: Path) -> None:
     oneway = _seg((x - 100, y + 100), (x + 100, y - 100))
     theme = theme_lib.load_theme("noir")
 
-    def render(name: str, segments: list[NDArray[np.float64]], road_twins: roads.RoadTwins | None) -> bytes:
+    def render(name: str, segments: list[NDArray[np.float64]], road_twins: road_classes.RoadTwins | None) -> bytes:
         out = tmp_path / f"{name}.png"
         prepared = _prepared(segments, ["primary"] * len(segments))
         args = ((45.0, 12.3), 500.0, "png", layers_lib.DEFAULT_LAYERS_CONFIG)
@@ -484,8 +484,8 @@ def test_prepared_v5_bundle_round_trip(tmp_path: Path, monkeypatch: pytest.Monke
     assert pickle_cache._prepared_key((1.0, 2.0), 3.0, "h", False).startswith("prepared_v5_")
 
 
-@pytest.mark.parametrize("road_render", roads.ROAD_RENDER_MODES)
-def test_v4_twin_flags_render_like_removing_the_twins(tmp_path: Path, road_render: roads.RoadRender) -> None:
+@pytest.mark.parametrize("road_render", road_classes.ROAD_RENDER_MODES)
+def test_v4_twin_flags_render_like_removing_the_twins(tmp_path: Path, road_render: road_classes.RoadRender) -> None:
     """drop on the full bundle = the edge list with the twins removed (the render-time removal it replaces)."""
     segments, classes = _random_network(9)
     full = _prepared(segments, classes)
@@ -495,7 +495,7 @@ def test_v4_twin_flags_render_like_removing_the_twins(tmp_path: Path, road_rende
     assert not without["road_twins"].any()
     theme = theme_lib.load_theme("noir")
     outputs = []
-    cases: tuple[tuple[str, prepare.PreparedData, roads.RoadTwins], ...] = (
+    cases: tuple[tuple[str, prepare.PreparedData, road_classes.RoadTwins], ...] = (
         ("drop", full, "drop"), ("removed", without, "drop"), ("keep", full, "keep")
     )
     for name, data, twins in cases:
@@ -508,12 +508,12 @@ def test_v4_twin_flags_render_like_removing_the_twins(tmp_path: Path, road_rende
     assert outputs[0] != outputs[2]
 
 
-@pytest.mark.parametrize("road_render", roads.ROAD_RENDER_MODES)
-def test_drop_scales_widths_and_keep_does_not(road_render: roads.RoadRender) -> None:
+@pytest.mark.parametrize("road_render", road_classes.ROAD_RENDER_MODES)
+def test_drop_scales_widths_and_keep_does_not(road_render: road_classes.RoadRender) -> None:
     order = list(roads._COMBINED_ROAD_ORDER)
     prepared = _prepared([_seg((i, 0), (i, 1)) for i in range(len(order))], order)
     widths: dict[str, list[float]] = {}
-    for twins in roads.ROAD_TWIN_MODES:
+    for twins in road_classes.ROAD_TWIN_MODES:
         fig = Figure()
         ax = fig.add_axes((0.0, 0.0, 1.0, 1.0))
         roads._add_road_artists(ax, prepared, theme_lib.load_theme("noir"), 2.0, road_render, twins)
@@ -531,7 +531,7 @@ SVG_NS = "{http://www.w3.org/2000/svg}"
 INKSCAPE_NS = "{http://www.inkscape.org/namespaces/inkscape}"
 
 
-def _svg_poster(tmp_path: Path, road_render: roads.RoadRender, svg_layers: bool) -> Path:
+def _svg_poster(tmp_path: Path, road_render: road_classes.RoadRender, svg_layers: bool) -> Path:
     """SVG poster of a small network (every edge drawn: road_twins keep), with water and a two-stroke rail."""
     x, y = Transformer.from_crs("EPSG:4326", "EPSG:32633", always_xy=True).transform(12.3, 45.0)
     classes = ["primary", "motorway", "primary", "residential", "primary", "motorway"]
@@ -548,8 +548,8 @@ def _svg_poster(tmp_path: Path, road_render: roads.RoadRender, svg_layers: bool)
     return out
 
 
-@pytest.mark.parametrize("road_render", roads.ROAD_RENDER_MODES)
-def test_svg_layers_one_inkscape_layer_per_drawn_layer(tmp_path: Path, road_render: roads.RoadRender) -> None:
+@pytest.mark.parametrize("road_render", road_classes.ROAD_RENDER_MODES)
+def test_svg_layers_one_inkscape_layer_per_drawn_layer(tmp_path: Path, road_render: road_classes.RoadRender) -> None:
     text = _svg_poster(tmp_path, road_render, svg_layers=True).read_text(encoding="utf-8")
     assert text.startswith('<?xml version="1.0" encoding="utf-8" standalone="no"?>\n<!DOCTYPE svg')
     svg_start = text.index("<svg")
@@ -611,7 +611,7 @@ def test_add_svg_layers_wraps_an_unclipped_image(tmp_path: Path) -> None:
 
 
 def test_svg_without_layers_has_no_inkscape_attributes(tmp_path: Path) -> None:
-    for road_render in roads.ROAD_RENDER_MODES:
+    for road_render in road_classes.ROAD_RENDER_MODES:
         text = _svg_poster(tmp_path, road_render, svg_layers=False).read_text(encoding="utf-8")
         assert "inkscape" not in text
         assert 'id="roads-' not in text
@@ -631,8 +631,8 @@ def test_separate_svg_layers_draws_one_collection_per_class() -> None:
     assert len(motorway.get_paths()) == 1
 
 
-@pytest.mark.parametrize("road_render", roads.ROAD_RENDER_MODES)
-def test_svg_layers_does_not_change_png(tmp_path: Path, road_render: roads.RoadRender) -> None:
+@pytest.mark.parametrize("road_render", road_classes.ROAD_RENDER_MODES)
+def test_svg_layers_does_not_change_png(tmp_path: Path, road_render: road_classes.RoadRender) -> None:
     prepared = _prepared(*_random_network(4))
     outputs = []
     for svg_layers in (False, True):

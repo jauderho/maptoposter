@@ -5,7 +5,6 @@ and the road layer (one compound path per road class, or one path per edge).
 
 import itertools
 import logging
-from typing import Literal
 
 import matplotlib
 import matplotlib.colors as mcolors
@@ -16,25 +15,24 @@ from matplotlib.path import Path as MplPath
 from numpy.typing import NDArray
 
 from maptoposter.prepare import PreparedData
-from maptoposter.road_classes import _BASE_ROAD_WIDTHS, ROAD_CLASSES
+
+# The --road-render and --road-twins modes (RoadRender, RoadTwins,
+# ROAD_RENDER_MODES, ROAD_TWIN_MODES) are in road_classes: the cli reads them
+# with no matplotlib import.
+from maptoposter.road_classes import (
+    _BASE_ROAD_WIDTHS,
+    ROAD_CLASSES,
+    RoadRender,
+    RoadTwins,
+)
 from maptoposter.themes import Theme
 
 logger = logging.getLogger(__name__)
 
-# --road-render modes. "separate": one LineCollection with one path per edge,
-# in edge order (classes interleaved). "combined": one compound path per road
-# class (see _combined_road_paths); faster, but not pixel-identical.
-type RoadRender = Literal["separate", "combined"]
-ROAD_RENDER_MODES: tuple[RoadRender, ...] = ("separate", "combined")
 # Class draw order of "combined" mode: minor roads first, major roads on top.
 # "default" goes under "residential" (same width; residential is the more
 # specific class).
 _COMBINED_ROAD_ORDER: tuple[str, ...] = ("default", "residential", "tertiary", "secondary", "primary", "motorway")
-# --road-twins modes. The street network has one edge per direction of a
-# two-way street (u->v and v->u, same coordinates reversed). "keep" draws both;
-# "drop" draws the first of each pair only (see _road_twin_flags).
-type RoadTwins = Literal["keep", "drop"]
-ROAD_TWIN_MODES: tuple[RoadTwins, ...] = ("keep", "drop")
 # Width multipliers for --road-twins drop, in both road render modes. A two-way
 # street drawn twice (keep) blends its anti-aliased edges twice and looks
 # heavier; drawn once it loses ink. Measured on Boston, Hong Kong, New York and

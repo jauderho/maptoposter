@@ -13,12 +13,14 @@ from functools import cache
 from pathlib import Path
 from typing import override
 
-import matplotlib
-import numpy as np
-from matplotlib.figure import Figure
-from matplotlib.transforms import Bbox
-from PIL import Image
-from zlib_ng import zlib_ng
+# Lazy: the warm run from the capture cache (render.capture_cache) reads
+# png_threads only, with no matplotlib import.
+lazy import matplotlib
+lazy import numpy as np
+lazy from matplotlib.figure import Figure
+lazy from matplotlib.transforms import Bbox
+lazy from PIL import Image
+lazy from zlib_ng import zlib_ng
 
 from maptoposter.render import bands
 from maptoposter.render.native import native_module

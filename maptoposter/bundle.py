@@ -36,6 +36,15 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Slightly more aggressive path simplification than the 0.111 default. Measured
+# effect on this project's output: RMSE 0.0 vs default (0 pixels differ) and a
+# small (~2%, within run-to-run noise here) warm single-theme render time win.
+# Set here, at import: _paths copies it into each Path, so it must be set
+# before a bundle loads, and every render imports this module (render.poster
+# through maptoposter.prepare, spawned --all-themes workers through
+# maptoposter.parallel).
+mpl.rcParams["path.simplify_threshold"] = 1.0
+
 MAGIC: Final = b"MTPBNDL\0"
 FORMAT_VERSION: Final = 1
 ALIGN: Final = 64

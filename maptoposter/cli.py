@@ -30,6 +30,9 @@ Rendering pipeline (for performance):
 Heavy/optional dependencies (osmnx, networkx, geopy, shapely, geopandas) are PEP 810
 lazy imports (declared at module level, imported on first use), so the warm path
 (cached prepared bundle -> render_poster) never pays their import cost.
+matplotlib and numpy are lazy imports too: when the prepared bundle and the
+capture of every poster are cached (maptoposter/render/capture_cache.py), the
+native renderer draws the posters with no matplotlib import (_render_from_captures).
 
 Usage:
   python create_map_poster.py --city <city> --country <country> [options]
@@ -113,6 +116,7 @@ Environment:
                               read from a .env file in the working directory; the
                               environment wins). Without it, that endpoint is skipped.
   MAPTOPOSTER_POSTPASS        1 (or true, yes, on): same as --postpass.
+  MAPTOPOSTER_CAPTURE_CACHE   0: do not read or write the capture cache (CACHE_DIR/captures).
 
 Overpass endpoints:
   Downloads go to the primary endpoint first. On a connection error, timeout,
@@ -138,15 +142,20 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
-import matplotlib
+from lat_lon_parser import parse
 
 # Heavy third-party modules: PEP 810 lazy imports. Each name is imported on its
 # first use, never at module import. The warm path (cached prepared bundle ->
-# render_poster) uses none of them. Transformer: --format stl with --gpx only.
+# render_poster) uses only matplotlib and numpy of them, a run from the capture
+# cache (_render_from_captures) none. Transformer: --format stl with --gpx only.
 # Never use these names at module level: that would import them eagerly.
+lazy import numpy as np
+lazy from matplotlib.figure import Figure
+lazy from numpy.typing import NDArray
 lazy from pyproj import Transformer
 
 from maptoposter import config
+from maptoposter import fonts as font_management
 from maptoposter.cache import (
     _cache_kind,
     _cache_path,
@@ -158,19 +167,28 @@ from maptoposter.cache import (
     _streets_key,
     cache_get,
 )
+from maptoposter.fetch import overpass as overpass_fallback
+from maptoposter.fetch import postpass
+from maptoposter.fonts import load_fonts
 from maptoposter.layers import LayersConfig, _layers_config_hash, load_layers_config
 from maptoposter.log import configure_logging
 from maptoposter.options import RenderOptions
-from maptoposter.prepare import PreparedData, prepare_render_data
-from maptoposter.render.poster import get_crop_limits, render_poster
-from maptoposter.render.roads import (
+from maptoposter.render import capture_cache
+from maptoposter.render.native import render_threads
+from maptoposter.render.png import png_threads
+from maptoposter.road_classes import (
     ROAD_RENDER_MODES,
     ROAD_TWIN_MODES,
     RoadRender,
     RoadTwins,
-    _combined_road_paths,
 )
-from maptoposter.themes import get_available_themes, list_themes, load_theme
+from maptoposter.themes import (
+    get_available_themes,
+    list_themes,
+    load_theme,
+    log_loaded_theme,
+    read_theme_file,
+)
 
 # Also lazy: modules that only the fetch/build path uses. tqdm is imported
 # in main(), where --all-themes uses it.
@@ -187,25 +205,25 @@ lazy from maptoposter.geocode import get_coordinates
 # --gpx only.
 lazy from maptoposter.gpx import GpxError, load_gpx
 
-# --all-themes only.
-lazy from maptoposter.parallel import ThemeJob, render_all_themes
+# --all-themes only (and ThemeJob for the fallback of _render_from_captures).
+lazy from maptoposter.parallel import ThemeJob, render_all_themes, render_cached_themes
 
-matplotlib.use("Agg")  # Before importing pyplot; also needed by spawned workers.
-
-import numpy as np
-from lat_lon_parser import parse
-from matplotlib.figure import Figure
-from numpy.typing import NDArray
-
-from maptoposter import fonts as font_management
-from maptoposter.fetch import overpass as overpass_fallback
-from maptoposter.fetch import postpass
-from maptoposter.fonts import load_fonts
+# Not for a run from the capture cache (they import matplotlib): the prepared
+# bundle and the poster renderer.
+lazy from maptoposter.prepare import PreparedData, prepare_render_data
+lazy from maptoposter.render.poster import (
+    draw_matplotlib,
+    get_crop_limits,
+    render_poster,
+)
+lazy from maptoposter.render.roads import _combined_road_paths
 
 if TYPE_CHECKING:
     # Only used for type hints.
     from maptoposter.model3d import ModelResult
+    from maptoposter.render.capture_cache import CapturedPoster
     from maptoposter.terrain import TerrainGrid
+    from maptoposter.themes import Theme
 
 
 logger = logging.getLogger(__name__)
@@ -595,6 +613,78 @@ def _positive_float(value: str) -> float:
     return number
 
 
+def _print_complete() -> None:
+    print("\n" + "=" * 50)
+    print("✓ Poster generation complete!")
+    print("=" * 50)
+
+
+def _render_from_captures(
+    args: argparse.Namespace,
+    themes_to_generate: list[str],
+    prepared_key: str,
+    options: RenderOptions,
+    prepare: Callable[[], PreparedData],
+) -> bool:
+    """
+    Render every poster from its cached capture (render.capture_cache), with no matplotlib import; True if done.
+
+    Only when the prepared bundle file and the capture of every poster are
+    cached (a hit tells the poster is native: PNG, an opaque theme). Else
+    False, with nothing logged or written: the run goes on as before, and
+    render_poster still renders each poster that has a cached capture from it.
+    Same posters and same log lines as that run. A failed render logs a
+    warning and matplotlib draws that poster from prepare(), as render_poster does.
+    """
+    bundle_path = _prepared_path(prepared_key)
+    render_png = capture_cache.render_function()
+    if render_png is None or not capture_cache.enabled() or not Path(bundle_path).is_file():
+        return False
+    themes: list[Theme] = []
+    posters: list[CapturedPoster] = []
+    for theme_name in themes_to_generate:
+        theme = read_theme_file(theme_name)
+        key = None if theme is None else capture_cache.capture_key(bundle_path, theme, options)
+        poster = None if key is None else capture_cache.load(key, report=False)
+        if theme is None or poster is None:
+            return False
+        themes.append(theme)
+        posters.append(poster)
+
+    # The line of prepare_render_data: the cached bundle is used as is.
+    logger.info("✓ Using cached prepared render data")
+    prepared: list[PreparedData] = []
+
+    def fallback(job: ThemeJob) -> None:
+        if not prepared:
+            prepared.append(prepare())
+        draw_matplotlib(prepared[0], job.theme, job.output_file, options)
+
+    if args.all_themes:
+        from tqdm import tqdm
+
+        logger.info("Rendering %d themes in parallel...", len(themes))
+        jobs: list[ThemeJob] = []
+        for theme_name, theme in zip(themes_to_generate, themes, strict=True):
+            log_loaded_theme(theme, theme_name)
+            jobs.append(ThemeJob(theme, generate_output_filename(args.city, theme_name, args.format)))
+        for result_file in tqdm(
+            render_cached_themes(render_png, bundle_path, jobs, posters, options, fallback),
+            total=len(jobs),
+            desc="Rendering themes",
+            unit="theme",
+        ):
+            logger.info("✓ Rendered %s", result_file)
+    else:
+        log_loaded_theme(themes[0], args.theme)
+        job = ThemeJob(themes[0], generate_output_filename(args.city, args.theme, args.format))
+        native_job = capture_cache.cached_job(
+            render_png, bundle_path, job.theme, job.output_file, options, posters[0], lambda: fallback(job)
+        )
+        native_job.render_now(render_threads(), png_threads())
+    return True
+
+
 def main() -> None:
     """Command-line entry point (the maptoposter command, python -m maptoposter and python create_map_poster.py)."""
     parser = argparse.ArgumentParser(
@@ -974,11 +1064,70 @@ Examples:
             len(layers_config["line_layers"]),
         )
 
+        prepared_key = _prepared_key(coords, compensated_dist, layers_hash, args.ocean)
+
+        # Ocean is not an Overpass-fetched layer, so it's never added to
+        # layers.json/DEFAULT_LAYERS_CONFIG (that would create a bogus fetch_layers
+        # job and shift layers_hash, invalidating every existing prepared cache).
+        # Instead, inject it into a render-only copy of the polygon layer list here,
+        # before dispatch, so it flows into both the single-theme render_poster call
+        # and every --all-themes worker automatically via `render_layers_config`.
+        # prepare_render_data() special-cased fetching/projecting it above and
+        # stashed the result in the bundle's polygons["ocean"].
+        render_layers_config: LayersConfig = layers_config
+        if args.ocean:
+            render_layers_config = {
+                **layers_config,
+                "polygon_layers": [
+                    {
+                        "name": "ocean",
+                        "color_key": "ocean",
+                        "fallback_key": "water",
+                        "zorder": 0.45,
+                    },
+                    *layers_config["polygon_layers"],
+                ],
+            }
+
+        def render_options(terrain_grid: TerrainGrid | None) -> RenderOptions:
+            """The render settings of the run: the same for every theme."""
+            return RenderOptions(
+                coords,
+                compensated_dist,
+                args.format,
+                render_layers_config,
+                width=args.width,
+                height=args.height,
+                city=args.city,
+                country=args.country,
+                country_label=args.country_label,
+                display_city=args.display_city,
+                display_country=args.display_country,
+                fonts=custom_fonts,
+                road_render=args.road_render,
+                road_twins=args.road_twins,
+                no_text=args.no_text,
+                svg_layers=args.svg_layers,
+                routes=routes,
+                terrain_grid=terrain_grid,
+                contour_interval=args.contour_interval,
+                dpi=args.dpi,
+            )
+
+        def prepare() -> PreparedData:
+            return prepare_render_data(coords, compensated_dist, layers_config, ocean=args.ocean)
+
+        # --topo needs the bundle's CRS for the elevation grid: not from the capture cache.
+        if not args.topo and args.format == "png" and _render_from_captures(
+            args, themes_to_generate, prepared_key, render_options(None), prepare
+        ):
+            _print_complete()
+            return
+
         prepared_start = time.perf_counter()
-        prepared = prepare_render_data(coords, compensated_dist, layers_config, ocean=args.ocean)
+        prepared = prepare()
         logger.debug("Fetch + prepare total: %.2fs", time.perf_counter() - prepared_start)
         _log_prepared_summary(prepared)
-        prepared_key = _prepared_key(coords, compensated_dist, layers_hash, args.ocean)
 
         # --topo: elevation grid over the same crop limits render_poster uses
         # (they depend only on the figure size), loaded once for every theme.
@@ -1010,52 +1159,7 @@ Examples:
                 print("=" * 50)
                 return
 
-        # Ocean is not an Overpass-fetched layer, so it's never added to
-        # layers.json/DEFAULT_LAYERS_CONFIG (that would create a bogus fetch_layers
-        # job and shift layers_hash, invalidating every existing prepared cache).
-        # Instead, inject it into a render-only copy of the polygon layer list here,
-        # before dispatch, so it flows into both the single-theme render_poster call
-        # and every --all-themes worker automatically via `render_layers_config`.
-        # prepare_render_data() special-cased fetching/projecting it above and
-        # stashed the result in the bundle's polygons["ocean"].
-        render_layers_config: LayersConfig = layers_config
-        if args.ocean:
-            render_layers_config = {
-                **layers_config,
-                "polygon_layers": [
-                    {
-                        "name": "ocean",
-                        "color_key": "ocean",
-                        "fallback_key": "water",
-                        "zorder": 0.45,
-                    },
-                    *layers_config["polygon_layers"],
-                ],
-            }
-
-        # The render settings of the run: the same for every theme.
-        options = RenderOptions(
-            coords,
-            compensated_dist,
-            args.format,
-            render_layers_config,
-            width=args.width,
-            height=args.height,
-            city=args.city,
-            country=args.country,
-            country_label=args.country_label,
-            display_city=args.display_city,
-            display_country=args.display_country,
-            fonts=custom_fonts,
-            road_render=args.road_render,
-            road_twins=args.road_twins,
-            no_text=args.no_text,
-            svg_layers=args.svg_layers,
-            routes=routes,
-            terrain_grid=terrain_grid,
-            contour_interval=args.contour_interval,
-            dpi=args.dpi,
-        )
+        options = render_options(terrain_grid)
 
         if args.all_themes and not Path(_prepared_path(prepared_key)).exists():
             # Workers load the bundle from the cache file, which is not written
@@ -1089,9 +1193,7 @@ Examples:
             output_file = generate_output_filename(args.city, args.theme, args.format)
             render_poster(prepared, theme, output_file, options)
 
-        print("\n" + "=" * 50)
-        print("✓ Poster generation complete!")
-        print("=" * 50)
+        _print_complete()
 
     except Exception as e:  # noqa: BLE001 - top level: report any error and exit 1
         logger.error("\n✗ Error: %s", e)

@@ -46,7 +46,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, Protocol, override
+from typing import TYPE_CHECKING, Literal, override
 
 import matplotlib.colors as mcolors
 import numpy as np
@@ -59,9 +59,15 @@ from matplotlib.text import Text
 from matplotlib.transforms import Affine2D, Bbox, Transform
 from numpy.typing import ArrayLike, NDArray
 
-from maptoposter.render import bands, png
+from maptoposter.render import capture_cache, png
+from maptoposter.render.capture_cache import (
+    CapturedPoster,
+    NativeRender,
+    RenderPosterPng,
+    log_render_failure,
+)
 from maptoposter.render.fades import FadeBlend, FadeRecorder
-from maptoposter.render.native import native_module
+from maptoposter.render.native import NATIVE_RENDER_ENV, native_module, render_threads
 from maptoposter.render.roads import SEPARATE_ROADS
 from maptoposter.road_classes import ROAD_CLASSES
 
@@ -75,20 +81,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Set to "0" to draw PNG posters with matplotlib when the native extension is
-# installed; the native PNG encoder stays on.
-# MAPTOPOSTER_NATIVE=0 turns off all of them.
-NATIVE_RENDER_ENV = "MAPTOPOSTER_NATIVE_RENDER"
 # The savefig format of PosterCanvas that runs the capture.
 CAPTURE_FORMAT = "mtpcapture"
-# Threads of the native render at most (bands.thread_count() is the other
-# limit; the pixels do not depend on it). Measured on an Apple M2 (4
-# performance and 4 efficiency cores), render and encode of the Boston
-# poster (-d 8000, noir): 230 ms wall and 224 ms CPU on 1 thread, 85 ms and
-# 260 ms on 4, 67 ms and 323 ms on 8; Tokyo -d 18000: 403/396, 158/456,
-# 115/539 ms. More than 4 threads run on the efficiency cores and add CPU time.
-RENDER_MAX_THREADS = 4
-
 LAYOUT_FORMAT = "maptoposter-layout"
 # Version 2: extras_at (map layers drawn after extra records, LAYOUT.md).
 # Version 3: the roads_separate geometry (--road-render separate).
@@ -148,27 +142,13 @@ class UnsupportedDrawError(Exception):
     """A drawing call that the native renderer does not draw: the poster is drawn by matplotlib."""
 
 
-class _RenderPosterPng(Protocol):
-    """maptoposter_native.render_poster_png."""
-
-    def __call__(
-        self, bundle_path: str, layout_json: str, extras: bytes, out_path: str, software: bytes | None,
-        threads: int, png_threads: int,
-    ) -> None: ...
-
-
-def render_threads() -> int:
-    """Threads of the native render: bands.thread_count(), at most RENDER_MAX_THREADS (1 in --all-themes workers)."""
-    return min(bands.thread_count(), RENDER_MAX_THREADS)
-
-
 @cache
-def _native_render_poster_png() -> _RenderPosterPng | None:
+def _native_render_poster_png() -> RenderPosterPng | None:
     """maptoposter_native.render_poster_png, or None (no extension, MAPTOPOSTER_NATIVE=0, or an older build)."""
     native = native_module()
     if native is None:
         return None
-    render: _RenderPosterPng | None = getattr(native, "render_poster_png", None)
+    render: RenderPosterPng | None = getattr(native, "render_poster_png", None)
     return render
 
 
@@ -201,6 +181,8 @@ class NativeMap:
     layers: dict[int, MapLayer] = field(default_factory=dict)
     # Other collections (the --topo contours, the --gpx routes), drawn as PATH extra records, one per path.
     path_records: set[int] = field(default_factory=set)
+    # The capture_cache key of the poster: capture_png writes its capture to the cache. None: not cached.
+    capture_key: str | None = None
     # The collections, kept alive so that their ids stay unique.
     _artists: list[Collection] = field(default_factory=list)
 
@@ -784,40 +766,13 @@ def capture(fig: Figure, facecolor: str, dpi: int, native: NativeMap) -> Capture
     return sink.capture
 
 
-@dataclass(frozen=True, slots=True)
-class NativeRender:
-    """A captured poster, ready for maptoposter_native.render_poster_png (the layout already JSON)."""
-
-    render_png: _RenderPosterPng
-    bundle_path: str
-    capture: Capture
-    layout_json: str
-
-    def render(self, output_file: str, threads: int, png_threads: int) -> None:
-        """Render and write the PNG. No Python work: safe on a worker thread (the extension releases the GIL)."""
-        self.render_png(
-            self.bundle_path, self.layout_json, self.capture.extras, output_file, png.png_software(), threads, png_threads,
-        )
-
-    def log_rendered(self) -> None:
-        layers = self.capture.layout["layers"]
-        logger.debug(
-            "Native render: %dx%d, %d map layers, %d bytes of extra records", self.capture.width, self.capture.height,
-            len(layers) if isinstance(layers, list) else 0, len(self.capture.extras),
-        )
-
-
-def log_render_failure(error: Exception) -> None:
-    """The warning of a failed native render (matplotlib draws the poster instead)."""
-    logger.warning("⚠ Native render failed (%s: %s); drawing with matplotlib", type(error).__name__, error)
-
-
 def capture_png(fig: Figure, facecolor: str, dpi: int, native: NativeMap) -> NativeRender | None:
     """
     The NativeRender of the poster PNG (see the module docstring), or None for matplotlib to draw it.
 
     None if the extension is not available or the poster has a drawing that
     the native renderer does not draw (debug log), or if the capture fails (warning).
+    With native.capture_key, the capture is written to the capture cache.
     """
     render = _native_render_poster_png()
     if render is None:
@@ -825,7 +780,10 @@ def capture_png(fig: Figure, facecolor: str, dpi: int, native: NativeMap) -> Nat
         return None
     try:
         result = capture(fig, facecolor, dpi, native)
-        return NativeRender(render, native.bundle_path, result, json.dumps(result.layout))
+        poster = CapturedPoster(result.width, result.height, json.dumps(result.layout), result.extras, png.png_software())
+        if native.capture_key is not None:
+            capture_cache.store(native.capture_key, poster)
+        return NativeRender(render, native.bundle_path, poster)
     except UnsupportedDrawError as e:
         logger.debug("Native render: not supported (%s); drawing with matplotlib", e)
     except Exception as e:  # noqa: BLE001 - never lose a poster: matplotlib draws it instead.

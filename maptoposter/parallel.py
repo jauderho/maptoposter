@@ -15,9 +15,13 @@ pool, as matplotlib draws them on one core. The process pool gets
 maptoposter.log._init_worker_logging as its initializer. The "spawn" start
 method (macOS, Windows) pickles the worker by reference, so it stays a
 module-level function of this importable module.
+
+When the capture of every poster is cached (render.capture_cache),
+render_cached_themes renders them on the same thread pool, with no capture
+and no matplotlib import: the matplotlib modules here are lazy imports.
 """
 
-from collections.abc import Generator, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 from concurrent.futures import (
     FIRST_COMPLETED,
     Executor,
@@ -28,20 +32,29 @@ from concurrent.futures import (
 )
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from functools import partial
+from typing import TYPE_CHECKING
 
-import matplotlib
-
-from maptoposter.bundle import load_prepared
 from maptoposter.log import _init_worker_logging
 from maptoposter.options import RenderOptions
-from maptoposter.prepare import PreparedData
-from maptoposter.render import bands, native_poster
-from maptoposter.render.poster import NativeJob, render_poster
+from maptoposter.render import bands
+from maptoposter.render.capture_cache import (
+    CapturedPoster,
+    NativeJob,
+    RenderPosterPng,
+    cached_job,
+)
 from maptoposter.themes import Theme
 
-# As in maptoposter.cli: a spawned worker of python -m maptoposter does not
-# import the cli module, so set the backend here too.
-matplotlib.use("Agg")
+# matplotlib: not for render_cached_themes. render.poster sets the Agg
+# backend (a spawned worker of python -m maptoposter does not import the cli).
+lazy from maptoposter.bundle import load_prepared
+lazy from maptoposter.render import native_poster
+lazy from maptoposter.render.poster import render_poster
+
+if TYPE_CHECKING:
+    # Only used for type hints.
+    from maptoposter.prepare import PreparedData
 
 # Render and PNG threads of each native render of render_all_themes: one, and
 # one render per CPU at a time. Measured on an Apple M2 (8 CPUs), Boston: one
@@ -170,5 +183,31 @@ def render_all_themes(prepared_key: str, jobs: Sequence[ThemeJob], options: Rend
                     yield job.output_file
                     continue
                 pending[renders.submit(native_job.render, NATIVE_THREADS_PER_POSTER, NATIVE_THREADS_PER_POSTER)] = native_job
+        while pending:
+            yield from _completed(pending, block=True)
+
+
+def render_cached_themes(
+    render_png: RenderPosterPng, bundle_path: str, jobs: Sequence[ThemeJob], posters: Sequence[CapturedPoster],
+    options: RenderOptions, fallback: Callable[[ThemeJob], None],
+) -> Generator[str]:
+    """
+    Render the posters of jobs from their cached captures (posters, in job order); yields each output file when it is saved.
+
+    The renders run on the render threads, as the native posters of
+    render_all_themes, with no capture and no matplotlib import. A failed
+    render logs the warning and calls fallback(job) on this thread to draw
+    that poster (NativeJob.finish).
+    """
+    with _shut_down_after(
+        ThreadPoolExecutor(max_workers=bands.thread_count(), thread_name_prefix="maptoposter-render")
+    ) as renders:
+        pending: dict[Future[str], NativeJob | None] = {}
+        for job, poster in zip(jobs, posters, strict=True):
+            native_job = cached_job(
+                render_png, bundle_path, job.theme, job.output_file, options, poster, partial(fallback, job)
+            )
+            pending[renders.submit(native_job.render, NATIVE_THREADS_PER_POSTER, NATIVE_THREADS_PER_POSTER)] = native_job
+            yield from _completed(pending, block=False)
         while pending:
             yield from _completed(pending, block=True)
