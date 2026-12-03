@@ -65,11 +65,22 @@ if TYPE_CHECKING:
     # Only used for type hints.
     from maptoposter.prepare import PreparedData
 
-# Render and PNG threads of each native render of render_all_themes: one, and
-# one render per CPU at a time. Measured on an Apple M2 (8 CPUs), Boston: one
-# thread renders a poster in 224 ms CPU, four threads in 260 ms CPU, so
-# posters side by side use the least CPU time. The pixels do not depend on it.
-NATIVE_THREADS_PER_POSTER = 1
+# Render and PNG threads of each native render of --all-themes, and one
+# render per NATIVE_THREADS_PER_POSTER CPUs at a time. With the shared map,
+# the PNG encode is most of a render. Measured on an Apple M2 (8 CPUs, 4 of
+# them efficiency cores), Tokyo -d 18000, warm capture cache, 7 rounds:
+# 8 renders of 1 thread and 1 PNG thread take 0.80 s wall and 1042 MiB peak
+# RSS, 8 of 1 and 4 PNG threads 0.73 s and 1068 MiB, 4 of 2 and 4 PNG
+# threads 0.70 s and 708 MiB. The pixels do not depend on it.
+NATIVE_THREADS_PER_POSTER = 2
+NATIVE_PNG_THREADS_PER_POSTER = 4
+
+
+def _render_workers(cpus: int) -> int:
+    """Native renders at the same time on cpus CPUs: one per NATIVE_THREADS_PER_POSTER CPUs, at least one."""
+    return max(1, cpus // NATIVE_THREADS_PER_POSTER)
+
+
 # Captures waiting for a render thread at most: the main thread stops
 # capturing while this many wait, so at most (threads + this) captured
 # figures are held in memory.
@@ -169,6 +180,7 @@ def render_all_themes(prepared_key: str, jobs: Sequence[ThemeJob], options: Rend
     native_jobs = [job for job, eligible in zip(jobs, native, strict=True) if eligible]
     pool_jobs = [job for job, eligible in zip(jobs, native, strict=True) if not eligible]
     cpus = bands.thread_count()
+    workers = _render_workers(cpus)
     # Each future maps to its NativeJob, or None for a process-pool worker.
     pending: dict[Future[str], NativeJob | None] = {}
     shared: RenderPosterPng | None = None
@@ -181,11 +193,11 @@ def render_all_themes(prepared_key: str, jobs: Sequence[ThemeJob], options: Rend
                 pending[processes.submit(_render_worker, job.theme, prepared_key, job.output_file, options)] = None
         if native_jobs:
             renders = executors.enter_context(_shut_down_after(
-                ThreadPoolExecutor(max_workers=cpus, thread_name_prefix="maptoposter-render")
+                ThreadPoolExecutor(max_workers=workers, thread_name_prefix="maptoposter-render")
             ))
             for job in native_jobs:
                 yield from _completed(pending, block=False)
-                while sum(native_job is not None for native_job in pending.values()) >= cpus + QUEUED_CAPTURES:
+                while sum(native_job is not None for native_job in pending.values()) >= workers + QUEUED_CAPTURES:
                     yield from _completed(pending, block=True)
                 native_job = render_poster(prepared, job.theme, job.output_file, options, defer_native=True)
                 if native_job is None:
@@ -200,7 +212,7 @@ def render_all_themes(prepared_key: str, jobs: Sequence[ThemeJob], options: Rend
                             render.render_png, render.bundle_path, render.poster.layout_json, cpus
                         )
                     native_job.native_render = dataclasses.replace(render, render_png=shared)
-                pending[renders.submit(native_job.render, NATIVE_THREADS_PER_POSTER, NATIVE_THREADS_PER_POSTER)] = native_job
+                pending[renders.submit(native_job.render, NATIVE_THREADS_PER_POSTER, NATIVE_PNG_THREADS_PER_POSTER)] = native_job
         while pending:
             yield from _completed(pending, block=True)
 
@@ -217,17 +229,18 @@ def render_cached_themes(
     render logs the warning and calls fallback(job) on this thread to draw
     that poster (NativeJob.finish).
     """
+    cpus = bands.thread_count()
     if len(posters) > 1:
-        render_png = shared_render_function(render_png, bundle_path, posters[0].layout_json, bands.thread_count())
+        render_png = shared_render_function(render_png, bundle_path, posters[0].layout_json, cpus)
     with _shut_down_after(
-        ThreadPoolExecutor(max_workers=bands.thread_count(), thread_name_prefix="maptoposter-render")
+        ThreadPoolExecutor(max_workers=_render_workers(cpus), thread_name_prefix="maptoposter-render")
     ) as renders:
         pending: dict[Future[str], NativeJob | None] = {}
         for job, poster in zip(jobs, posters, strict=True):
             native_job = cached_job(
                 render_png, bundle_path, job.theme, job.output_file, options, poster, partial(fallback, job)
             )
-            pending[renders.submit(native_job.render, NATIVE_THREADS_PER_POSTER, NATIVE_THREADS_PER_POSTER)] = native_job
+            pending[renders.submit(native_job.render, NATIVE_THREADS_PER_POSTER, NATIVE_PNG_THREADS_PER_POSTER)] = native_job
             yield from _completed(pending, block=False)
         while pending:
             yield from _completed(pending, block=True)

@@ -829,7 +829,8 @@ def test_all_themes_renders_native_posters_on_threads_of_this_process(
     done = list(parallel.render_all_themes(venice_cache, jobs, options, verbose=False))
     assert sorted(done) == sorted(job.output_file for job in jobs)
     assert sorted(out for _, _, _, out in spy.calls) == sorted(done)
-    assert all(name.startswith("maptoposter-render") and (threads, png_threads) == (1, 1)
+    per_poster = (parallel.NATIVE_THREADS_PER_POSTER, parallel.NATIVE_PNG_THREADS_PER_POSTER)
+    assert all(name.startswith("maptoposter-render") and (threads, png_threads) == per_poster
                for name, threads, png_threads, _ in spy.calls), spy.calls
     want = _matplotlib_posters(venice, monkeypatch, jobs, options)
     assert [Path(job.output_file).read_bytes() for job in jobs] == want
@@ -914,6 +915,13 @@ def test_all_themes_native_error_falls_back_for_that_theme_only(
     assert caplog.text.count("✓ Done! Poster saved as") == len(jobs)
     want = _matplotlib_posters(venice, monkeypatch, jobs, options)
     assert [Path(job.output_file).read_bytes() for job in jobs] == want
+
+
+def test_render_workers_share_the_cpus() -> None:
+    per = parallel.NATIVE_THREADS_PER_POSTER
+    assert parallel._render_workers(8 * per) == 8
+    assert parallel._render_workers(per + 1) == 1
+    assert parallel._render_workers(1) == 1
 
 
 def test_all_themes_holds_a_bounded_number_of_captures(
@@ -1256,7 +1264,8 @@ def test_render_cached_themes_needs_no_capture_and_falls_back(
     assert sorted(done) == sorted(job.output_file for job in again)
     assert fell_back == [again[1].output_file]
     assert "⚠ Native render failed (RuntimeError: renderer exploded); drawing with matplotlib" in caplog.text
-    assert all(name.startswith("maptoposter-render") and (t, pt) == (1, 1) for name, t, pt, _ in spy.calls)
+    per_poster = (parallel.NATIVE_THREADS_PER_POSTER, parallel.NATIVE_PNG_THREADS_PER_POSTER)
+    assert all(name.startswith("maptoposter-render") and (t, pt) == per_poster for name, t, pt, _ in spy.calls)
     for first, second in zip(jobs, again, strict=True):
         assert _sha256(Path(first.output_file).read_bytes()) == _sha256(Path(second.output_file).read_bytes())
 
