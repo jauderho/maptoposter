@@ -10,8 +10,8 @@ import mmap
 import pickle
 import socket
 import struct
-import threading
 import sys
+import threading
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Literal
@@ -25,12 +25,9 @@ from matplotlib.path import Path as MplPath
 from pyproj import CRS
 from shapely.geometry import LineString, MultiLineString
 
-from maptoposter import bundle
+from maptoposter import bundle, config, parallel, prepare
 from maptoposter import cache as pickle_cache
-from maptoposter import config
 from maptoposter import layers as layers_lib
-from maptoposter import parallel
-from maptoposter import prepare
 from maptoposter import themes as theme_lib
 from maptoposter.fetch import osm
 from maptoposter.options import RenderOptions

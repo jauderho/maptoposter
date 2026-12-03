@@ -19,6 +19,7 @@ import logging
 import mmap
 import struct
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Final, cast
 
@@ -290,7 +291,7 @@ def _offsets(arr: np.ndarray, n_items: int, what: str) -> list[int]:
     if arr.dtype != np.int64 or arr.ndim != 1 or len(arr) < 1:
         raise BundleError(f"{what}: bad offsets")
     bounds = cast(list[int], arr.tolist())
-    if bounds[0] != 0 or bounds[-1] != n_items or any(b < a for a, b in zip(bounds, bounds[1:])):
+    if bounds[0] != 0 or bounds[-1] != n_items or any(b < a for a, b in pairwise(bounds)):
         raise BundleError(f"{what}: offsets out of range")
     return bounds
 
@@ -383,7 +384,7 @@ def bundle_to_prepared(arrays: dict[str, np.ndarray], meta: object) -> PreparedD
             continue
         line_coords = _need(arrays, f"lines/{name}/coords", "<f8", 2)
         bounds = _offsets(_need(arrays, f"lines/{name}/offsets", "<i8", 1), len(line_coords), f"lines/{name}")
-        lines[name] = [line_coords[a:b] for a, b in zip(bounds[:-1], bounds[1:])]
+        lines[name] = [line_coords[a:b] for a, b in pairwise(bounds)]
 
     return {
         "road_coords": coords,
