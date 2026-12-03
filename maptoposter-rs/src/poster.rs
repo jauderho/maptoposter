@@ -297,7 +297,7 @@ mod tests {
     #[test]
     fn same_bytes_for_any_thread_and_band_count() {
         let one = render(1, 1).expect("one thread");
-        for (threads, bands) in [(2, 2), (4, 16), (3, 7)] {
+        for (threads, bands) in [(1, 16), (2, 2), (4, 16), (3, 7)] {
             assert!(
                 render(threads, bands).expect("threads") == one,
                 "{threads} threads, {bands} bands"

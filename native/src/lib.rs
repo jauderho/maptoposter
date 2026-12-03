@@ -17,6 +17,13 @@ use pyo3::prelude::*;
 /// Bands per render thread of `render_poster_png`: more bands than threads
 /// spread the uneven rows (text and fades at the bottom) over the threads.
 const BANDS_PER_THREAD: u32 = 4;
+/// Bands of `render_poster_png` at least, also on one thread: a band holds
+/// the Agg cells of one path at a time, for its rows only. Measured on an
+/// Apple M2, one thread (--all-themes): the render of the Boston poster
+/// (-d 8000) peaks at 132 MiB of heap with 1 band and 77 MiB with 16 (the
+/// RGBA canvas is 67 MiB), Tokyo (-d 18000) at 198 and 96 MiB; the time is
+/// the same or less. More bands than 16 save little.
+const MIN_BANDS: u32 = 16;
 
 /// ValueError for a bad argument, RuntimeError for a failure in the encoder.
 fn idat_error(error: idat::IdatError) -> PyErr {
@@ -55,13 +62,10 @@ impl From<RenderFailure> for PyErr {
 
 /// The render bands for `threads` render threads.
 fn band_count(threads: usize) -> u32 {
-    if threads <= 1 {
-        1
-    } else {
-        u32::try_from(threads)
-            .unwrap_or(u32::MAX)
-            .saturating_mul(BANDS_PER_THREAD)
-    }
+    u32::try_from(threads)
+        .unwrap_or(u32::MAX)
+        .saturating_mul(BANDS_PER_THREAD)
+        .max(MIN_BANDS)
 }
 
 /// `poster::render_png_file` with the options of `render_poster_png`; a panic becomes an error.
@@ -203,9 +207,11 @@ mod tests {
 
     #[test]
     fn bands_grow_with_the_threads() {
-        assert_eq!(band_count(0), 1);
-        assert_eq!(band_count(1), 1);
-        assert_eq!(band_count(2), 2 * BANDS_PER_THREAD);
+        // One thread (--all-themes) gets MIN_BANDS bands too: one band holds
+        // the Agg cells of a whole path at a time.
+        assert_eq!(band_count(1), MIN_BANDS);
+        assert_eq!(band_count(2), MIN_BANDS);
+        assert_eq!(band_count(4), 4 * BANDS_PER_THREAD);
         assert_eq!(band_count(8), 8 * BANDS_PER_THREAD);
         assert_eq!(band_count(usize::MAX), u32::MAX);
     }
