@@ -192,8 +192,10 @@ class Region:
 # Conservative interiors of the Geofabrik continent extracts, as
 # (south, north, west, east). Each box keeps clear of other continents,
 # disputed or overseas territories and islands whose extract is unclear, so
-# some valid places (for example Moscow, Istanbul, Halifax, Tangier, Hawaii)
+# some valid places (for example Moscow, Antakya, Halifax, Tangier, Hawaii)
 # get no dresel endpoint. No two regions' boxes overlap (a test checks this).
+# Turkey, Cyprus and Georgia are in Geofabrik's Europe extract; Syria, Iraq,
+# Iran, Armenia and Azerbaijan are in Asia.
 DRESEL_REGIONS: Final[tuple[Region, ...]] = (
     Region(
         "Europe",
@@ -203,6 +205,11 @@ DRESEL_REGIONS: Final[tuple[Region, ...]] = (
             (36.0, 37.5, -9.0, -2.2),  # southern Iberia, north of Morocco (max 35.92)
             (35.7, 37.5, 11.5, 15.8),  # Sicily and Malta, east of Tunisia (Cap Bon 11.05)
             (34.7, 37.5, 19.5, 27.0),  # southern Greece and Crete, north of Libya (max 32.9)
+            (36.0, 42.3, 26.0, 35.5),  # western and central Turkey, Aegean islands; west of Hatay and Syria (35.8)
+            (37.6, 41.8, 35.0, 41.5),  # central and eastern Turkey; north of Syria (max 37.15), west of Georgia (41.55)
+            (37.7, 39.5, 41.0, 43.6),  # Van; north of Iraq (max 37.4), west of Iran (44.2)
+            (39.5, 41.3, 41.0, 43.3),  # Erzurum, Kars, edge of Georgia; west of Armenia (43.45), Nakhchivan, Iran
+            (34.5, 35.8, 32.2, 34.7),  # Cyprus; west of Syria and Lebanon (35.1)
         ),
         excludes=((54.2, 55.4, 19.5, 23.0),),  # Kaliningrad (Russia)
     ),

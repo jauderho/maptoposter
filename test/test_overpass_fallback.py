@@ -311,6 +311,7 @@ def _square(lat: float, lon: float, half: float = 0.1) -> of.Bbox:
         (38.72, -9.14, "Europe"),  # Lisbon
         (35.90, 14.51, "Europe"),  # Valletta
         (37.98, 23.73, "Europe"),  # Athens
+        (35.17, 33.36, "Europe"),  # Nicosia: Cyprus is in the Europe extract
         (40.71, -74.01, "North America"),  # New York
         (19.43, -99.13, "North America"),  # Mexico City
         (25.76, -80.19, "North America"),  # Miami
@@ -344,12 +345,10 @@ def test_dresel_region_of_cities(lat: float, lon: float, region: str) -> None:
     ("lat", "lon"),
     [
         (55.76, 37.62),  # Moscow: Russia is no Geofabrik continent here
-        (41.01, 28.98),  # Istanbul: east of the Europe box
         (54.71, 20.51),  # Kaliningrad: excluded enclave
         (43.12, 131.89),  # Vladivostok
         (21.31, -157.86),  # Honolulu
         (44.65, -63.57),  # Halifax: east of the North America box
-        (35.17, 33.36),  # Nicosia: Cyprus between Europe and Asia
         (35.77, -5.80),  # Tangier: Morocco next to Spain
         (-27.11, -109.35),  # Easter Island (Chile, Pacific)
         (4.92, -52.33),  # Cayenne: French Guiana
@@ -358,6 +357,39 @@ def test_dresel_region_of_cities(lat: float, lon: float, region: str) -> None:
     ],
 )
 def test_no_dresel_region_where_the_extract_is_unclear(lat: float, lon: float) -> None:
+    assert of.dresel_region(_square(lat, lon)) is None
+
+
+@pytest.mark.parametrize("dist", [6000.0, 15000.0])
+@pytest.mark.parametrize(
+    ("lat", "lon"),
+    [
+        (41.01, 28.98),  # Istanbul, European side
+        (40.99, 29.03),  # Istanbul, Asian side (Kadikoy)
+        (39.93, 32.86),  # Ankara
+        (38.42, 27.14),  # Izmir
+        (36.90, 30.70),  # Antalya
+        (41.00, 39.72),  # Trabzon
+        (38.50, 43.38),  # Van
+        (40.60, 43.09),  # Kars
+    ],
+)
+def test_turkey_gets_the_europe_region(lat: float, lon: float, dist: float) -> None:
+    found = of.dresel_region(of.bbox_around((lat, lon), dist))
+    assert found is not None and found.name == "Europe"
+
+
+@pytest.mark.parametrize(
+    ("lat", "lon"),
+    [
+        (36.72, 37.12),  # Kilis, on the Syria border
+        (37.07, 41.22),  # Nusaybin, on the Syria border
+        (36.20, 36.16),  # Antakya, Hatay between Syria and the sea
+        (41.72, 44.79),  # Tbilisi
+        (40.18, 44.51),  # Yerevan
+    ],
+)
+def test_no_dresel_region_on_turkey_borders_to_asia(lat: float, lon: float) -> None:
     assert of.dresel_region(_square(lat, lon)) is None
 
 
