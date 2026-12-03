@@ -2,8 +2,8 @@
 
 The theme-independent render data (`PreparedData`, `maptoposter/prepare.py`)
 of one map area, cached in `CACHE_DIR`. Writer and reader:
-`maptoposter/bundle.py`. Rust reader: `maptoposter-rs/src/bundle.rs`. Small
-example: `test/fixtures/bundle/small.mtpb` (`scripts/make_bundle_fixture.py`).
+`maptoposter/bundle.py`. Small example: `test/fixtures/bundle/small.mtpb`
+(`scripts/make_bundle_fixture.py`).
 
 The file holds only numbers, UTF-8 names and a small JSON object. It is
 never unpickled. A reader maps it once (read-only) and uses the arrays in
