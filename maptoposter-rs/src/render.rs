@@ -59,21 +59,29 @@ pub fn render(
     bands: u32,
     raster: Raster,
 ) -> Result<(Vec<u8>, Vec<BandStats>), RenderError> {
-    let row_bytes = width as usize * 4;
-    let mut buf = vec![0_u8; row_bytes * height as usize];
-    let layout = band_rows(height, bands);
-    let mut slices: Vec<(&mut [u8], (u32, u32))> = Vec::with_capacity(layout.len());
-    let mut rest = buf.as_mut_slice();
-    for &(top, rows) in &layout {
-        let (band, tail) = rest.split_at_mut(rows as usize * row_bytes);
-        slices.push((band, (top, rows)));
-        rest = tail;
-    }
-    let stats = slices
+    let mut buf = vec![0_u8; width as usize * 4 * height as usize];
+    let stats = band_slices(&mut buf, width, &band_rows(height, bands))
         .into_par_iter()
         .map(|(band, (top, rows))| render_band(ops, band, width, top, rows, raster))
         .collect::<Result<Vec<_>, _>>()?;
     Ok((buf, stats))
+}
+
+/// The rows of each band (`band_rows`) in an RGBA buffer of `width` pixels per row.
+pub(crate) fn band_slices<'a>(
+    buf: &'a mut [u8],
+    width: u32,
+    bands: &[(u32, u32)],
+) -> Vec<(&'a mut [u8], (u32, u32))> {
+    let row_bytes = width as usize * 4;
+    let mut slices = Vec::with_capacity(bands.len());
+    let mut rest = buf;
+    for &(top, rows) in bands {
+        let (band, tail) = rest.split_at_mut(rows as usize * row_bytes);
+        slices.push((band, (top, rows)));
+        rest = tail;
+    }
+    slices
 }
 
 fn render_band(
@@ -92,27 +100,10 @@ fn render_band(
     if band.len() != width as usize * 4 * rows as usize {
         return Err(RenderError::BandBuffer);
     }
-    let (top_f, bottom_f) = (top as f32, (top + rows) as f32);
     let mut cells = Rasterizer::default();
     for op in ops {
         let start = Instant::now();
-        let drawn = match &op.kind {
-            OpKind::Fill(shape) => {
-                if shape.y1 <= top_f || shape.y0 >= bottom_f {
-                    false
-                } else {
-                    match raster {
-                        Raster::Agg => {
-                            fill_shape_agg(&mut cells, band, width, shape, top, rows);
-                        }
-                    }
-                    true
-                }
-            }
-            OpKind::Fade(fade) => fade_rows(band, width, top, rows, fade),
-            OpKind::Hillshade(hs) => hillshade_rows(band, width, top, rows, hs)?,
-            OpKind::Glyphs(run) => blit_glyphs(band, width, top, rows, run),
-        };
+        let drawn = draw_op(&mut cells, band, width, top, rows, op, raster)?;
         if drawn {
             stats.ops += 1;
             let spent = start.elapsed();
@@ -126,41 +117,71 @@ fn render_band(
     Ok(stats)
 }
 
-/// Fill `shape` with Agg's rasterizer into the band (rows [top, top + rows) of the canvas).
-fn fill_shape_agg(
+/// Draw one operation into the band (rows [top, top + rows) of the canvas).
+/// True if it meets the band.
+pub(crate) fn draw_op(
     cells: &mut Rasterizer,
     band: &mut [u8],
+    width: u32,
+    top: u32,
+    rows: u32,
+    op: &Op<'_>,
+    raster: Raster,
+) -> Result<bool, RenderError> {
+    Ok(match &op.kind {
+        OpKind::Fill(shape) => match raster {
+            Raster::Agg => {
+                let row_bytes = width as usize * 4;
+                shape_spans(cells, width, shape, top, rows, |y, x0, x1, cover| {
+                    let row = &mut band[(y - top) as usize * row_bytes..][..row_bytes];
+                    blend_span(row, x0, x1, shape.color, cover);
+                })
+            }
+        },
+        OpKind::Fade(fade) => fade_rows(band, width, top, rows, fade),
+        OpKind::Hillshade(hs) => hillshade_rows(band, width, top, rows, hs)?,
+        OpKind::Glyphs(run) => blit_glyphs(band, width, top, rows, run),
+    })
+}
+
+/// The spans of `shape` in rows [top, top + rows) with Agg's rasterizer, as
+/// Agg blends them: `span(y, x0, x1, cover)` for pixels [x0, x1) of canvas
+/// row y, clipped to the canvas width, with the coverage of anti-aliased
+/// shapes (else 255). False if the shape's rows do not meet the band.
+pub(crate) fn shape_spans(
+    cells: &mut Rasterizer,
     width: u32,
     shape: &Shape,
     top: u32,
     rows: u32,
-) {
+    mut span: impl FnMut(u32, usize, usize, u32),
+) -> bool {
     let (top_f, bottom_f) = (top as f32, (top + rows) as f32);
+    if shape.y1 <= top_f || shape.y0 >= bottom_f {
+        return false;
+    }
     cells.reset(top as i32, (top + rows) as i32);
     for c in &shape.contours {
         if c.y1 > top_f && c.y0 < bottom_f {
             cells.add_polygon(&shape.points[c.start as usize..c.end as usize]);
         }
     }
-    let row_bytes = width as usize * 4;
     let w = width as i32;
-    let color = shape.color;
     let aa = shape.antialiased;
     cells.sweep(|y, x0, x1, alpha| {
         // renderer_base clips to the buffer; renderer_scanline_bin_solid draws
         // every span at full coverage.
         let (x0, x1) = (x0.max(0), x1.min(w));
         if x0 < x1 {
-            let row = &mut band[(y - top as i32) as usize * row_bytes..][..row_bytes];
-            blend_span(
-                row,
+            span(
+                y as u32,
                 x0 as usize,
                 x1 as usize,
-                color,
                 if aa { alpha } else { 255 },
             );
         }
     });
+    true
 }
 
 /// Agg's straight-alpha blend of color `c` with alpha `a` (0..255) over an opaque channel `p` (FORMAT.md, FADE).

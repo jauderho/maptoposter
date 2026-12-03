@@ -6,18 +6,19 @@
 //! Python extension in native/ calls `render_png` for maptoposter's PNG posters.
 
 use std::io::{BufWriter, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
 use crate::bundle::{Bundle, BundleError};
+use crate::coverage::MapCoverage;
 use crate::geom::Raster;
 use crate::layout::{Layout, LayoutError};
 use crate::map::{self, MapError};
 use crate::png::{self, PngError};
 use crate::prepare::{self, Op};
 use crate::render::{self, RenderError};
-use crate::scene;
+use crate::scene::{self, Scene};
 
 /// How to render and encode a poster.
 #[derive(Clone, Copy, Debug)]
@@ -109,13 +110,8 @@ fn draw_order<'a>(
     ops
 }
 
-/// The straight-alpha RGBA pixels of the poster: map and extra records.
-fn render_rgba(
-    bundle: &Bundle,
-    layout: &Layout,
-    extras: &[u8],
-    bands: u32,
-) -> Result<Vec<u8>, PosterError> {
+/// The extra records of a poster for `layout`, checked against it.
+fn parse_extras<'a>(layout: &Layout, extras: &'a [u8]) -> Result<Scene<'a>, PosterError> {
     let scene = scene::parse(extras).map_err(PosterError::Extras)?;
     if (scene.width, scene.height) != (layout.width, layout.height) {
         return Err(PosterError::Canvas(
@@ -125,6 +121,17 @@ fn render_rgba(
             layout.height,
         ));
     }
+    Ok(scene)
+}
+
+/// The straight-alpha RGBA pixels of the poster: map and extra records.
+fn render_rgba(
+    bundle: &Bundle,
+    layout: &Layout,
+    extras: &[u8],
+    bands: u32,
+) -> Result<Vec<u8>, PosterError> {
+    let scene = parse_extras(layout, extras)?;
     let at = extras_at(layout, scene.records.len())?;
     let (width, height) = (layout.width, layout.height);
     // Each map path is prepared in the job that cleans it: the cleaned paths
@@ -152,18 +159,45 @@ pub fn render_png(
     options: &PosterOptions<'_>,
     out: &mut impl Write,
 ) -> Result<(), PosterError> {
+    check_options(options)?;
+    let layout = Layout::parse(layout_json)?;
+    let pool = thread_pool(options.threads)?;
+    let rgba = pool.install(|| render_from_bundle(bundle_path, &layout, extras, options.bands))?;
+    write_png(&rgba, &layout, options, out)
+}
+
+fn check_options(options: &PosterOptions<'_>) -> Result<(), PosterError> {
     if options.threads == 0 || options.png_threads == 0 || options.bands == 0 {
         return Err(PosterError::Threads);
     }
-    let layout = Layout::parse(layout_json)?;
+    Ok(())
+}
+
+fn thread_pool(threads: usize) -> Result<rayon::ThreadPool, PosterError> {
+    Ok(rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()?)
+}
+
+/// `render_rgba` with the bundle file opened for the render only.
+fn render_from_bundle(
+    bundle_path: &Path,
+    layout: &Layout,
+    extras: &[u8],
+    bands: u32,
+) -> Result<Vec<u8>, PosterError> {
     let bundle = Bundle::open(bundle_path)?;
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(options.threads)
-        .build()?;
-    let rgba = pool.install(|| render_rgba(&bundle, &layout, extras, options.bands))?;
-    drop(bundle);
-    let parts = png::encode(&rgba, layout.width, layout.height, options.png_threads)?;
-    drop(rgba);
+    render_rgba(&bundle, layout, extras, bands)
+}
+
+/// Encode the RGBA pixels of the poster of `layout` and write the PNG to `out`.
+fn write_png(
+    rgba: &[u8],
+    layout: &Layout,
+    options: &PosterOptions<'_>,
+    out: &mut impl Write,
+) -> Result<(), PosterError> {
+    let parts = png::encode(rgba, layout.width, layout.height, options.png_threads)?;
     png::write(
         out,
         &parts,
@@ -185,11 +219,103 @@ pub fn render_png_file(
 ) -> Result<(), PosterError> {
     let mut out = Vec::new();
     render_png(bundle_path, layout_json, extras, options, &mut out)?;
+    write_file(&out, out_path)
+}
+
+fn write_file(bytes: &[u8], out_path: &Path) -> Result<(), PosterError> {
     let file = std::fs::File::create(out_path).map_err(PngError::Io)?;
     let mut writer = BufWriter::new(file);
-    writer.write_all(&out).map_err(PngError::Io)?;
+    writer.write_all(bytes).map_err(PngError::Io)?;
     writer.flush().map_err(PngError::Io)?;
     Ok(())
+}
+
+/// The map of a bundle and layout prepared once for several posters that
+/// differ in colors only (`--all-themes`): `render_png` of each poster
+/// gives the bytes of `poster::render_png`, with the map paths, strokes and
+/// coverage computed once (coverage.rs). A poster whose layout has other
+/// map geometry is rendered from the bundle file.
+#[derive(Debug)]
+pub struct SharedMap {
+    bundle_path: PathBuf,
+    coverage: MapCoverage,
+}
+
+impl SharedMap {
+    /// The coverage of the map of `layout_json` from the bundle file, on
+    /// `threads` threads, in `bands` bands.
+    pub fn build(
+        bundle_path: &Path,
+        layout_json: &str,
+        threads: usize,
+        bands: u32,
+    ) -> Result<Self, PosterError> {
+        if threads == 0 || bands == 0 {
+            return Err(PosterError::Threads);
+        }
+        let layout = Layout::parse(layout_json)?;
+        let bundle = Bundle::open(bundle_path)?;
+        let coverage =
+            thread_pool(threads)?.install(|| MapCoverage::build(&bundle, &layout, bands))?;
+        Ok(Self {
+            bundle_path: bundle_path.to_owned(),
+            coverage,
+        })
+    }
+
+    /// `poster::render_png` of a poster of this map (`options.bands` is not
+    /// used: the bands of the coverage are).
+    pub fn render_png(
+        &self,
+        layout_json: &str,
+        extras: &[u8],
+        options: &PosterOptions<'_>,
+        out: &mut impl Write,
+    ) -> Result<(), PosterError> {
+        check_options(options)?;
+        let layout = Layout::parse(layout_json)?;
+        let pool = thread_pool(options.threads)?;
+        let rgba = pool.install(|| self.render_rgba(&layout, extras, options.bands))?;
+        write_png(&rgba, &layout, options, out)
+    }
+
+    /// `render_png` into the file `out_path` (created or truncated).
+    pub fn render_png_file(
+        &self,
+        layout_json: &str,
+        extras: &[u8],
+        options: &PosterOptions<'_>,
+        out_path: &Path,
+    ) -> Result<(), PosterError> {
+        let mut out = Vec::new();
+        self.render_png(layout_json, extras, options, &mut out)?;
+        write_file(&out, out_path)
+    }
+
+    fn render_rgba(
+        &self,
+        layout: &Layout,
+        extras: &[u8],
+        bands: u32,
+    ) -> Result<Vec<u8>, PosterError> {
+        if !self.coverage.matches(layout) {
+            return render_from_bundle(&self.bundle_path, layout, extras, bands);
+        }
+        let scene = parse_extras(layout, extras)?;
+        let at = extras_at(layout, scene.records.len())?;
+        let records =
+            prepare::prepare_each(&scene.records, layout.width, layout.height, Raster::Agg)
+                .map_err(PosterError::Prepare)?;
+        let ops: Vec<(usize, Op<'_>)> = records
+            .into_iter()
+            .zip(at)
+            .flat_map(|(ops, at)| ops.into_iter().map(move |op| (at, op)))
+            .collect();
+        match self.coverage.render(layout, &ops) {
+            Some(rgba) => Ok(rgba?),
+            None => render_from_bundle(&self.bundle_path, layout, extras, bands),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -526,6 +652,195 @@ mod tests {
             "{error}"
         );
         assert!(!error.is_invalid_input());
+    }
+
+    /// The layout in other colors (another theme): background, rail and road stroke.
+    fn recolored(layout: &str) -> String {
+        layout
+            .replace("[0.1, 0.2, 0.3, 1]", "[0.7, 0.1, 0.4, 1]")
+            .replace("[1, 1, 1, 1]", "[0.5, 0.5, 0, 0.8]")
+            .replace("[0.9, 0.5, 0.1, 1]", "[0.2, 0.3, 0.9, 0.6]")
+    }
+
+    fn shared(layout: &str, threads: usize, bands: u32) -> SharedMap {
+        SharedMap::build(&fixture(), layout, threads, bands).expect("shared map")
+    }
+
+    fn render_shared(
+        map: &SharedMap,
+        layout: &str,
+        extras: &[u8],
+        threads: usize,
+    ) -> Result<Vec<u8>, PosterError> {
+        let mut out = Vec::new();
+        map.render_png(layout, extras, &options(threads, 1), &mut out)?;
+        Ok(out)
+    }
+
+    #[test]
+    fn a_shared_map_renders_each_theme_as_render_png() {
+        let extras = extras(100, 100);
+        // Extra records after the map, and between its layers.
+        for base in [
+            layout_json(),
+            layout_at("[1, 2, 2]"),
+            separate_layout_json(),
+        ] {
+            let themes = [base.clone(), recolored(&base)];
+            assert!(themes[0] != themes[1], "the colors change");
+            for (threads, bands) in [(1, 1), (1, 16), (3, 7), (8, 5)] {
+                let map = shared(&themes[0], threads, bands);
+                for theme in &themes {
+                    let want = render_with(theme, &extras, 1, 1).expect("render_png");
+                    for render_threads in [1, 4] {
+                        assert!(
+                            render_shared(&map, theme, &extras, render_threads).expect("shared")
+                                == want,
+                            "{threads} threads, {bands} bands, render on {render_threads}"
+                        );
+                    }
+                }
+            }
+        }
+        // A hillshade between the layers, its own extras.
+        let hillshade = hillshade_extras([200, 10, 30]);
+        let map = shared(&layout_at("[1]"), 2, 4);
+        let theme = recolored(&layout_at("[1]"));
+        assert!(
+            render_shared(&map, &theme, &hillshade, 2).expect("shared")
+                == render_with(&theme, &hillshade, 1, 1).expect("render_png")
+        );
+    }
+
+    #[test]
+    fn a_layout_with_other_geometry_is_rendered_from_the_bundle() {
+        let map = shared(&layout_json(), 2, 4);
+        let extras = extras(100, 100);
+        for (other, reason) in [
+            (
+                layout_json().replace("\"stroke_width\": 1.5", "\"stroke_width\": 3"),
+                "rail width",
+            ),
+            (
+                layout_json().replace("\"road_class\": 5", "\"road_class\": 0"),
+                "road class",
+            ),
+            (
+                layout_json().replace("\"stroke\": [1, 1, 1, 1]", "\"stroke\": null"),
+                "no rail stroke",
+            ),
+            (
+                layout_json().replace(
+                    "\"width\": 100, \"height\": 100",
+                    "\"width\": 100, \"height\": 90",
+                ),
+                "canvas",
+            ),
+        ] {
+            assert!(
+                !map.coverage
+                    .matches(&Layout::parse(&other).expect("layout")),
+                "{reason}"
+            );
+            let extras = if reason == "canvas" {
+                SceneWriter::new(100, 90, true).finish()
+            } else {
+                extras.clone()
+            };
+            assert!(
+                render_shared(&map, &other, &extras, 1).expect(reason)
+                    == render_with(&other, &extras, 1, 1).expect(reason),
+                "{reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_poster_does_not_change_the_others() {
+        let map = shared(&layout_at("[1]"), 2, 4);
+        let good_extras = extras(100, 100);
+        let good = render_shared(&map, &layout_json(), &good_extras, 1).expect("good");
+        for (error, reason) in [
+            (
+                render_shared(&map, "{", &good_extras, 1).unwrap_err(),
+                "layout JSON",
+            ),
+            (
+                render_shared(&map, &layout_json(), b"not a scene", 1).unwrap_err(),
+                "extras",
+            ),
+            (
+                render_shared(&map, &layout_json(), &extras(100, 99), 1).unwrap_err(),
+                "canvas",
+            ),
+            (
+                render_shared(&map, &layout_at("[1, 2]"), &good_extras, 1).unwrap_err(),
+                "extras_at",
+            ),
+            (
+                render_shared(&map, &layout_json(), &good_extras, 0).unwrap_err(),
+                "threads",
+            ),
+        ] {
+            assert!(error.is_invalid_input(), "{reason}: {error}");
+        }
+        // A hillshade before the background: a render error.
+        let error =
+            render_shared(&map, &layout_at("[0]"), &hillshade_extras([1, 2, 3]), 2).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                PosterError::Render(RenderError::HillshadeNotOpaque(_))
+            ),
+            "{error}"
+        );
+        // Nothing is written on an error, and the next poster is the same as before.
+        let mut out = Vec::new();
+        assert!(
+            map.render_png("{", &good_extras, &options(1, 1), &mut out)
+                .is_err()
+        );
+        assert!(out.is_empty());
+        assert!(render_shared(&map, &layout_json(), &good_extras, 1).expect("again") == good);
+        // The map is shared: the version 1 layout matches the version 2 one.
+        assert!(
+            map.coverage
+                .matches(&Layout::parse(&layout_json()).expect("layout"))
+        );
+    }
+
+    #[test]
+    fn a_shared_map_of_bad_inputs_is_an_error() {
+        for (error, reason) in [
+            (SharedMap::build(&fixture(), "{", 1, 1).err(), "layout JSON"),
+            (
+                SharedMap::build(&fixture(), &layout_json(), 0, 1).err(),
+                "threads",
+            ),
+            (
+                SharedMap::build(&fixture(), &layout_json(), 1, 0).err(),
+                "bands",
+            ),
+            (
+                SharedMap::build(
+                    &fixture(),
+                    &layout_json().replace("\"layer\": \"rail\"", "\"layer\": \"tram\""),
+                    1,
+                    1,
+                )
+                .err(),
+                "missing array",
+            ),
+        ] {
+            let error = error.expect(reason);
+            assert!(error.is_invalid_input(), "{reason}: {error}");
+        }
+        let missing = SharedMap::build(Path::new("/nonexistent/x.mtpb"), &layout_json(), 1, 1)
+            .expect_err("missing bundle");
+        assert!(
+            matches!(missing, PosterError::Bundle(BundleError::Io(_))),
+            "{missing}"
+        );
     }
 
     #[test]

@@ -127,6 +127,53 @@ def render_function() -> RenderPosterPng | None:
     return render
 
 
+class _MapCoverage(Protocol):
+    """maptoposter_native.MapCoverage."""
+
+    def render_poster_png(
+        self, layout_json: str, extras: bytes, out_path: str, software: bytes | None, threads: int, png_threads: int,
+    ) -> None: ...
+
+
+def shared_render_function(
+    render_png: RenderPosterPng, map_bundle: str, map_layout: str, threads: int
+) -> RenderPosterPng:
+    """
+    render_png with the map of map_bundle and map_layout computed once, for the posters of a run (--all-themes).
+
+    The themes of a run differ in colors only: the map paths, strokes and
+    Agg coverage are the same. maptoposter_native.MapCoverage computes them
+    on threads threads; the result renders each poster of map_bundle with
+    them, with the bytes of render_png (a poster with other map geometry is
+    rendered from the bundle file), and any other poster with render_png.
+    render_png itself when it is not the extension's render_poster_png (only
+    that one gives the bytes of MapCoverage), when the extension has no
+    MapCoverage, or when MapCoverage fails (debug log): each poster is then
+    rendered on its own, and fails on its own.
+    """
+    module = native_module()
+    coverage_class: Callable[[str, str, int], _MapCoverage] | None = getattr(module, "MapCoverage", None)
+    own_render: object = getattr(module, "render_poster_png", None)
+    if coverage_class is None or render_png is not own_render:
+        return render_png
+    try:
+        coverage = coverage_class(map_bundle, map_layout, threads)
+    except (OSError, ValueError, RuntimeError) as e:
+        _native_logger.debug("Shared map coverage failed (%s: %s); rendering each poster on its own", type(e).__name__, e)
+        return render_png
+
+    def render(
+        bundle_path: str, layout_json: str, extras: bytes, out_path: str, software: bytes | None,
+        threads: int, png_threads: int,
+    ) -> None:
+        if bundle_path != map_bundle:
+            render_png(bundle_path, layout_json, extras, out_path, software, threads, png_threads)
+            return
+        coverage.render_poster_png(layout_json, extras, out_path, software, threads, png_threads)
+
+    return render
+
+
 @dataclass(frozen=True, slots=True)
 class NativeRender:
     """A captured poster, ready for maptoposter_native.render_poster_png."""

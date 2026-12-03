@@ -85,28 +85,36 @@ pub fn prepare_each<'a>(
 /// The fill and stroke operations of a PATH record on a `width` x `height`
 /// canvas. They do not borrow the record.
 pub fn path_ops<'b>(p: &PathRecord<'_>, width: u32, height: u32, raster: Raster) -> Vec<Op<'b>> {
-    let mut ops = Vec::new();
-    let clip = clip_box(p.clip, width, height, ClipKind::Geometry);
-    if let Some(fill) = p.fill {
-        let mut b = ShapeBuilder::new(color8(fill), p.antialiased, clip, raster);
-        fill_polygons(p, &mut b);
-        if let Some(shape) = b.finish() {
-            ops.push(Op {
-                kind: OpKind::Fill(shape),
-                text: false,
-            });
-        }
-    }
-    if let Some(stroke) = p.stroke
-        && p.stroke_width > 0.0
-        && let Some(shape) = stroke_shape(p, color8(stroke), clip, raster)
-    {
-        ops.push(Op {
+    path_shapes(p, width, height, raster)
+        .into_iter()
+        .flatten()
+        .map(|shape| Op {
             kind: OpKind::Fill(shape),
             text: false,
-        });
-    }
-    ops
+        })
+        .collect()
+}
+
+/// The fill and the stroke shape of a PATH record (`path_ops`): None for a
+/// part the path does not draw. The geometry depends on the colors only
+/// through whether `fill` and `stroke` are set.
+pub fn path_shapes(
+    p: &PathRecord<'_>,
+    width: u32,
+    height: u32,
+    raster: Raster,
+) -> [Option<Shape>; 2] {
+    let clip = clip_box(p.clip, width, height, ClipKind::Geometry);
+    let fill = p.fill.and_then(|fill| {
+        let mut b = ShapeBuilder::new(color8(fill), p.antialiased, clip, raster);
+        fill_polygons(p, &mut b);
+        b.finish()
+    });
+    let stroke = match p.stroke {
+        Some(stroke) if p.stroke_width > 0.0 => stroke_shape(p, color8(stroke), clip, raster),
+        _ => None,
+    };
+    [fill, stroke]
 }
 
 fn record_ops<'a>([w, h]: [u32; 2], record: &'a Record<'a>, raster: Raster) -> Result<Vec<Op<'a>>> {

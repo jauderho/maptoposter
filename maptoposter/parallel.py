@@ -19,8 +19,16 @@ module-level function of this importable module.
 When the capture of every poster is cached (render.capture_cache),
 render_cached_themes renders them on the same thread pool, with no capture
 and no matplotlib import: the matplotlib modules here are lazy imports.
+
+The native posters of a run differ in colors only, so both compute the
+map (paths, strokes, Agg coverage) once, from the first poster, on all CPUs
+(capture_cache.shared_render_function), and each render blends its own
+colors. Measured on an Apple M2, Tokyo (-d 18000 -W 12 -H 16), one thread:
+about 380 ms per poster without it, 165 ms with it, after about 80 ms for
+the shared map.
 """
 
+import dataclasses
 from collections.abc import Callable, Generator, Iterator, Sequence
 from concurrent.futures import (
     FIRST_COMPLETED,
@@ -43,6 +51,7 @@ from maptoposter.render.capture_cache import (
     NativeJob,
     RenderPosterPng,
     cached_job,
+    shared_render_function,
 )
 from maptoposter.themes import Theme
 
@@ -162,6 +171,7 @@ def render_all_themes(prepared_key: str, jobs: Sequence[ThemeJob], options: Rend
     cpus = bands.thread_count()
     # Each future maps to its NativeJob, or None for a process-pool worker.
     pending: dict[Future[str], NativeJob | None] = {}
+    shared: RenderPosterPng | None = None
     with ExitStack() as executors:
         if pool_jobs:
             processes = executors.enter_context(_shut_down_after(ProcessPoolExecutor(
@@ -182,6 +192,14 @@ def render_all_themes(prepared_key: str, jobs: Sequence[ThemeJob], options: Rend
                     # Drawn and saved by matplotlib here (a drawing the native renderer does not draw).
                     yield job.output_file
                     continue
+                if len(native_jobs) > 1:
+                    # The map of the first native poster, computed once for all of them.
+                    render = native_job.native_render
+                    if shared is None:
+                        shared = shared_render_function(
+                            render.render_png, render.bundle_path, render.poster.layout_json, cpus
+                        )
+                    native_job.native_render = dataclasses.replace(render, render_png=shared)
                 pending[renders.submit(native_job.render, NATIVE_THREADS_PER_POSTER, NATIVE_THREADS_PER_POSTER)] = native_job
         while pending:
             yield from _completed(pending, block=True)
@@ -199,6 +217,8 @@ def render_cached_themes(
     render logs the warning and calls fallback(job) on this thread to draw
     that poster (NativeJob.finish).
     """
+    if len(posters) > 1:
+        render_png = shared_render_function(render_png, bundle_path, posters[0].layout_json, bands.thread_count())
     with _shut_down_after(
         ThreadPoolExecutor(max_workers=bands.thread_count(), thread_name_prefix="maptoposter-render")
     ) as renders:

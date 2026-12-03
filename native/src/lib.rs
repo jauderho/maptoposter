@@ -9,7 +9,7 @@ use std::path::Path;
 use mtp_render::bundle::BundleError;
 use mtp_render::idat;
 use mtp_render::png::PngError;
-use mtp_render::poster::{self, PosterError, PosterOptions};
+use mtp_render::poster::{self, PosterError, PosterOptions, SharedMap};
 
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -87,8 +87,37 @@ fn render_poster_file(
     unwind_guard(|| poster::render_png_file(bundle_path, layout_json, extras, &options, out_path))
 }
 
+/// `SharedMap::build` with the bands of `render_poster_png` on `threads`
+/// threads; a panic becomes an error.
+fn build_shared_map(
+    bundle_path: &Path,
+    layout_json: &str,
+    threads: usize,
+) -> Result<SharedMap, RenderFailure> {
+    unwind_guard(|| SharedMap::build(bundle_path, layout_json, threads, band_count(threads)))
+}
+
+/// `SharedMap::render_png_file` with the options of `render_poster_png`; a panic becomes an error.
+fn render_shared_file(
+    map: &SharedMap,
+    layout_json: &str,
+    extras: &[u8],
+    out_path: &Path,
+    software: Option<&[u8]>,
+    threads: usize,
+    png_threads: usize,
+) -> Result<(), RenderFailure> {
+    let options = PosterOptions {
+        software,
+        threads,
+        png_threads,
+        bands: band_count(threads),
+    };
+    unwind_guard(|| map.render_png_file(layout_json, extras, &options, out_path))
+}
+
 /// Run `run`; a panic in it becomes `RenderFailure::Panic`.
-fn unwind_guard(run: impl FnOnce() -> Result<(), PosterError>) -> Result<(), RenderFailure> {
+fn unwind_guard<T>(run: impl FnOnce() -> Result<T, PosterError>) -> Result<T, RenderFailure> {
     match catch_unwind(AssertUnwindSafe(run)) {
         Ok(result) => result.map_err(RenderFailure::Poster),
         Err(payload) => Err(RenderFailure::Panic(
@@ -105,7 +134,9 @@ fn unwind_guard(run: impl FnOnce() -> Result<(), PosterError>) -> Result<(), Ren
 mod maptoposter_native {
     use std::path::PathBuf;
 
-    use super::{idat, idat_error, render_poster_file};
+    use super::{
+        SharedMap, build_shared_map, idat, idat_error, render_poster_file, render_shared_file,
+    };
     use pyo3::buffer::PyBuffer;
     use pyo3::exceptions::PyValueError;
     use pyo3::prelude::*;
@@ -155,6 +186,70 @@ mod maptoposter_native {
             )
         })?;
         Ok(())
+    }
+
+    /// MapCoverage(bundle_path, layout_json, threads)
+    /// --
+    ///
+    /// The map of layout_json from the prepared bundle file bundle_path,
+    /// computed once on threads threads for several posters that differ in
+    /// colors only (--all-themes): the map paths, strokes and Agg coverage
+    /// (maptoposter-rs/src/coverage.rs). Its render_poster_png renders each
+    /// poster with the bytes of maptoposter_native.render_poster_png. The
+    /// GIL is released while it works. Raises as render_poster_png.
+    #[pyclass(frozen)]
+    struct MapCoverage {
+        map: SharedMap,
+    }
+
+    #[pymethods]
+    impl MapCoverage {
+        #[new]
+        fn new(
+            py: Python<'_>,
+            bundle_path: PathBuf,
+            layout_json: &str,
+            threads: usize,
+        ) -> PyResult<Self> {
+            let map = py.detach(|| build_shared_map(&bundle_path, layout_json, threads))?;
+            Ok(Self { map })
+        }
+
+        /// render_poster_png(layout_json, extras, out_path, software, threads, png_threads)
+        /// --
+        ///
+        /// maptoposter_native.render_poster_png of this bundle file: the
+        /// same arguments but the bundle path, the same PNG bytes and errors.
+        /// A layout with other map geometry than this one (not only other
+        /// colors) is rendered from the bundle file. Safe to call from
+        /// several threads at the same time.
+        #[expect(
+            clippy::too_many_arguments,
+            reason = "one keyword per input of the render"
+        )]
+        fn render_poster_png(
+            &self,
+            py: Python<'_>,
+            layout_json: &str,
+            extras: &[u8],
+            out_path: PathBuf,
+            software: Option<&[u8]>,
+            threads: usize,
+            png_threads: usize,
+        ) -> PyResult<()> {
+            py.detach(|| {
+                render_shared_file(
+                    &self.map,
+                    layout_json,
+                    extras,
+                    &out_path,
+                    software,
+                    threads,
+                    png_threads,
+                )
+            })?;
+            Ok(())
+        }
     }
 
     /// encode_idat(rgba, width, height, level, threads)
@@ -218,12 +313,12 @@ mod tests {
 
     #[test]
     fn a_panic_is_an_error() {
-        let failure = unwind_guard(|| panic!("boom")).unwrap_err();
+        let failure = unwind_guard::<()>(|| panic!("boom")).unwrap_err();
         assert!(
             matches!(&failure, RenderFailure::Panic(m) if m == "boom"),
             "{failure:?}"
         );
-        let failure = unwind_guard(|| panic!("{}", String::from("formatted"))).unwrap_err();
+        let failure = unwind_guard::<()>(|| panic!("{}", String::from("formatted"))).unwrap_err();
         assert!(
             matches!(&failure, RenderFailure::Panic(m) if m == "formatted"),
             "{failure:?}"
@@ -255,6 +350,33 @@ mod tests {
             ),
             "{missing:?}"
         );
+        assert!(!out.exists(), "nothing written on an error");
+    }
+
+    #[test]
+    fn shared_map_failures_are_poster_errors() {
+        let invalid = |failure: RenderFailure| matches!(failure, RenderFailure::Poster(ref e) if e.is_invalid_input());
+        assert!(invalid(build_shared_map(&fixture(), "{", 1).unwrap_err()));
+        let layout = r#"{"format": "maptoposter-layout", "version": 1, "width": 4, "height": 4, "dpi": 72, "layers": []}"#;
+        assert!(invalid(
+            build_shared_map(&fixture(), layout, 0).unwrap_err()
+        ));
+        let missing = build_shared_map(Path::new("/nonexistent/x.mtpb"), layout, 1).unwrap_err();
+        assert!(
+            matches!(
+                missing,
+                RenderFailure::Poster(PosterError::Bundle(BundleError::Io(_)))
+            ),
+            "{missing:?}"
+        );
+        let map = build_shared_map(&fixture(), layout, 2).expect("shared map");
+        let out =
+            std::env::temp_dir().join(format!("mtp-native-shared-{}.png", std::process::id()));
+        let run = |extras: &[u8], threads: usize| {
+            render_shared_file(&map, layout, extras, &out, None, threads, 1)
+        };
+        assert!(invalid(run(b"MTPSCENE", 1).unwrap_err()));
+        assert!(invalid(run(b"", 0).unwrap_err()));
         assert!(!out.exists(), "nothing written on an error");
     }
 }

@@ -47,6 +47,8 @@ pub struct MapPath {
     pub join: u8,
     pub antialiased: bool,
     pub clip: Option<[f64; 4]>,
+    /// The road class whose stroke the path has (`roads_separate`), else None: the layer's stroke.
+    pub road_class: Option<u8>,
     /// x0, y0, x1, y1, ... in canvas pixels, y down.
     pub xy: Vec<f64>,
     pub codes: Vec<u8>,
@@ -181,6 +183,7 @@ fn separate_road_sources<'a>(
                 Stroke {
                     color: strokes[class],
                     width: widths[class],
+                    road_class: Some(c),
                 },
             ));
         }
@@ -194,6 +197,8 @@ struct Stroke {
     color: Option<[f64; 4]>,
     /// Pixels; also sets the snap offset.
     width: f64,
+    /// The road class of a `roads_separate` path.
+    road_class: Option<u8>,
 }
 
 /// The source paths of a layer and their strokes, in matplotlib's order.
@@ -205,6 +210,7 @@ fn sources<'a>(
     let stroke = Stroke {
         color: layer.stroke,
         width: layer.stroke_width,
+        road_class: None,
     };
     let paths = match &layer.geometry {
         Geometry::Path { vertices, codes } => vec![Source::Owned(
@@ -331,6 +337,7 @@ pub fn build_each<T: Send>(
                 },
                 antialiased: layer.antialiased,
                 clip: layer.clip_rect,
+                road_class: stroke.road_class,
                 xy: out_xy,
                 codes: out_codes,
             }))

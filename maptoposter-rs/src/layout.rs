@@ -100,7 +100,7 @@ pub enum Join {
 }
 
 /// One drawn map layer.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Layer {
     pub label: String,
@@ -135,7 +135,7 @@ impl Layer {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct Layout {
     pub format: String,
     pub version: u32,

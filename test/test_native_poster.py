@@ -1261,6 +1261,121 @@ def test_render_cached_themes_needs_no_capture_and_falls_back(
         assert _sha256(Path(first.output_file).read_bytes()) == _sha256(Path(second.output_file).read_bytes())
 
 
+@dataclass(slots=True)
+class _CoverageSpy:
+    """Wraps the extension's MapCoverage class: counts the maps built and the posters rendered with them."""
+
+    real: Callable[[str, str, int], Any]
+    built: list[int] = dataclass_field(default_factory=list)
+    rendered: list[str] = dataclass_field(default_factory=list)
+
+    def __call__(self, bundle_path: str, layout_json: str, threads: int) -> Any:
+        coverage = self.real(bundle_path, layout_json, threads)
+        self.built.append(threads)
+        spy = self
+
+        class Recorded:
+            def render_poster_png(self, layout_json: str, extras: bytes, out_path: str, software: bytes | None,
+                                  threads: int, png_threads: int) -> None:
+                spy.rendered.append(out_path)
+                coverage.render_poster_png(layout_json, extras, out_path, software, threads, png_threads)
+
+        return Recorded()
+
+
+def test_render_cached_themes_share_the_map_and_a_bad_poster_falls_back(
+    native: ModuleType, venice: dict[str, Any], venice_cache: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """One MapCoverage for all posters, the bytes of render_poster_png; a poster that fails falls back alone."""
+    if not hasattr(native, "MapCoverage"):
+        pytest.skip("the installed extension has no MapCoverage (rebuild it)")
+    jobs, options = _jobs(tmp_path, ALL_THEMES, "first"), _options(venice)
+    with monkeypatch.context() as mp:
+        # The reference: each poster rendered on its own.
+        mp.delattr(native, "MapCoverage")
+        list(parallel.render_all_themes(venice_cache, jobs, options, verbose=False))
+    bundle = str(venice["bundle"])
+    posters: list[capture_cache.CapturedPoster] = []
+    for job in jobs:
+        key = capture_cache.capture_key(bundle, job.theme, options)
+        assert key is not None
+        cached = capture_cache.load(key)
+        assert cached is not None
+        posters.append(cached)
+    bad = 2
+    posters[bad] = replace(posters[bad], extras=b"not a scene")
+    spy = _CoverageSpy(native.MapCoverage)
+    monkeypatch.setattr(native, "MapCoverage", spy)
+    again = _jobs(tmp_path, ALL_THEMES, "again")
+    fell_back: list[str] = []
+
+    def fallback(job: parallel.ThemeJob) -> None:
+        fell_back.append(job.output_file)
+        poster.draw_matplotlib(read_bundle(venice["bundle"]), job.theme, job.output_file, options)
+
+    _no_capture(monkeypatch)
+    with caplog.at_level(logging.WARNING):
+        done = list(parallel.render_cached_themes(native.render_poster_png, bundle, again, posters, options, fallback))
+    assert sorted(done) == sorted(job.output_file for job in again)
+    assert spy.built == [bands.thread_count()]
+    assert sorted(spy.rendered) == sorted(job.output_file for job in again)
+    assert fell_back == [again[bad].output_file]
+    assert "⚠ Native render failed (ValueError: invalid extra records" in caplog.text
+    for first, second in zip(jobs, again, strict=True):
+        assert _sha256(Path(first.output_file).read_bytes()) == _sha256(Path(second.output_file).read_bytes())
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{}, {"road_render": "separate", "road_twins": "keep"}, {"gpx": True}, {"topo": True, "gpx": True}],
+    ids=["default", "separate-keep", "gpx", "topo-gpx"],
+)
+def test_all_themes_share_one_map_with_the_matplotlib_bytes(
+    native: ModuleType, venice: dict[str, Any], venice_cache: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    changes: dict[str, Any],
+) -> None:
+    """render_all_themes builds one MapCoverage for its native posters; each poster has the bytes of matplotlib."""
+    if not hasattr(native, "MapCoverage"):
+        pytest.skip("the installed extension has no MapCoverage (rebuild it)")
+    if changes.pop("gpx", False):
+        changes["routes"] = [_route(200, 0.004, 0.004)]
+    if changes.pop("topo", False):
+        changes["terrain_grid"] = _terrain(venice)
+    spy = _CoverageSpy(native.MapCoverage)
+    monkeypatch.setattr(native, "MapCoverage", spy)
+    jobs, options = _jobs(tmp_path, ALL_THEMES), _options(venice, **changes)
+    list(parallel.render_all_themes(venice_cache, jobs, options, verbose=False))
+    assert len(spy.built) == 1
+    assert sorted(spy.rendered) == sorted(job.output_file for job in jobs)
+    want = _matplotlib_posters(venice, monkeypatch, jobs, options)
+    assert [_sha256(Path(job.output_file).read_bytes()) for job in jobs] == [_sha256(png) for png in want]
+
+
+def test_shared_render_function_falls_back_to_render_png(
+    native: ModuleType, venice: dict[str, Any], tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """No shared map for a render function other than the extension's, or when MapCoverage fails."""
+    if not hasattr(native, "MapCoverage"):
+        pytest.skip("the installed extension has no MapCoverage (rebuild it)")
+    bundle = str(venice["bundle"])
+    render_png: capture_cache.RenderPosterPng = native.render_poster_png
+    layout = json.dumps({"format": "maptoposter-layout", "version": 1, "width": 4, "height": 4, "dpi": 72, "layers": []})
+
+    def other_render(bundle_path: str, layout_json: str, extras: bytes, out_path: str, software: bytes | None,
+                     threads: int, png_threads: int) -> None:
+        pass
+
+    assert capture_cache.shared_render_function(other_render, bundle, layout, 1) is other_render
+    with caplog.at_level(logging.DEBUG, logger="maptoposter.render.native_poster"):
+        assert capture_cache.shared_render_function(render_png, bundle, "{", 1) is render_png
+        assert capture_cache.shared_render_function(render_png, str(tmp_path / "missing.mtpb"), layout, 1) is render_png
+        assert capture_cache.shared_render_function(render_png, bundle, layout, 0) is render_png
+        assert capture_cache.shared_render_function(render_png, bundle, layout, 1) is not render_png
+    assert caplog.text.count("Shared map coverage failed") == 3
+    assert "ValueError" in caplog.text and "OSError" in caplog.text
+
+
 def test_failed_render_of_a_cached_capture_falls_back_to_matplotlib(
     native: ModuleType, venice: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
