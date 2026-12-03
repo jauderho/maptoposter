@@ -10,6 +10,7 @@ import importlib.metadata
 import json
 import logging
 import multiprocessing
+import random
 import socket
 import struct
 import threading
@@ -46,7 +47,15 @@ from maptoposter.bundle import bundle_arrays, read_bundle, write_bundle
 from maptoposter.fetch import osm
 from maptoposter.options import RenderOptions
 from maptoposter.prepare import PreparedData
-from maptoposter.render import bands, capture_cache, native_poster, poster, roads
+from maptoposter.render import (
+    bands,
+    capture_cache,
+    capture_template,
+    fades,
+    native_poster,
+    poster,
+    roads,
+)
 from maptoposter.render import native as render_native
 from maptoposter.render import terrain as render_terrain
 from maptoposter.render.native_poster import UnsupportedDrawError
@@ -123,9 +132,11 @@ def _fresh_lookup(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _fresh_capture_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each test starts with an empty capture cache of its own: a capture of another test would skip the capture tested here."""
+    """Each test starts with an empty capture cache and no capture templates of its own: a capture of another test would skip the capture tested here."""
     captures = tmp_path / "captures"
     monkeypatch.setattr(capture_cache, "capture_path", lambda key: captures / f"{key}.mtpc")
+    templates = tmp_path / "capture_templates"
+    monkeypatch.setattr(capture_template, "template_path", lambda key: templates / f"{key}.mtpt")
 
 
 def _options(venice: dict[str, Any], **changes: Any) -> RenderOptions:
@@ -1604,6 +1615,7 @@ def test_posters_without_the_cache_are_unchanged(
         first = _render(venice, tmp_path / f"first{suffix}", theme, **changes)
         again = _render(venice, tmp_path / f"again{suffix}", theme, **changes)
     assert not (tmp_path / "captures").exists()
+    assert not (tmp_path / "capture_templates").exists()
     if suffix == ".png":
         assert _sha256(first) == _sha256(again)
 
@@ -1632,3 +1644,346 @@ def test_concurrent_writers_never_leave_a_partial_file(tmp_path: Path) -> None:
     assert reads and all(r is None or r == poster for r in reads)
     assert capture_cache.load(key) == poster
     assert sorted(p.name for p in (tmp_path / "captures").iterdir()) == [f"{key}.mtpc"], "no temporary file left"
+
+
+# --- Capture templates (render.capture_template) ------------------------------------------
+
+# Theme keys a random theme may have on top of the keys of every theme in themes/:
+# rail_core adds a layer (core_key), farmland, forest and grass other polygon colors.
+_OPTIONAL_KEYS = ("farmland", "forest", "grass", "rail", "rail_core", "route")
+
+
+def _random_theme(rng: random.Random, extra: Sequence[str] = ()) -> Theme:
+    """A theme with the keys of noir (and extra), each color a random "#RRGGBB" (random case)."""
+    keys = [k for k in theme_lib.load_theme("noir") if k not in ("name", "description")]
+    theme: dict[str, object] = {"name": f"random {rng.random()}", "description": "random"}
+    for key in [*keys, *extra]:
+        color = f"#{rng.randrange(1 << 24):06x}"
+        theme[key] = color.upper() if rng.random() < 0.5 else color
+    return cast("Theme", theme)
+
+
+def _template_capture(venice: dict[str, Any], theme: Theme, **changes: Any) -> capture_cache.CapturedPoster:
+    """A fresh matplotlib capture of the Venice poster (no cache, no template)."""
+    prepared = read_bundle(venice["bundle"])
+    options = _options(venice, **changes)
+    fig, native_map, _, _ = poster._figure(prepared, theme, options, native=True)
+    assert native_map is not None
+    return native_poster.captured_poster(fig, theme["bg"], options.dpi, native_map)
+
+
+def _bundle_path(venice: dict[str, Any]) -> str:
+    path: str = read_bundle(venice["bundle"])["bundle_path"]
+    return path
+
+
+def _make_template(venice: dict[str, Any], theme: Theme, **changes: Any) -> capture_template.Template:
+    """The template written from the capture of theme (its probe captured with matplotlib)."""
+    options = _options(venice, **changes)
+    capture_template.save(
+        _bundle_path(venice), theme, options, _template_capture(venice, theme, **changes),
+        lambda probe: _template_capture(venice, probe, **changes),
+    )
+    key = capture_template.template_key(_bundle_path(venice), theme, options)
+    assert key is not None and capture_template.template_path(key).is_file()
+    template = capture_template.load(key)
+    assert template is not None
+    return template
+
+
+def _matplotlib_fade(color: str, location: str) -> NDArray[np.uint8]:
+    """The RGBA pixels of a fade drawn by matplotlib (its rows and edge blocks), 1200 pixel rows high."""
+    fig = Figure(figsize=(0.1, 4), dpi=300)
+    ax = fig.add_axes((0, 0, 1, 1))
+    ax.set_xlim(0, 1)
+    ax.set_ylim(0, 1)
+    fades.create_gradient_fade(ax, color, location=location)
+    image = cast("fades._FadeImage", ax.images[-1])
+    width, height = fig.canvas.get_width_height(physical=True)
+    fade = image._agg_fade(width, height)
+    assert isinstance(fade, fades.FadeBlend)
+    return np.concatenate([fade.rows, fade.left.reshape(-1, 4), fade.right.reshape(-1, 4)])
+
+
+def test_fade_table_is_matplotlib_for_every_channel_and_alpha() -> None:
+    """fade_table against matplotlib's fade drawing: every 8-bit channel value with every alpha (256 x 256)."""
+    seen = np.zeros((256, 256), dtype=bool)  # [channel value, alpha]
+    for value in range(256):
+        rgb = (value, 255 - value, (value * 97 + 13) % 256)
+        for location in ("bottom", "top"):
+            pixels = _matplotlib_fade("#{:02x}{:02x}{:02x}".format(*rgb), location)
+            alphas = pixels[:, 3]
+            for channel, channel_value in enumerate(rgb):
+                table = np.frombuffer(capture_template.fade_table(channel_value), dtype=np.uint8)
+                np.testing.assert_array_equal(pixels[:, channel], table[alphas], err_msg=f"value {channel_value}")
+                seen[channel_value, alphas] = True
+    assert seen.all(), "every channel value was checked with every alpha"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{}, {"road_render": "separate", "road_twins": "keep"}, {"no_text": True}, {"width": 2.0, "height": 2.5}],
+    ids=["default", "separate-keep", "no-text", "other-size"],
+)
+def test_derived_capture_is_the_matplotlib_capture_for_every_theme(venice: dict[str, Any], changes: dict[str, Any]) -> None:
+    """
+    The gate: for every theme in themes/ and random "#RRGGBB" themes (also with optional keys, which add or change
+    layers), the capture derived from a template made with another theme is the matplotlib capture, byte for byte.
+    """
+    rng = random.Random(20261203)
+    themes: list[Theme] = [theme_lib.load_theme(name) for name in theme_lib.get_available_themes()]
+    themes += [_random_theme(rng) for _ in range(4)]
+    extra_sets: list[tuple[str, ...]] = [("rail_core",), ("farmland", "forest", "grass", "rail"), _OPTIONAL_KEYS]
+    for extra in extra_sets:
+        themes += [_random_theme(rng, extra) for _ in range(2)]
+    templates: dict[str | None, capture_template.Template] = {}
+    options = _options(venice, **changes)
+    for theme in themes:
+        key = capture_template.template_key(_bundle_path(venice), theme, options)
+        if key not in templates:
+            # A template from a random theme with these keys: never the theme derived here.
+            maker = _random_theme(rng, [k for k in theme if k in _OPTIONAL_KEYS])
+            templates[key] = _make_template(venice, maker, **changes)
+        derived = templates[key].derive(theme)
+        assert derived == _template_capture(venice, theme, **changes), theme.get("name")
+    assert len(templates) == 1 + len(extra_sets)
+
+
+@pytest.mark.parametrize("theme_name", ["noir", "terracotta", "neon_cyberpunk"])
+def test_poster_from_a_derived_capture_is_byte_identical_to_matplotlib(
+    native: ModuleType, venice: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, theme_name: str
+) -> None:
+    """render_poster with only a template (of another theme): no figure, and the PNG of matplotlib."""
+    _make_template(venice, _random_theme(random.Random(7)))
+    with monkeypatch.context() as mp:
+        _no_capture(mp)
+        derived = _render(venice, tmp_path / "derived.png", theme_name)
+    assert len(_captures(tmp_path)) == 1, "the derived capture is written to the capture cache"
+    monkeypatch.setenv(render_native.NATIVE_RENDER_ENV, "0")
+    assert _sha256(derived) == _sha256(_render(venice, tmp_path / "matplotlib.png", theme_name))
+
+
+def _count_figures(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The names of the themes whose poster figure is built from now on."""
+    figures: list[str] = []
+    real_figure = poster._figure
+
+    def counted(prepared: PreparedData, theme: Theme, *args: Any, **kwargs: Any) -> Any:
+        figures.append(str(theme.get("name")))
+        return real_figure(prepared, theme, *args, **kwargs)
+
+    monkeypatch.setattr(poster, "_figure", counted)
+    return figures
+
+
+def test_a_capturing_run_writes_one_template_and_derives_the_rest(
+    native: ModuleType, venice: dict[str, Any], venice_cache: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """render_all_themes with no capture and no template: a figure for the first theme and its probe only; the PNGs of matplotlib."""
+    jobs, options = _jobs(tmp_path, ALL_THEMES, "first"), _options(venice)
+    references = _matplotlib_posters(venice, monkeypatch, _jobs(tmp_path, ALL_THEMES, "reference"), options)
+    figures = _count_figures(monkeypatch)
+    list(parallel.render_all_themes(venice_cache, jobs, options, verbose=False))
+    assert figures == ["Noir", "probe text 0"], "the first theme and its probe only"
+    assert len(list((tmp_path / "capture_templates").glob("*.mtpt"))) == 1
+    assert len(_captures(tmp_path)) == len(ALL_THEMES)
+    for job, reference in zip(jobs, references, strict=True):
+        assert _sha256(Path(job.output_file).read_bytes()) == _sha256(reference)
+
+
+def test_one_theme_that_does_not_derive_falls_back_alone(
+    native: ModuleType, venice: dict[str, Any], venice_cache: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A named color ("white"): that theme alone is captured with matplotlib; the others are derived. The PNGs of matplotlib."""
+    _make_template(venice, _random_theme(random.Random(3)))
+    named: Theme = {**theme_lib.load_theme("noir"), "name": "Named", "water": "white"}
+    themes: list[str | Theme] = ["terracotta", named, "forest"]
+    jobs, options = _jobs(tmp_path, themes, "first"), _options(venice)
+    references = _matplotlib_posters(venice, monkeypatch, _jobs(tmp_path, themes, "reference"), options)
+    figures = _count_figures(monkeypatch)
+    list(parallel.render_all_themes(venice_cache, jobs, options, verbose=False))
+    # The named theme has a template key of its own (a text, not a color, for water). Its probe
+    # ("probe text" for water) is no color, so no template is written for it.
+    assert figures[0] == "Named"
+    assert "Terracotta" not in figures and "Forest" not in figures
+    assert len(list((tmp_path / "capture_templates").glob("*.mtpt"))) == 1
+    for job, reference in zip(jobs, references, strict=True):
+        assert _sha256(Path(job.output_file).read_bytes()) == _sha256(reference)
+
+
+def _with_slots(data: bytes, change: Callable[[dict[str, Any]], object]) -> bytes:
+    """A template file with its slots JSON changed by change, the payload checksum made valid again."""
+    header = list(capture_template._HEADER.unpack_from(data))
+    slots_length = header[7]
+    start = capture_template.HEADER_SIZE
+    slots = json.loads(data[start:start + slots_length])
+    change(slots)
+    new_slots = json.dumps(slots).encode()
+    payload = new_slots + data[start + slots_length:]
+    header[4] = hashlib.sha256(payload).digest()
+    header[7] = len(new_slots)
+    packed: bytes = capture_template._HEADER.pack(*header)
+    return packed + payload
+
+
+def _wrong_probe_digest(slots: dict[str, Any]) -> None:
+    slots["probe_sha256"] = "0" * 64
+
+
+def _shifted_color_slot(slots: dict[str, Any]) -> None:
+    slots["colors"][0]["offset"] += 8
+
+
+def _other_slot_key(slots: dict[str, Any]) -> None:
+    slots["layout"][0]["key"] = "text" if slots["layout"][0]["key"] != "text" else "bg"
+
+
+def _no_fade_slots(slots: dict[str, Any]) -> None:
+    slots["fades"] = []
+
+
+def _bad_path(slots: dict[str, Any]) -> None:
+    slots["layout"][0]["path"] = [999]
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        lambda data: b"",
+        lambda data: data[: capture_template.HEADER_SIZE],
+        lambda data: data[:-1],
+        lambda data: data + b"\0",
+        lambda data: data[:-10] + bytes([data[-10] ^ 1]) + data[-9:],
+        lambda data: b"XXXXXXXX" + data[8:],
+        lambda data: data[:8] + struct.pack("<I", 99) + data[12:],
+        lambda data: data[:16] + bytes(32) + data[48:],
+        lambda data: _with_slots(data, _wrong_probe_digest),
+        lambda data: _with_slots(data, _shifted_color_slot),
+        lambda data: _with_slots(data, _other_slot_key),
+        lambda data: _with_slots(data, _no_fade_slots),
+        lambda data: _with_slots(data, lambda slots: slots.pop("layout")),
+        lambda data: _with_slots(data, _bad_path),
+    ],
+    ids=["empty", "header-only", "truncated", "longer", "payload-byte", "magic", "version", "other-key",
+         "probe-check", "slot-offset", "slot-key", "no-fade-slots", "no-layout-slots", "bad-path"],
+)
+def test_a_bad_template_file_is_a_miss_and_is_written_again(
+    native: ModuleType, venice: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    damage: Callable[[bytes], bytes], caplog: pytest.LogCaptureFixture,
+) -> None:
+    """
+    A damaged template, or one whose slots do not give its recorded probe capture, is a miss: the poster is captured
+    with matplotlib (its PNG bytes) and the template is written again.
+    """
+    _make_template(venice, _random_theme(random.Random(5)))
+    (path,) = sorted((tmp_path / "capture_templates").glob("*.mtpt"))
+    path.write_bytes(damage(path.read_bytes()))
+    monkeypatch.setattr(capture_template, "_TEMPLATES", {})
+    monkeypatch.setattr(capture_template, "_ATTEMPTED", set())
+    with caplog.at_level(logging.DEBUG, logger="maptoposter.render.capture_template"):
+        rendered = _render(venice, tmp_path / "poster.png", "terracotta")
+    assert "Capture template unreadable" in caplog.text or "cache miss: capture template" in caplog.text
+    assert "Capture derived from its template" not in caplog.text
+    assert capture_template.read_template(path.read_bytes(), path.stem).base.width > 0, "written again, valid"
+    monkeypatch.setenv(render_native.NATIVE_RENDER_ENV, "0")
+    assert _sha256(rendered) == _sha256(_render(venice, tmp_path / "matplotlib.png", "terracotta"))
+
+
+def test_template_is_not_made_when_the_captures_differ_in_more_than_colors(venice: dict[str, Any]) -> None:
+    """discover refuses a pair of captures that differ in anything but theme colors."""
+    theme = _random_theme(random.Random(11))
+    probe = capture_template.probe_theme(theme)
+    base, probe_capture = _template_capture(venice, theme), _template_capture(venice, probe)
+    key = "ab" * 32
+    assert capture_template.discover(theme, base, probe, probe_capture, key).key == key
+    layout = json.loads(probe_capture.layout_json)
+    layout["layers"][0]["stroke_width"] += 1.0
+    for bad in (
+        replace(probe_capture, layout_json=json.dumps(layout)),
+        replace(probe_capture, extras=probe_capture.extras[:-1] + bytes([probe_capture.extras[-1] ^ 1])),
+        replace(probe_capture, width=probe_capture.width + 1),
+    ):
+        with pytest.raises(capture_template.TemplateError):
+            capture_template.discover(theme, base, probe, bad, key)
+    # The same capture twice: no color slot, so the template would give the base for any theme; refused.
+    with pytest.raises(capture_template.TemplateError):
+        capture_template.discover(theme, base, probe, base, key)
+
+
+def test_probe_theme_colors_differ_from_the_theme_and_each_other() -> None:
+    rng = random.Random(1)
+    themes = [theme_lib.load_theme(name) for name in theme_lib.get_available_themes()]
+    for theme in themes + [_random_theme(rng, _OPTIONAL_KEYS) for _ in range(50)]:
+        values = cast("dict[str, object]", theme)
+        probe = cast("dict[str, object]", capture_template.probe_theme(theme))
+        assert list(probe) == list(values)
+        colors = {k: capture_template.hex_rgb(v) for k, v in probe.items() if capture_template.hex_rgb(values[k]) is not None}
+        assert len(set(colors.values())) == len(colors), "unique"
+        for key, rgb in colors.items():
+            theme_rgb = capture_template.hex_rgb(values[key])
+            assert rgb is not None and theme_rgb is not None
+            assert all(abs(a - b) >= 2 for a, b in zip(rgb, theme_rgb, strict=True))
+        assert capture_template.theme_shape(cast("Theme", probe)) == capture_template.theme_shape(theme)
+
+
+@pytest.mark.parametrize("change", ["routes", "terrain_grid", "cache-off"])
+def test_no_template_key_for_gpx_topo_or_without_the_capture_cache(
+    venice: dict[str, Any], monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    theme = theme_lib.load_theme("noir")
+    assert capture_template.template_key(_bundle_path(venice), theme, _options(venice)) is not None
+    changes: dict[str, Any] = {}
+    if change == "routes":
+        changes["routes"] = [_route(20, 0.004, 0.004)]
+    elif change == "terrain_grid":
+        changes["terrain_grid"] = _terrain(venice)
+    else:
+        monkeypatch.setenv(capture_cache.CAPTURE_CACHE_ENV, "0")
+    assert capture_template.template_key(_bundle_path(venice), theme, _options(venice, **changes)) is None
+
+
+def test_template_header_is_as_documented() -> None:
+    """CAPTURE_FORMAT.md: a 120-byte header, magic MTPTMPL\\0, format version 1."""
+    assert capture_template.HEADER_SIZE == 120
+    assert capture_template.MAGIC == b"MTPTMPL\0"
+    assert capture_template.FORMAT_VERSION == 1
+
+
+def test_template_key_depends_on_the_keys_not_the_colors(venice: dict[str, Any]) -> None:
+    bundle, options = _bundle_path(venice), _options(venice)
+    noir, terracotta = theme_lib.load_theme("noir"), theme_lib.load_theme("terracotta")
+    key = capture_template.template_key(bundle, noir, options)
+    assert key == capture_template.template_key(bundle, terracotta, options)
+    for other in ({**noir, "rail_core": "#123456"}, {**noir, "water": "blue"}, {**noir, "water": "#12345678"}):
+        assert capture_template.template_key(bundle, cast("Theme", other), options) != key
+    assert capture_template.template_key(bundle, noir, _options(venice, city="Other")) != key
+
+
+def test_a_failing_probe_or_template_write_leaves_the_poster_unchanged(
+    native: ModuleType, venice: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The template is optional: a probe that raises or a write that fails changes nothing in the poster."""
+    good = _render(venice, tmp_path / "good.png")
+    templates = tmp_path / "capture_templates"
+    assert len(list(templates.glob("*.mtpt"))) == 1
+
+    def fresh() -> None:
+        monkeypatch.setattr(capture_template, "_TEMPLATES", {})
+        monkeypatch.setattr(capture_template, "_ATTEMPTED", set())
+        for path in [*_captures(tmp_path), *templates.glob("*.mtpt")]:
+            path.unlink()
+
+    def exploding(*_args: object, **_kwargs: object) -> Theme:
+        raise RuntimeError("probe exploded")
+
+    fresh()
+    with monkeypatch.context() as mp:
+        mp.setattr(capture_template, "probe_theme", exploding)
+        assert _render(venice, tmp_path / "probe.png") == good
+    assert not list(templates.glob("*.mtpt"))
+    fresh()
+    monkeypatch.setattr(capture_template, "template_path", lambda key: tmp_path / "good.png" / f"{key}.mtpt")
+    with caplog.at_level(logging.WARNING):
+        assert _render(venice, tmp_path / "write.png") == good
+    assert "⚠ Capture template write failed" in caplog.text

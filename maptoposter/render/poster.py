@@ -22,13 +22,14 @@ lazy from pyproj import Transformer
 
 from maptoposter.options import RenderOptions
 from maptoposter.prepare import PreparedData
-from maptoposter.render import capture_cache, native_poster, png
+from maptoposter.render import capture_cache, capture_template, native_poster, png
 from maptoposter.render.areas import (
     _add_line_artists,
     _add_polygon_artists,
     _fill_line_segments,
 )
 from maptoposter.render.capture_cache import (
+    CapturedPoster,
     NativeJob,
     NativeRender,
     log_done,
@@ -114,8 +115,9 @@ def render_poster(
     worker process since `theme` is passed explicitly rather than read from a global.
 
     A poster the native renderer draws is rendered from its cached capture
-    if there is one (render.capture_cache), with no figure. Else its capture
-    is written to the cache.
+    if there is one (render.capture_cache), or from the capture derived from
+    its template (render.capture_template), with no figure. Else its capture
+    is written to the cache, and the template of its map if it has none.
 
     Args:
         prepared: Bundle returned by prepare_render_data().
@@ -135,7 +137,7 @@ def render_poster(
     else:
         bundle_path = prepared["bundle_path"]  # Eligible: the bundle file exists.
         capture_key = capture_cache.capture_key(bundle_path, theme, options)
-        cached = None if capture_key is None else capture_cache.load(capture_key)
+        cached = None if capture_key is None else capture_template.load_or_derive(capture_key, bundle_path, theme, options)
         render_png = native_poster._native_render_poster_png()
         if cached is not None and render_png is not None:
             log_saving(output_file)
@@ -168,8 +170,49 @@ def _draw(
     Build the poster figure and save it (render_poster without the capture cache lookup).
 
     With native (an eligible poster), the native renderer draws it, and its
-    capture goes to the cache with capture_key. Returns the NativeJob of a
-    deferred native poster (defer_native), else None.
+    capture goes to the cache with capture_key (with the template of its map,
+    render.capture_template). Returns the NativeJob of a deferred native
+    poster (defer_native), else None.
+    """
+    fig, native_map, svg_layers, svg_labels = _figure(prepared, theme, options, native)
+    if native_map is not None and capture_key is not None:
+        native_map.capture_key = capture_key
+        native_map.on_capture = lambda captured: _save_template(prepared, theme, options, captured)
+
+    captured = _save_poster(
+        fig, theme, output_file, options.output_format, svg_layers, svg_labels, options.dpi, native_map,
+        defer_native=defer_native,
+    )
+    if captured is not None:
+        return NativeJob(
+            output_file, captured, lambda: _save_png_matplotlib(fig, theme, output_file, options.dpi, native_map), render_start
+        )
+    return None
+
+
+def _save_template(prepared: PreparedData, theme: Theme, options: RenderOptions, captured: CapturedPoster) -> None:
+    """After a native capture: the template of its map (render.capture_template), if there is none; never raises."""
+    bundle_path = prepared["bundle_path"]  # A native poster: the bundle file exists.
+
+    def capture_probe(probe: Theme) -> CapturedPoster | None:
+        fig, probe_map, _, _ = _figure(prepared, probe, options, native=True)
+        if probe_map is None:
+            return None
+        return native_poster.captured_poster(fig, probe["bg"], options.dpi, probe_map)
+
+    try:
+        capture_template.save(bundle_path, theme, options, captured, capture_probe)
+    except Exception as e:  # noqa: BLE001 - the template is optional: the poster is rendered anyway.
+        logger.debug("Capture template: not made (%s: %s)", type(e).__name__, e)
+
+
+def _figure(
+    prepared: PreparedData, theme: Theme, options: RenderOptions, native: bool
+) -> tuple[Figure, native_poster.NativeMap | None, bool, dict[str, str]]:
+    """
+    The poster figure, not saved: (figure, its NativeMap with native else None, svg_layers, svg labels).
+
+    With native, the road and line collections have stand-in paths (NativeMap.fill_paths).
     """
     # --svg-layers: gid (SVG group id) and layer label of each artist.
     svg_layers = options.svg_layers and options.output_format.lower() == "svg"
@@ -230,7 +273,6 @@ def _draw(
             prepared, options.road_twins, polygon_artists, road_artists, line_artists, fill_paths,
             [] if contours is None else [contours],
         )
-        native_map.capture_key = capture_key
 
     crop_xlim, crop_ylim = _set_map_limits(ax, fig, prepared, options.point, options.dist)
 
@@ -249,16 +291,7 @@ def _draw(
     if not options.no_text:
         _add_text_artists(ax, theme, options.point, display_city, display_country, options.fonts, scale_factor, svg_gid)
     _add_attribution_artist(ax, theme, options.terrain_grid, svg_gid)
-
-    captured = _save_poster(
-        fig, theme, output_file, options.output_format, svg_layers, svg_labels, options.dpi, native_map,
-        defer_native=defer_native,
-    )
-    if captured is not None:
-        return NativeJob(
-            output_file, captured, lambda: _save_png_matplotlib(fig, theme, output_file, options.dpi, native_map), render_start
-        )
-    return None
+    return fig, native_map, svg_layers, svg_labels
 
 
 def _new_figure(theme: Theme, width: float, height: float, svg_gid: Callable[[str, str], str | None]) -> tuple[Figure, Axes]:

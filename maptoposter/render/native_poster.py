@@ -59,7 +59,7 @@ from matplotlib.text import Text
 from matplotlib.transforms import Affine2D, Bbox, Transform
 from numpy.typing import ArrayLike, NDArray
 
-from maptoposter.render import capture_cache, png
+from maptoposter.render import capture_cache, capture_template, png
 from maptoposter.render.capture_cache import (
     CapturedPoster,
     NativeRender,
@@ -88,12 +88,15 @@ LAYOUT_FORMAT = "maptoposter-layout"
 # Version 3: the roads_separate geometry (--road-render separate).
 LAYOUT_VERSION = 3
 
-# Scene file (maptoposter-rs/FORMAT.md): header, record header, record tags.
-_SCENE_MAGIC = b"MTPSCENE"
-_SCENE_VERSION = 1
-_SCENE_HEADER = struct.Struct("<8sHHIIfII")
-_RECORD_HEADER = struct.Struct("<BBHI")
-_TAG_PATH, _TAG_FADE, _TAG_TEXT, _TAG_HILLSHADE = 1, 3, 4, 5
+# Scene file (maptoposter-rs/FORMAT.md): header, record header, record tags
+# and the fixed parts of the records, shared with render.capture_template.
+_SCENE_MAGIC = capture_template.SCENE_MAGIC
+_SCENE_VERSION = capture_template.SCENE_VERSION
+_SCENE_HEADER = capture_template.SCENE_HEADER
+_RECORD_HEADER = capture_template.RECORD_HEADER
+_TAG_PATH, _TAG_FADE, _TAG_TEXT, _TAG_HILLSHADE = (
+    capture_template.TAG_PATH, capture_template.TAG_FADE, capture_template.TAG_TEXT, capture_template.TAG_HILLSHADE
+)
 _PATH_FILL, _PATH_STROKE, _PATH_ANTIALIASED, _PATH_CLIP_RECT = 1, 2, 4, 8
 _TEXT_CLIP_RECT, _TEXT_ANTIALIASED = 1, 2
 # Path codes the renderer draws (no curves).
@@ -183,6 +186,8 @@ class NativeMap:
     path_records: set[int] = field(default_factory=set)
     # The capture_cache key of the poster: capture_png writes its capture to the cache. None: not cached.
     capture_key: str | None = None
+    # Called with the capture after capture_png captured the poster (render.poster: the capture template).
+    on_capture: Callable[[CapturedPoster], None] | None = None
     # The collections, kept alive so that their ids stay unique.
     _artists: list[Collection] = field(default_factory=list)
 
@@ -492,9 +497,9 @@ class _CaptureRenderer(RendererAgg, FadeRecorder, HillshadeRecorder):
         flags = ((_PATH_FILL if fill is not None else 0) | (_PATH_STROKE if linewidth_pt != 0 else 0)
                  | (_PATH_ANTIALIASED if antialiased else 0) | (_PATH_CLIP_RECT if clip_rect is not None else 0))
         payload = b"".join((
-            struct.pack("<BBBBI", flags, CAPS.index(gc.get_capstyle()), JOINS.index(gc.get_joinstyle()), 0,
-                        len(np.asarray(path.vertices))),
-            struct.pack("<4d4dd4ddI", *(fill or (0.0,) * 4), *stroke, stroke_width, *(clip_rect or (0.0,) * 4), 0.0, 0),
+            capture_template.PATH_HEAD.pack(flags, CAPS.index(gc.get_capstyle()), JOINS.index(gc.get_joinstyle()), 0,
+                                            len(np.asarray(path.vertices))),
+            capture_template.PATH_STYLE.pack(*(fill or (0.0,) * 4), *stroke, stroke_width, *(clip_rect or (0.0,) * 4), 0.0, 0),
             struct.pack("<I", len(codes)), xy.tobytes(), codes.tobytes(),
         ))
         self._extra(_TAG_PATH, payload)
@@ -640,8 +645,8 @@ class _CaptureRenderer(RendererAgg, FadeRecorder, HillshadeRecorder):
         flags = (_TEXT_CLIP_RECT if clip_rect is not None else 0) | (_TEXT_ANTIALIASED if gc.get_antialiased() else 0)
         anchor_y = float(y) if self.flipy() else float(self.height) - float(y)
         header = b"".join((
-            struct.pack("<B3x3d2d4d4d", flags, size_pt, size_pt * self.dpi / 72.0, 0.0, float(x), anchor_y, *color,
-                        *(clip_rect or (0.0,) * 4)),
+            capture_template.TEXT_HEAD.pack(flags, size_pt, size_pt * self.dpi / 72.0, 0.0, float(x), anchor_y, *color,
+                                            *(clip_rect or (0.0,) * 4)),
             _string(s), _string(str(prop.get_file() or "")),
         ))
         self._text = _Text(header, color)
@@ -684,11 +689,11 @@ class _CaptureRenderer(RendererAgg, FadeRecorder, HillshadeRecorder):
     def record_fade(self, fade: FadeBlend) -> None:
         """A _FadeImage: one FADE record."""
         payload = b"".join((
-            struct.pack("<B3x4i4d", 0, fade.x0, fade.y0, fade.x1, fade.y1, 0.0, 0.0, 0.0, 0.0),
+            capture_template.FADE_HEAD.pack(0, fade.x0, fade.y0, fade.x1, fade.y1, 0.0, 0.0, 0.0, 0.0),
             np.ascontiguousarray(fade.rows, dtype=np.uint8).tobytes(),
-            struct.pack("<iI", fade.left_x, fade.left.shape[1]),
+            capture_template.FADE_EDGE.pack(fade.left_x, fade.left.shape[1]),
             np.ascontiguousarray(fade.left, dtype=np.uint8).tobytes(),
-            struct.pack("<iI", fade.right_x, fade.right.shape[1]),
+            capture_template.FADE_EDGE.pack(fade.right_x, fade.right.shape[1]),
             np.ascontiguousarray(fade.right, dtype=np.uint8).tobytes(),
         ))
         self._extra(_TAG_FADE, payload)
@@ -766,6 +771,12 @@ def capture(fig: Figure, facecolor: str, dpi: int, native: NativeMap) -> Capture
     return sink.capture
 
 
+def captured_poster(fig: Figure, facecolor: str, dpi: int, native: NativeMap) -> CapturedPoster:
+    """The CapturedPoster of fig (capture, as JSON and with the PNG Software text); raises as capture."""
+    result = capture(fig, facecolor, dpi, native)
+    return CapturedPoster(result.width, result.height, json.dumps(result.layout), result.extras, png.png_software())
+
+
 def capture_png(fig: Figure, facecolor: str, dpi: int, native: NativeMap) -> NativeRender | None:
     """
     The NativeRender of the poster PNG (see the module docstring), or None for matplotlib to draw it.
@@ -779,10 +790,11 @@ def capture_png(fig: Figure, facecolor: str, dpi: int, native: NativeMap) -> Nat
         logger.debug("Native render: extension not available; drawing with matplotlib")
         return None
     try:
-        result = capture(fig, facecolor, dpi, native)
-        poster = CapturedPoster(result.width, result.height, json.dumps(result.layout), result.extras, png.png_software())
+        poster = captured_poster(fig, facecolor, dpi, native)
         if native.capture_key is not None:
             capture_cache.store(native.capture_key, poster)
+        if native.on_capture is not None:
+            native.on_capture(poster)
         return NativeRender(render, native.bundle_path, poster)
     except UnsupportedDrawError as e:
         logger.debug("Native render: not supported (%s); drawing with matplotlib", e)

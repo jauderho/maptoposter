@@ -173,7 +173,7 @@ from maptoposter.fonts import load_fonts
 from maptoposter.layers import LayersConfig, _layers_config_hash, load_layers_config
 from maptoposter.log import configure_logging
 from maptoposter.options import RenderOptions
-from maptoposter.render import capture_cache
+from maptoposter.render import capture_cache, capture_template
 from maptoposter.render.native import render_threads
 from maptoposter.render.png import png_threads
 from maptoposter.road_classes import (
@@ -630,7 +630,8 @@ def _render_from_captures(
     Render every poster from its cached capture (render.capture_cache), with no matplotlib import; True if done.
 
     Only when the prepared bundle file and the capture of every poster are
-    cached (a hit tells the poster is native: PNG, an opaque theme). Else
+    cached, or derived from the template of its map (render.capture_template):
+    a hit tells the poster is native (PNG, an opaque theme). Else
     False, with nothing logged or written: the run goes on as before, and
     render_poster still renders each poster that has a cached capture from it.
     Same posters and same log lines as that run. A failed render logs a
@@ -645,7 +646,9 @@ def _render_from_captures(
     for theme_name in themes_to_generate:
         theme = read_theme_file(theme_name)
         key = None if theme is None else capture_cache.capture_key(bundle_path, theme, options)
-        poster = None if key is None else capture_cache.load(key, report=False)
+        poster = None if key is None or theme is None else capture_template.load_or_derive(
+            key, bundle_path, theme, options, report=False
+        )
         if theme is None or poster is None:
             return False
         themes.append(theme)

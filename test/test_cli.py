@@ -651,7 +651,7 @@ def test_warm_run_stdout_is_that_of_a_run_without_the_capture_cache(env: _Env, c
 @needs_native
 @pytest.mark.usefixtures("fresh_memo")
 def test_warm_run_with_one_capture_missing_renders_the_rest_from_the_cache(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
-    """One miss: the run imports matplotlib, captures that theme again and renders the others from their captures."""
+    """One miss and no capture template: the run imports matplotlib, captures that theme again and renders the others from their captures."""
     env.cache_coordinates()
     env.fake_osm()
     args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-W", "1", "-H", "1", "--all-themes")
@@ -660,6 +660,7 @@ def test_warm_run_with_one_capture_missing_renders_the_rest_from_the_cache(env: 
     files = {path: path.read_bytes() for path in _captures(env)}
     removed = next(iter(files))
     removed.unlink()
+    shutil.rmtree(env.cache / "capture_templates")
 
     _, modules = _warm_subprocess(env, *args)
 
@@ -667,6 +668,34 @@ def test_warm_run_with_one_capture_missing_renders_the_rest_from_the_cache(env: 
     assert _posters(env) == first
     assert {path: path.read_bytes() for path in _captures(env)} == files, "the missing capture is written again"
     capsys.readouterr()
+
+
+@needs_native
+@pytest.mark.usefixtures("fresh_memo")
+def test_captures_missing_with_a_template_render_with_no_matplotlib(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    """
+    No capture cached, the template of the map kept: a fresh process derives every capture (the same bytes) with no
+    matplotlib import, and renders the posters of the capturing run, which are those of matplotlib.
+    """
+    env.cache_coordinates()
+    env.fake_osm()
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-W", "1", "-H", "1", "--all-themes")
+    assert env.run(*args) == 0
+    first = _posters(env)
+    files = {path: path.read_bytes() for path in _captures(env)}
+    capsys.readouterr()
+    assert len(list((env.cache / "capture_templates").glob("*.mtpt"))) == 1, "all themes have the same keys: one template"
+    for path in files:
+        path.unlink()
+
+    out, modules = _warm_subprocess(env, *args)
+
+    assert sorted(modules & (COLD_PATH_MODULES | CAPTURE_MODULES) - {"tqdm"}) == []
+    assert out.count("✓ Done! Poster saved as") == len(first)
+    assert _posters(env) == first
+    assert {path: path.read_bytes() for path in _captures(env)} == files, "each derived capture is the captured one"
+    _warm_subprocess(env, *args, extra_env={"MAPTOPOSTER_NATIVE_RENDER": "0", "MAPTOPOSTER_CAPTURE_CACHE": "0"})
+    assert _posters(env) == first, "same bytes as matplotlib"
 
 
 @needs_native
@@ -700,6 +729,7 @@ def test_capture_cache_off_writes_no_capture(env: _Env, capsys: pytest.CaptureFi
     assert env.run(*args) == 0
     capsys.readouterr()
     assert not (env.cache / "captures").exists()
+    assert not (env.cache / "capture_templates").exists()
 
 
 # --- --topo (synthetic elevation tiles; no network) ---

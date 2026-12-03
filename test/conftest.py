@@ -81,6 +81,16 @@ def _open_version_gate(request: pytest.FixtureRequest, monkeypatch: pytest.Monke
 
 
 @pytest.fixture(autouse=True)
+def _fresh_capture_templates(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """No capture template read or tried by another test in this process (render.capture_template keeps them per process)."""
+    from maptoposter.render import capture_template
+
+    monkeypatch.setattr(capture_template, "_TEMPLATES", {})
+    monkeypatch.setattr(capture_template, "_ATTEMPTED", set())
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _stdout_logging() -> Iterator[None]:
     """Route the program's log records to stdout, as maptoposter.cli.main does.
 
@@ -105,7 +115,7 @@ def _stdout_logging() -> Iterator[None]:
         logging.getLogger("maptoposter.fetch.osm"), logging.getLogger("maptoposter.fetch.ocean"),
         logging.getLogger("maptoposter.prepare"), logging.getLogger("maptoposter.render.roads"),
         logging.getLogger("maptoposter.render.routes"), logging.getLogger("maptoposter.render.poster"),
-        logging.getLogger("maptoposter.render.native_poster"),
+        logging.getLogger("maptoposter.render.native_poster"), logging.getLogger("maptoposter.render.capture_template"),
     )
     for log in loggers:
         for handler in list(log.handlers):

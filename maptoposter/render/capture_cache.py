@@ -286,12 +286,21 @@ def capture_key(bundle_path: str, theme: Theme, options: RenderOptions) -> str |
     type, the monospace font that matplotlib picks when the default fonts
     are missing); debug log.
     """
+    return cache_key(bundle_path, theme, options, FORMAT_VERSION)
+
+
+def cache_key(bundle_path: str, theme: object, options: RenderOptions, version: object) -> str | None:
+    """
+    capture_key with theme (any value _feed takes) and version (the file format) as given.
+
+    render.capture_template keys its templates with the theme's shape instead of the theme.
+    """
     if not enabled():
         return None
     h = hashlib.sha256()
     try:
         _feed(h, (
-            FORMAT_VERSION, _runtime_digest(), _matplotlibrc_files(), [os.environ.get(name) for name in _PROJ_ENV],
+            version, _runtime_digest(), _matplotlibrc_files(), [os.environ.get(name) for name in _PROJ_ENV],
             _file_identity(bundle_path), theme, options, _font_digests(options.fonts),
         ))
     except (OSError, _Uncacheable) as e:
