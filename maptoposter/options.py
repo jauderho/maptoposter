@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
     from maptoposter.layers import LayersConfig
-    from maptoposter.render.roads import RoadRender, RoadTwins
+    from maptoposter.road_classes import RoadRender, RoadTwins
     from maptoposter.terrain import TerrainGrid
 
 

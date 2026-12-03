@@ -5,6 +5,8 @@ directory (copies, not symlinks, of themes/fonts/layers.json) with its own
 CACHE_DIR, so nothing under the repository is read-modify-written.
 """
 
+import hashlib
+import importlib.util
 import json
 import os
 import pickle
@@ -547,6 +549,187 @@ def test_warm_render_does_not_import_cold_path_modules(env: _Env, capsys: pytest
     assert "✓ Done! Poster saved as" in result.stdout
     modules = set(json.loads(result.stdout.splitlines()[-1]))
     assert sorted(modules & COLD_PATH_MODULES) == []
+
+
+# --- Capture cache: a warm run with no matplotlib import ----------------------------
+
+# Modules a run from the capture cache must not import (the capture code and
+# what it needs), on top of COLD_PATH_MODULES.
+CAPTURE_MODULES = frozenset({
+    "matplotlib", "maptoposter.render.poster", "maptoposter.render.native_poster", "maptoposter.prepare",
+    "maptoposter.bundle", "PIL",
+})
+
+
+def _warm_subprocess(env: _Env, *args: str, extra_env: dict[str, str] | None = None) -> tuple[str, set[str]]:
+    """Run the CLI in a fresh process (WARM_RUN); its stdout and loaded modules."""
+    result = subprocess.run(
+        [sys.executable, "-c", WARM_RUN, str(REPO_ROOT / "create_map_poster.py"), *args],
+        cwd=env.work,
+        env={**os.environ, "CACHE_DIR": str(env.cache), **(extra_env or {})},
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout, set(json.loads(result.stdout.splitlines()[-1]))
+
+
+def _posters(env: _Env) -> dict[str, str]:
+    """SHA-256 of each poster by file name (timestamp as TS); the posters are removed."""
+    posters = {}
+    for path in sorted((env.work / "posters").glob("*.png")):
+        posters[TIMESTAMP.sub("TS", path.name)] = hashlib.sha256(path.read_bytes()).hexdigest()
+        path.unlink()
+    return posters
+
+
+def _captures(env: _Env) -> list[Path]:
+    return sorted((env.cache / "captures").glob("*.mtpc"))
+
+
+# Captures are only made by the native renderer (the extension is optional).
+needs_native = pytest.mark.skipif(
+    importlib.util.find_spec("maptoposter_native") is None, reason="the maptoposter_native extension is not installed"
+)
+
+
+@pytest.fixture
+def fresh_memo(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No prepared bundle of another test in parallel's per-process memo (same key, another file: another capture key)."""
+    from maptoposter import parallel
+
+    monkeypatch.setattr(parallel, "_PREPARED_CACHE_MEMO", {})
+
+
+@needs_native
+@pytest.mark.parametrize("all_themes", [False, True], ids=["one-theme", "all-themes"])
+@pytest.mark.usefixtures("fresh_memo")
+def test_warm_run_from_captures_imports_no_matplotlib(
+    env: _Env, capsys: pytest.CaptureFixture[str], all_themes: bool
+) -> None:
+    """Every capture cached: a fresh process renders with no matplotlib import, the same bytes as the run that captured and as matplotlib."""
+    env.cache_coordinates()
+    env.fake_osm()
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "-W", "1", "-H", "1", *(("--all-themes",) if all_themes else ()))
+    assert env.run(*args) == 0  # builds the prepared bundle and captures each poster
+    first = _posters(env)
+    capsys.readouterr()
+    assert len(_captures(env)) == len(first) == (len(list((env.work / "themes").glob("*.json"))) if all_themes else 1)
+
+    out, modules = _warm_subprocess(env, *args)
+
+    # tqdm: the --all-themes progress bar, as without the capture cache.
+    assert sorted(modules & (COLD_PATH_MODULES | CAPTURE_MODULES) - ({"tqdm"} if all_themes else set())) == []
+    assert "✓ Using cached prepared render data" in out
+    assert out.count("✓ Done! Poster saved as") == len(first)
+    assert _posters(env) == first
+    _warm_subprocess(env, *args, extra_env={"MAPTOPOSTER_NATIVE_RENDER": "0"})
+    assert _posters(env) == first, "same bytes as matplotlib"
+
+
+@pytest.mark.usefixtures("fresh_memo")
+def test_warm_run_stdout_is_that_of_a_run_without_the_capture_cache(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    env.cache_coordinates()
+    env.fake_osm()
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-W", "1", "-H", "1", "--all-themes")
+    assert env.run(*args) == 0
+    capsys.readouterr()
+    outputs = {}
+    for name, value in (("cache", None), ("no-cache", "0")):
+        if value is None:
+            env.monkeypatch.delenv("MAPTOPOSTER_CAPTURE_CACHE", raising=False)
+        else:
+            env.monkeypatch.setenv("MAPTOPOSTER_CAPTURE_CACHE", value)
+        assert env.run(*args) == 0
+        captured = capsys.readouterr()
+        outputs[name] = sorted(TIMESTAMP.sub("TS", captured.out).splitlines())
+    assert outputs["cache"] == outputs["no-cache"]
+
+
+@needs_native
+@pytest.mark.usefixtures("fresh_memo")
+def test_warm_run_with_one_capture_missing_renders_the_rest_from_the_cache(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    """One miss and no capture template: the run imports matplotlib, captures that theme again and renders the others from their captures."""
+    env.cache_coordinates()
+    env.fake_osm()
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-W", "1", "-H", "1", "--all-themes")
+    assert env.run(*args) == 0
+    first = _posters(env)
+    files = {path: path.read_bytes() for path in _captures(env)}
+    removed = next(iter(files))
+    removed.unlink()
+    shutil.rmtree(env.cache / "capture_templates")
+
+    _, modules = _warm_subprocess(env, *args)
+
+    assert "matplotlib" in modules
+    assert _posters(env) == first
+    assert {path: path.read_bytes() for path in _captures(env)} == files, "the missing capture is written again"
+    capsys.readouterr()
+
+
+@needs_native
+@pytest.mark.usefixtures("fresh_memo")
+def test_captures_missing_with_a_template_render_with_no_matplotlib(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    """
+    No capture cached, the template of the map kept: a fresh process derives every capture (the same bytes) with no
+    matplotlib import, and renders the posters of the capturing run, which are those of matplotlib.
+    """
+    env.cache_coordinates()
+    env.fake_osm()
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-W", "1", "-H", "1", "--all-themes")
+    assert env.run(*args) == 0
+    first = _posters(env)
+    files = {path: path.read_bytes() for path in _captures(env)}
+    capsys.readouterr()
+    assert len(list((env.cache / "capture_templates").glob("*.mtpt"))) == 1, "all themes have the same keys: one template"
+    for path in files:
+        path.unlink()
+
+    out, modules = _warm_subprocess(env, *args)
+
+    assert sorted(modules & (COLD_PATH_MODULES | CAPTURE_MODULES) - {"tqdm"}) == []
+    assert out.count("✓ Done! Poster saved as") == len(first)
+    assert _posters(env) == first
+    assert {path: path.read_bytes() for path in _captures(env)} == files, "each derived capture is the captured one"
+    _warm_subprocess(env, *args, extra_env={"MAPTOPOSTER_NATIVE_RENDER": "0", "MAPTOPOSTER_CAPTURE_CACHE": "0"})
+    assert _posters(env) == first, "same bytes as matplotlib"
+
+
+@needs_native
+def test_a_failed_render_from_a_cached_capture_falls_back_to_matplotlib(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    from maptoposter.render import capture_cache
+
+    env.cache_coordinates()
+    env.fake_osm()
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "-W", "1", "-H", "1")
+    assert env.run(*args) == 0
+    first = _posters(env)
+    capsys.readouterr()
+
+    def failing(*_args: object) -> None:
+        raise RuntimeError("renderer exploded")
+
+    env.monkeypatch.setattr(capture_cache, "render_function", lambda: failing)
+    assert env.run(*args) == 0
+    out = capsys.readouterr().out
+    assert "⚠ Native render failed (RuntimeError: renderer exploded); drawing with matplotlib" in out
+    assert "✓ Done! Poster saved as" in out
+    assert _posters(env) == first
+
+
+def test_capture_cache_off_writes_no_capture(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    env.cache_coordinates()
+    env.fake_osm()
+    env.monkeypatch.setenv("MAPTOPOSTER_CAPTURE_CACHE", "0")
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "-W", "1", "-H", "1")
+    assert env.run(*args) == 0
+    assert env.run(*args) == 0
+    capsys.readouterr()
+    assert not (env.cache / "captures").exists()
+    assert not (env.cache / "capture_templates").exists()
 
 
 # --- --topo (synthetic elevation tiles; no network) ---

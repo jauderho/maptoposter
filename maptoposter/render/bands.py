@@ -24,11 +24,23 @@ BANDS_MAX_THREADS = 8
 _executor: ThreadPoolExecutor | None = None
 
 
+def thread_count() -> int:
+    """
+    Threads for parallel work in this process: the CPUs, at most BANDS_MAX_THREADS.
+
+    1 in a child process (an --all-themes process-pool worker): the process
+    pool already uses every core.
+    """
+    if multiprocessing.parent_process() is not None:
+        return 1
+    return min(os.process_cpu_count() or 1, BANDS_MAX_THREADS)
+
+
 def _thread_pool() -> ThreadPoolExecutor:
     """The shared thread pool, created on first use."""
     global _executor
     if _executor is None:
-        workers = min(os.process_cpu_count() or 1, BANDS_MAX_THREADS)
+        workers = thread_count()
         _executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="maptoposter-bands")
     return _executor
 

@@ -36,6 +36,15 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Slightly more aggressive path simplification than the 0.111 default. Measured
+# effect on this project's output: RMSE 0.0 vs default (0 pixels differ) and a
+# small (~2%, within run-to-run noise here) warm single-theme render time win.
+# Set here, at import: _paths copies it into each Path, so it must be set
+# before a bundle loads, and every render imports this module (render.poster
+# through maptoposter.prepare, spawned --all-themes workers through
+# maptoposter.parallel).
+mpl.rcParams["path.simplify_threshold"] = 1.0
+
 MAGIC: Final = b"MTPBNDL\0"
 FORMAT_VERSION: Final = 1
 ALIGN: Final = 64
@@ -398,7 +407,7 @@ def bundle_to_prepared(arrays: dict[str, np.ndarray], meta: object) -> PreparedD
 
 
 def read_bundle(path: Path) -> PreparedData:
-    """Map a bundle file and rebuild PreparedData; arrays are read-only views of the mapping."""
+    """Map a bundle file and rebuild PreparedData (with its bundle_path); arrays are read-only views of the mapping."""
     with path.open("rb") as f:
         size = path.stat().st_size
         if size < HEADER_SIZE:
@@ -416,6 +425,7 @@ def read_bundle(path: Path) -> PreparedData:
         arrays = {}
         buf.close()
         raise
+    prepared["bundle_path"] = str(path)
     return prepared
 
 
@@ -439,10 +449,12 @@ def load_prepared(key: str) -> PreparedData | None:
     return prepared
 
 
-def store_prepared(key: str, prepared: PreparedData) -> None:
-    """Write the prepared bundle of a cache key atomically. Raises CacheError on failure."""
+def store_prepared(key: str, prepared: PreparedData) -> str:
+    """Write the prepared bundle of a cache key atomically; returns the file path. Raises CacheError on failure."""
+    path = _prepared_path(key)
     try:
         arrays, meta = bundle_arrays(prepared)
-        _atomic_write(Path(_prepared_path(key)), lambda f: write_bundle(f, arrays, meta))
+        _atomic_write(Path(path), lambda f: write_bundle(f, arrays, meta))
     except (BundleError, OSError, ValueError, TypeError) as e:
         raise CacheError(f"Cache write failed: {e}") from e
+    return path

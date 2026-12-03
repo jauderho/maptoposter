@@ -5,7 +5,23 @@ the base road widths.
 ROAD_CLASSES is the code order of PreparedData["road_classes"] (an index into
 it), so its order is part of the prepared cache format. A leaf module: the
 fetch (street network merge rank), prepare and render code all use it.
+
+Also the --road-render and --road-twins modes (render.roads draws them): the
+cli reads them with no matplotlib import.
 """
+
+from typing import Literal
+
+# --road-render modes. "separate": one LineCollection with one path per edge,
+# in edge order (classes interleaved). "combined": one compound path per road
+# class (see render.roads._combined_road_paths); faster, but not pixel-identical.
+type RoadRender = Literal["separate", "combined"]
+ROAD_RENDER_MODES: tuple[RoadRender, ...] = ("separate", "combined")
+# --road-twins modes. The street network has one edge per direction of a
+# two-way street (u->v and v->u, same coordinates reversed). "keep" draws both;
+# "drop" draws the first of each pair only (see prepare._road_twin_flags).
+type RoadTwins = Literal["keep", "drop"]
+ROAD_TWIN_MODES: tuple[RoadTwins, ...] = ("keep", "drop")
 
 # Road classification hierarchy shared by width + color assignment.
 # Order matters and mirrors the original get_edge_colors_by_type/get_edge_widths_by_type.

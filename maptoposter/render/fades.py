@@ -6,6 +6,7 @@ and of the --topo hillshade (render.terrain) use.
 
 import math
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, override
 
 import matplotlib.colors as mcolors
@@ -54,6 +55,42 @@ FADE_MIN_FAST_WIDTH = 4 * FADE_STRIP_WIDTH
 FADE_BAND_ROWS = 64
 
 
+@dataclass(frozen=True, slots=True)
+class FadeBlend:
+    """
+    What a _FadeImage blends on an Agg canvas (the fast path), in pixels, y down.
+
+    The region [x0, x1) x [y0, y1) is opaque. Each pixel takes its straight-alpha
+    source RGBA from its edge block if its column is in one (left: columns
+    [left_x, left_x + left.shape[1]), right likewise), else from its row
+    (rows[y - y0]); _agg_over is the blend. The columns [inner_x0, inner_x1)
+    are the ones between the edge blocks.
+    """
+
+    x0: int
+    y0: int
+    x1: int
+    y1: int
+    rows: NDArray[np.uint8]  # (y1 - y0, 4)
+    inner_x0: int
+    inner_x1: int
+    left_x: int
+    left: NDArray[np.uint8]  # (y1 - y0, columns, 4)
+    right_x: int
+    right: NDArray[np.uint8]  # (y1 - y0, columns, 4)
+
+
+class FadeRecorder:
+    """
+    An Agg renderer that records fades instead of blending them (render.native_poster).
+
+    A _FadeImage drawn on it hands its FadeBlend to record_fade; it never touches the pixel buffer.
+    """
+
+    def record_fade(self, fade: FadeBlend) -> None:
+        raise NotImplementedError
+
+
 class _FadeImage(AxesImage):
     """
     A gradient fade (create_gradient_fade): one color and one alpha per pixel row.
@@ -75,13 +112,15 @@ class _FadeImage(AxesImage):
             return
         super().draw(renderer)
 
-    def _draw_agg(self, renderer: RendererAgg) -> bool:
-        """Blend into the Agg buffer. False if the plain drawing must be used instead."""
+    def _agg_fade(self, width: int, height: int) -> FadeBlend | bool:
+        """
+        What the fast path blends on a width x height Agg canvas (FadeBlend).
+
+        True if it blends nothing, False if the plain drawing must be used instead.
+        """
         clip = self.get_clip_box()
         if clip is None or not self.get_clip_on() or self.get_clip_path() is not None or self.get_alpha() is not None:
             return False
-        buf = _agg_buffer(renderer)
-        height, width = buf.shape[:2]
         left, right, bottom, top = self.get_extent()
         in_bbox = Bbox(np.array([[left, bottom], [right, top]]))
         out_bbox = TransformedBbox(in_bbox, self.get_transform())
@@ -112,22 +151,42 @@ class _FadeImage(AxesImage):
         y1 = min(image_top + centre.shape[0], math.floor(height - clip.y0 + 0.5) + 1, height)
         if x1 <= x0 or y1 <= y0:
             return True
+        rows = slice(y0 - image_top, y1 - image_top)
+        # The edge columns inside [x0, x1): (first column, pixels) of each edge.
+        edges: list[tuple[int, NDArray[np.uint8]]] = []
+        for edge_x, edge in ((image_x0, left_strip[:, :FADE_EDGE_COLUMNS]),
+                             (image_x1 - FADE_EDGE_COLUMNS, right_strip[:, -FADE_EDGE_COLUMNS:])):
+            e0 = max(edge_x, x0)
+            e1 = max(min(edge_x + FADE_EDGE_COLUMNS, x1), e0)
+            edges.append((e0, edge[rows, e0 - edge_x:e1 - edge_x]))
+        (left_x, left_pixels), (right_x0, right_pixels) = edges
+        return FadeBlend(
+            x0=x0, y0=y0, x1=x1, y1=y1, rows=centre[rows, 0],
+            inner_x0=max(x0, image_x0 + FADE_EDGE_COLUMNS), inner_x1=min(x1, image_x1 - FADE_EDGE_COLUMNS),
+            left_x=left_x, left=left_pixels, right_x=right_x0, right=right_pixels,
+        )
+
+    def _draw_agg(self, renderer: RendererAgg) -> bool:
+        """Blend into the Agg buffer (or record, for a FadeRecorder). False if the plain drawing must be used instead."""
+        height, width = int(renderer.height), int(renderer.width)
+        fade = self._agg_fade(width, height)
+        if isinstance(fade, bool):
+            return fade
+        if isinstance(renderer, FadeRecorder):
+            renderer.record_fade(fade)
+            return True
+        buf = _agg_buffer(renderer)
+        y0, y1, x0, x1 = fade.y0, fade.y1, fade.x0, fade.x1
         if not (buf[y0:y1, x0:x1, 3] == 255).all():
             return False
-        rows = slice(y0 - image_top, y1 - image_top)
-        inner_x0 = image_x0 + FADE_EDGE_COLUMNS
-        inner_x1 = image_x1 - FADE_EDGE_COLUMNS
-        edges = ((image_x0, left_strip[:, :FADE_EDGE_COLUMNS]), (inner_x1, right_strip[:, -FADE_EDGE_COLUMNS:]))
-        for edge_x, edge in edges:
-            e0 = max(edge_x, x0)
-            e1 = min(edge_x + FADE_EDGE_COLUMNS, x1)
-            if e1 > e0:
-                pixels = edge[rows, e0 - edge_x:e1 - edge_x].astype(np.int32)
-                block = buf[y0:y1, e0:e1, :3]
+        for edge_x, edge in ((fade.left_x, fade.left), (fade.right_x, fade.right)):
+            if edge.shape[1]:
+                pixels = edge.astype(np.int32)
+                block = buf[y0:y1, edge_x:edge_x + edge.shape[1], :3]
                 block[...] = _agg_over(pixels[..., :3], pixels[..., 3:], block.astype(np.int32))
         # Between the edge columns: one lookup table per run of equal rows.
-        region = buf[y0:y1, max(x0, inner_x0):min(x1, inner_x1)]
-        src = centre[rows, 0]
+        region = buf[y0:y1, fade.inner_x0:fade.inner_x1]
+        src = fade.rows
         starts = np.flatnonzero(np.r_[True, (src[1:] != src[:-1]).any(axis=1)])
         pixel = np.arange(256, dtype=np.int32)[None, :, None]
         tables = _agg_over(src[starts, None, :3].astype(np.int32), src[starts, None, 3:].astype(np.int32), pixel).astype(np.uint8)

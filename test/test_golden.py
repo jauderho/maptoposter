@@ -53,7 +53,7 @@ from maptoposter import layers as layers_lib
 from maptoposter import themes as theme_lib
 from maptoposter.fetch import osm, street_network
 from maptoposter.options import RenderOptions
-from maptoposter.render import poster, roads
+from maptoposter.render import poster
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
@@ -113,7 +113,7 @@ def _built_streets() -> street_network.StreetNetwork:
 
 
 # Golden file suffix -> road options (None: render_poster defaults).
-ROAD_OPTIONS: dict[str, tuple[roads.RoadRender, roads.RoadTwins] | None] = {"": ("separate", "keep"), "_default": None}
+ROAD_OPTIONS: dict[str, tuple[road_classes.RoadRender, road_classes.RoadTwins] | None] = {"": ("separate", "keep"), "_default": None}
 
 
 @pytest.mark.parametrize("suffix", ROAD_OPTIONS, ids=["separate-keep", "default"])
