@@ -7,14 +7,14 @@ name (is_latin_script).
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-# --topo only: the elevation data credit.
-lazy from maptoposter import terrain
-
 from matplotlib.axes import Axes
 from matplotlib.font_manager import FontProperties
 
 from maptoposter.fonts import load_fonts
 from maptoposter.themes import Theme
+
+# --topo only: the elevation data credit.
+lazy from maptoposter import terrain
 
 if TYPE_CHECKING:
     # Only used for type hints.

@@ -5,12 +5,11 @@
 import logging
 from typing import Any
 
-lazy from pyproj import Transformer
-
 import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.collections import LineCollection
 from numpy.typing import NDArray
+lazy from pyproj import Transformer
 
 from maptoposter.themes import Theme
 

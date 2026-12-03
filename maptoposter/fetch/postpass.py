@@ -87,9 +87,6 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final, cast
 
-from maptoposter.fetch import overpass as overpass_fallback
-lazy from maptoposter.fetch import street_network
-
 lazy import geopandas as gpd
 lazy import requests
 lazy import shapely
@@ -99,6 +96,9 @@ lazy from osmnx import settings as ox_settings
 lazy from osmnx import utils_geo as ox_utils_geo
 lazy from osmnx._errors import InsufficientResponseError
 lazy from shapely.geometry import shape
+
+from maptoposter.fetch import overpass as overpass_fallback
+lazy from maptoposter.fetch import street_network
 
 if TYPE_CHECKING:
     from geopandas import GeoDataFrame
@@ -320,7 +320,7 @@ class Client:
 
     url: str
     # A string: dataclass reads the annotations, and requests is a lazy import.
-    post: "Callable[..., requests.Response] | None" = None
+    post: "Callable[..., requests.Response] | None" = None  # noqa: UP037 - see the comment above
     sleep: Callable[[float], None] = _default_sleep
     wall: Callable[[], datetime] = field(default=lambda: datetime.now(UTC))
     failures: int = 0

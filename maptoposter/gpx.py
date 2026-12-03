@@ -7,11 +7,10 @@ PEP 810 lazy import: a run without --gpx does not import it here.
 
 import math
 from pathlib import Path
+lazy import xml.etree.ElementTree as ET
 
 import numpy as np
 from numpy.typing import NDArray
-
-lazy import xml.etree.ElementTree as ET
 
 # --gpx: namespaces of GPX 1.1 and 1.0; "" is a file without a namespace.
 GPX_NAMESPACES = frozenset({"http://www.topografix.com/GPX/1/1", "http://www.topografix.com/GPX/1/0", ""})

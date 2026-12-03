@@ -40,9 +40,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from maptoposter import cache as pickle_cache  # noqa: E402
-from maptoposter import config  # noqa: E402
-from maptoposter.fetch import street_network  # noqa: E402
+from maptoposter import cache as pickle_cache
+from maptoposter import config
+from maptoposter.fetch import street_network
 
 STREET_FIXTURE = REPO_ROOT / "test" / "street_fixture.py"
 VENICE_POINT: tuple[float, float] = (45.4371908, 12.3345898)

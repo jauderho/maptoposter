@@ -16,9 +16,8 @@ lazy import geopandas as gpd
 lazy import requests
 lazy from shapely.geometry import box
 
-lazy from maptoposter.fetch.shapefile import read_polygons_bbox
-
 from maptoposter import config
+lazy from maptoposter.fetch.shapefile import read_polygons_bbox
 
 if TYPE_CHECKING:
     from geopandas import GeoDataFrame

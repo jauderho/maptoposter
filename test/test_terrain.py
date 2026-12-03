@@ -26,10 +26,9 @@ from pyproj import Transformer
 from terrain_fixture import seed_tiles, tile_png, world_pixel
 
 from maptoposter import layers as layers_lib
-from maptoposter.options import RenderOptions
-from maptoposter import prepare
-from maptoposter import terrain
+from maptoposter import prepare, terrain
 from maptoposter import themes as theme_lib
+from maptoposter.options import RenderOptions
 from maptoposter.render import bands as render_bands
 from maptoposter.render import png as render_png
 from maptoposter.render import poster

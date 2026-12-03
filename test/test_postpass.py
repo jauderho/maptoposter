@@ -5,6 +5,7 @@ Postpass 0.2 builds them (ST_AsGeoJSON(t.*) per row: the geometry, every
 other column under "properties").
 """
 
+import itertools
 import json
 import re
 import threading
@@ -24,15 +25,18 @@ from osmnx import _overpass
 from osmnx._errors import InsufficientResponseError
 from requests.structures import CaseInsensitiveDict
 from shapely.geometry import box
-from street_fixture import VENICE_DIST, VENICE_POINT, install_fake_download, load_venice_overpass
+from street_fixture import (
+    VENICE_DIST,
+    VENICE_POINT,
+    install_fake_download,
+    load_venice_overpass,
+)
 
 from maptoposter import cache as pickle_cache
-from maptoposter import config
+from maptoposter import config, road_classes
 from maptoposter import layers as layers_lib
-from maptoposter import road_classes
-from maptoposter.fetch import osm
+from maptoposter.fetch import osm, postpass
 from maptoposter.fetch import overpass as overpass_fallback
-from maptoposter.fetch import postpass
 from maptoposter.fetch import street_network as sn
 
 WALL = datetime(2026, 11, 29, 12, 0, 0, tzinfo=UTC)
@@ -322,7 +326,7 @@ def _located(rows: list[Json]) -> dict[int, tuple[float, float]]:
 
 
 def _segments(points: list[tuple[float, float]]) -> set[frozenset[tuple[float, float]]]:
-    return {frozenset(pair) for pair in zip(points, points[1:]) if pair[0] != pair[1]}
+    return {frozenset(pair) for pair in itertools.pairwise(points) if pair[0] != pair[1]}
 
 
 def test_coincident_unshared_nodes_collapse_onto_the_earlier_point(caplog: pytest.LogCaptureFixture) -> None:

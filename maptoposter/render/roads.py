@@ -3,6 +3,7 @@ Road artists: the --road-render and --road-twins modes, the road class colors
 and the road layer (one compound path per road class, or one path per edge).
 """
 
+import itertools
 import logging
 from typing import Literal
 
@@ -15,7 +16,7 @@ from matplotlib.path import Path as MplPath
 from numpy.typing import NDArray
 
 from maptoposter.prepare import PreparedData
-from maptoposter.road_classes import ROAD_CLASSES, _BASE_ROAD_WIDTHS
+from maptoposter.road_classes import _BASE_ROAD_WIDTHS, ROAD_CLASSES
 from maptoposter.themes import Theme
 
 logger = logging.getLogger(__name__)
@@ -74,7 +75,7 @@ def _road_segments(prepared: PreparedData, edges: NDArray[np.intp] | None = None
     coords = prepared["road_coords"]
     bounds = prepared["road_offsets"].tolist()
     if edges is None:
-        return [coords[a:b] for a, b in zip(bounds[:-1], bounds[1:])]
+        return [coords[a:b] for a, b in itertools.pairwise(bounds)]
     return [coords[bounds[i]:bounds[i + 1]] for i in edges.tolist()]
 
 

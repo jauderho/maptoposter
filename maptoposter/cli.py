@@ -132,31 +132,20 @@ import math
 import sys
 import time
 import traceback
+from collections.abc import Callable, Sequence
+from collections.abc import Set as AbstractSet
 from concurrent.futures import as_completed
 from datetime import datetime
 from pathlib import Path
-from collections.abc import Callable, Sequence, Set as AbstractSet
 from typing import TYPE_CHECKING, cast
+
+import matplotlib
 
 # Heavy third-party modules: PEP 810 lazy imports. Each name is imported on its
 # first use, never at module import. The warm path (cached prepared bundle ->
 # render_poster) uses none of them. Transformer: --format stl with --gpx only.
 # Never use these names at module level: that would import them eagerly.
 lazy from pyproj import Transformer
-# Also lazy: modules that only the fetch/build path uses. tqdm and
-# ProcessPoolExecutor are imported in main(), where --all-themes uses them.
-# --ocean only.
-lazy from maptoposter.fetch.ocean import WATER_POLYGONS_ZIP_NAME
-# --topo and --format stl only: elevation tiles.
-lazy from maptoposter import terrain
-# --format stl only: the 3D-printable terrain model.
-lazy from maptoposter import model3d
-# Geocoding, unless --latitude/--longitude are given.
-lazy from maptoposter.geocode import get_coordinates
-# --gpx only.
-lazy from maptoposter.gpx import GpxError, load_gpx
-# --all-themes only: the process-pool worker.
-lazy from maptoposter.parallel import _render_worker
 
 from maptoposter import config
 from maptoposter.cache import (
@@ -175,22 +164,44 @@ from maptoposter.log import _init_worker_logging, configure_logging
 from maptoposter.options import RenderOptions
 from maptoposter.prepare import PreparedData, prepare_render_data
 from maptoposter.render.poster import get_crop_limits, render_poster
-from maptoposter.render.roads import ROAD_RENDER_MODES, ROAD_TWIN_MODES, RoadRender, RoadTwins, _combined_road_paths
+from maptoposter.render.roads import (
+    ROAD_RENDER_MODES,
+    ROAD_TWIN_MODES,
+    RoadRender,
+    RoadTwins,
+    _combined_road_paths,
+)
 from maptoposter.themes import get_available_themes, list_themes, load_theme
 
-import matplotlib
+# --topo and --format stl only: elevation tiles.
+# --format stl only: the 3D-printable terrain model.
+lazy from maptoposter import model3d, terrain
 
-matplotlib.use("Agg")  # noqa: E402 - must be set before importing pyplot; also needed by spawned workers
+# Also lazy: modules that only the fetch/build path uses. tqdm and
+# ProcessPoolExecutor are imported in main(), where --all-themes uses them.
+# --ocean only.
+lazy from maptoposter.fetch.ocean import WATER_POLYGONS_ZIP_NAME
 
-import numpy as np  # noqa: E402
-from numpy.typing import NDArray  # noqa: E402
-from lat_lon_parser import parse  # noqa: E402
-from matplotlib.figure import Figure  # noqa: E402
+# Geocoding, unless --latitude/--longitude are given.
+lazy from maptoposter.geocode import get_coordinates
 
-from maptoposter import fonts as font_management  # noqa: E402
-from maptoposter.fetch import overpass as overpass_fallback  # noqa: E402
-from maptoposter.fetch import postpass  # noqa: E402
-from maptoposter.fonts import load_fonts  # noqa: E402
+# --gpx only.
+lazy from maptoposter.gpx import GpxError, load_gpx
+
+# --all-themes only: the process-pool worker.
+lazy from maptoposter.parallel import _render_worker
+
+matplotlib.use("Agg")  # Before importing pyplot; also needed by spawned workers.
+
+import numpy as np
+from lat_lon_parser import parse
+from matplotlib.figure import Figure
+from numpy.typing import NDArray
+
+from maptoposter import fonts as font_management
+from maptoposter.fetch import overpass as overpass_fallback
+from maptoposter.fetch import postpass
+from maptoposter.fonts import load_fonts
 
 if TYPE_CHECKING:
     # Only used for type hints.
@@ -1089,7 +1100,7 @@ Examples:
         print("✓ Poster generation complete!")
         print("=" * 50)
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - top level: report any error and exit 1
         logger.error("\n✗ Error: %s", e)
         traceback.print_exc()
         sys.exit(1)

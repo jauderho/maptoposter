@@ -16,20 +16,17 @@ import geopandas as gpd
 import networkx as nx
 import numpy as np
 import osmnx as ox
-from osmnx import _overpass
 import pytest
+from osmnx import _overpass
 from osmnx._errors import InsufficientResponseError
 from shapely.geometry import Point
 from street_fixture import install_fake_download
 
 from maptoposter import cache as pickle_cache
-from maptoposter import config
+from maptoposter import config, prepare, road_classes
 from maptoposter import layers as layers_lib
-from maptoposter import prepare
-from maptoposter import road_classes
 from maptoposter import themes as theme_lib
-from maptoposter.fetch import osm
-from maptoposter.fetch import street_network
+from maptoposter.fetch import osm, street_network
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GRAPH_FIXTURE = REPO_ROOT / "test" / "fixtures" / "venice" / "graph.graphml.gz"

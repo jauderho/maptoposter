@@ -167,7 +167,7 @@ def download_google_font(font_family: str, weights: list[int] | None = None) -> 
                             os.replace(tmp_path, font_path)
                         finally:
                             tmp_path.unlink(missing_ok=True)
-                    except Exception as e:
+                    except Exception as e:  # noqa: BLE001 - a failed weight is skipped
                         logger.warning("  ⚠ Failed to download %s: %s", weight_key, e)
                         continue
                 else:
@@ -177,7 +177,7 @@ def download_google_font(font_family: str, weights: list[int] | None = None) -> 
 
         return _fill_missing_weights(font_files) if font_files else None
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - any download error falls back to the bundled fonts
         logger.warning("⚠ Error downloading Google Font '%s': %s", font_family, e)
         return None
 
@@ -187,7 +187,7 @@ def _fill_missing_weights(font_files: dict[str, str]) -> dict[str, str]:
     # Ensure we have at least regular weight
     if "regular" not in font_files and font_files:
         # Use first available as regular
-        font_files["regular"] = list(font_files.values())[0]
+        font_files["regular"] = next(iter(font_files.values()))
         logger.info("  Using %s weight as regular", next(iter(font_files)))
 
     # If we don't have all three weights, duplicate available ones
@@ -228,7 +228,7 @@ def load_fonts(font_family: str | None = None) -> dict[str, str] | None:
     }
 
     # Verify fonts exist
-    for _weight, path in fonts.items():
+    for path in fonts.values():
         if not Path(path).exists():
             logger.warning("⚠ Font not found: %s", path)
             return None

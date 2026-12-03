@@ -52,10 +52,9 @@ from typing import TYPE_CHECKING, Final, cast
 
 import numpy as np
 from numpy.typing import NDArray
-
 lazy import osmnx as ox
-lazy from osmnx import _overpass as ox_overpass
 lazy import shapely
+lazy from osmnx import _overpass as ox_overpass
 lazy from shapely.geometry import LineString, MultiPolygon
 lazy from shapely.ops import split
 

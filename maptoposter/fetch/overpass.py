@@ -107,14 +107,14 @@ from pathlib import Path
 from typing import Final
 from urllib.parse import urlsplit
 
-lazy from maptoposter.fetch import street_network
-
 lazy import msgspec
 lazy import requests
 lazy from osmnx import _http as ox_http
 lazy from osmnx import _overpass as ox_overpass
 lazy from osmnx import settings as ox_settings
 lazy from osmnx import utils as ox_utils
+
+lazy from maptoposter.fetch import street_network
 
 logger = logging.getLogger(__name__)
 
@@ -981,10 +981,10 @@ def installed(config: FallbackConfig | None = None, runtime: Runtime | None = No
         fallback = OverpassFallback(config or FallbackConfig.from_environment(ox_settings.overpass_url), runtime or Runtime())
         original = ox_overpass._overpass_request
         # setattr: the type checkers type the attribute as that one function.
-        setattr(ox_overpass, "_overpass_request", fallback.request)
+        setattr(ox_overpass, "_overpass_request", fallback.request)  # noqa: B010 - patches a private osmnx function of another type
         try:
             yield fallback
         finally:
-            setattr(ox_overpass, "_overpass_request", original)
+            setattr(ox_overpass, "_overpass_request", original)  # noqa: B010 - restores the private osmnx function
     finally:
         ox_settings.overpass_url = old_url

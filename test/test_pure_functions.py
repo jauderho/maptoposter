@@ -24,19 +24,13 @@ from pyproj import Transformer
 from shapely.geometry import LineString, box
 
 from maptoposter import cache as pickle_cache
-from maptoposter import cli
-from maptoposter import config
+from maptoposter import cli, config, prepare, road_classes
 from maptoposter import layers as layers_lib
-from maptoposter.options import RenderOptions
-from maptoposter import prepare
-from maptoposter import road_classes
 from maptoposter import themes as theme_lib
 from maptoposter.fetch import ocean
-from maptoposter.render import bands
-from maptoposter.render import fades
+from maptoposter.options import RenderOptions
+from maptoposter.render import bands, fades, poster, roads
 from maptoposter.render import png as render_png
-from maptoposter.render import poster
-from maptoposter.render import roads
 from maptoposter.render import text as render_text
 
 ROAD_CLASSES = ("motorway", "primary", "secondary", "tertiary", "residential", "default")
@@ -145,7 +139,7 @@ def test_layers_hash_repo_layers_json_is_pinned() -> None:
 
 def test_ocean_bbox_equator_deltas() -> None:
     dist = 5000.0
-    minx, miny, maxx, maxy = ocean._ocean_bbox((0.0, 0.0), dist)
+    _minx, _miny, maxx, maxy = ocean._ocean_bbox((0.0, 0.0), dist)
     expected = dist / 111320 * 1.2
     assert maxx == pytest.approx(expected)
     assert maxy == pytest.approx(expected)

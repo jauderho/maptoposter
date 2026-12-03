@@ -9,9 +9,7 @@ import pytest
 from matplotlib.path import Path as MplPath
 from numpy.typing import NDArray
 
-from maptoposter import model3d
-from maptoposter import road_classes
-from maptoposter import terrain
+from maptoposter import model3d, road_classes, terrain
 
 
 def _directed_edges(faces: NDArray[np.intp]) -> list[tuple[int, int]]:
@@ -235,7 +233,7 @@ def test_failed_stl_write_leaves_no_file(tmp_path: Path, monkeypatch: pytest.Mon
 
 def test_build_model_end_to_end(tmp_path: Path) -> None:
     model = model3d.model_grid((0.0, 1000.0), (0.0, 500.0), 40.0, 0.5)
-    gx, gy = np.meshgrid(model.x, model.y)
+    gx, _gy = np.meshgrid(model.x, model.y)
     elevation = 50.0 * gx / 1000.0
     road = MplPath(np.array([[0.0, 250.0], [1000.0, 250.0]]))
     river = MplPath(np.array([[400.0, 0.0], [600.0, 0.0], [600.0, 500.0], [400.0, 500.0], [400.0, 0.0]]), closed=True)
