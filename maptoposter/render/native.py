@@ -8,7 +8,6 @@ through native_module.
 
 import os
 from types import ModuleType
-
 lazy import importlib
 
 # Set to "0" to use the Python code when the native extension is installed.

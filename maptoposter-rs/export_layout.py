@@ -91,7 +91,7 @@ def main() -> int:
         written.bundle, written.layout = bundle_path, layout
 
     # The one hook: the native render (and its eligibility check) see this stand-in.
-    setattr(native_poster, "_native_render_poster_png", lambda: write_instead_of_render)
+    setattr(native_poster, "_native_render_poster_png", lambda: write_instead_of_render)  # noqa: B010 - replaces a module function with a stub of another type
     sys.argv = ["maptoposter", *cli_args]
     try:
         cli.main()

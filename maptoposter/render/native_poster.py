@@ -383,7 +383,7 @@ class _CaptureRenderer(RendererAgg, FadeRecorder, HillshadeRecorder):
         self.width, self.height = width, height
         self.bbox.set_points(np.array([[0.0, 0.0], [float(width), float(height)]]))
         self._renderer = _CaptureAgg(self)
-        update_methods: Callable[[], None] = getattr(self, "_update_methods")
+        update_methods: Callable[[], None] = getattr(self, "_update_methods")  # noqa: B009 - private matplotlib method, not in the stubs
         update_methods()
         self._native = native
         self._canvas = (width, height)

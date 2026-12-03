@@ -22,7 +22,11 @@ lazy from pyproj import Transformer
 from maptoposter.options import RenderOptions
 from maptoposter.prepare import PreparedData
 from maptoposter.render import native_poster, png
-from maptoposter.render.areas import _add_line_artists, _add_polygon_artists, _fill_line_segments
+from maptoposter.render.areas import (
+    _add_line_artists,
+    _add_polygon_artists,
+    _fill_line_segments,
+)
 from maptoposter.render.fades import _add_fade_artists
 from maptoposter.render.roads import (
     _add_road_artists,

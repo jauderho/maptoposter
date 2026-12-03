@@ -161,7 +161,7 @@ def _fake_extension(monkeypatch: pytest.MonkeyPatch, render: object | None) -> N
     """native_module() returns a module whose render_poster_png is render (absent if None)."""
     module = ModuleType("maptoposter_native")
     if render is not None:
-        setattr(module, "render_poster_png", render)
+        setattr(module, "render_poster_png", render)  # noqa: B010 - ModuleType has no such attribute for the type checkers
     monkeypatch.setattr(native_poster, "native_module", lambda: module)
 
 
@@ -718,7 +718,7 @@ def _worker_render(cache_dir: str, theme: Theme, key: str, out: str, options: Re
         used.append(save_png(*args))
         return used[-1]
 
-    setattr(native_poster, "save_png", spy)
+    setattr(native_poster, "save_png", spy)  # noqa: B010 - a spy of another signature
     parallel._render_worker(theme, key, out, options)
     return used == [True], native_poster.render_threads()
 
@@ -1057,7 +1057,7 @@ def test_private_matplotlib_api_is_as_the_capture_expects(venice: dict[str, Any]
     renderer = new_renderer(4, 4, 72)
     for name in ("draw_path", "draw_text_image", "draw_path_collection", "draw_markers", "draw_image"):
         assert callable(getattr(renderer._renderer, name)), name
-    update_methods: Callable[[], None] = getattr(renderer, "_update_methods")
+    update_methods: Callable[[], None] = getattr(renderer, "_update_methods")  # noqa: B009 - private matplotlib method, not in the stubs
     update_methods()
     assert renderer.draw_path_collection == renderer._renderer.draw_path_collection
     # The capture receives the glyphs of RendererAgg.draw_text and the paths of RendererAgg.draw_path.

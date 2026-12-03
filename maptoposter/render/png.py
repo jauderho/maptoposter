@@ -135,8 +135,8 @@ def _save_png_rgb(fig: Figure, output_file: str, facecolor: str, bbox: Bbox, dpi
         f.write(_png_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)))  # 8-bit RGB
         f.write(_png_chunk(b"tEXt", b"Software\0" + png_software()))
         f.write(_png_chunk(b"pHYs", struct.pack(">IIB", pixels_per_meter, pixels_per_meter, 1)))  # 1: per meter
-        for data in idat:  # One IDAT chunk per part of the zlib stream.
-            f.write(_png_chunk(b"IDAT", data))
+        # One IDAT chunk per part of the zlib stream.
+        f.writelines(_png_chunk(b"IDAT", data) for data in idat)
         f.write(_png_chunk(b"IEND", b""))
 
 
