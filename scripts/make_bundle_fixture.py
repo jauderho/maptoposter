@@ -35,7 +35,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from maptoposter import bundle
+from maptoposter import bundle  # noqa: E402, RUF100 - flake8 E402; ruff does not enable it
 
 if TYPE_CHECKING:
     from maptoposter.prepare import PreparedData
