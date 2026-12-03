@@ -132,7 +132,7 @@ class _FadeImage(AxesImage):
             return False
         # _make_image (matplotlib's resampling) has no type hints: bind it to a typed name before the call.
         make_image: Callable[[ArrayLike, Bbox, TransformedBbox, Bbox], tuple[NDArray[np.uint8] | None, float, float, object]]
-        make_image = getattr(self, "_make_image")
+        make_image = getattr(self, "_make_image")  # noqa: B009 - private matplotlib method, not in the stubs
         # (pixels top row first, left pixel column, top pixel row) of each strip.
         strips: list[tuple[NDArray[np.uint8], int, int]] = []
         for x in (clipped.x0, (clipped.x0 + clipped.x1 - FADE_STRIP_WIDTH) / 2, clipped.x1 - FADE_STRIP_WIDTH):

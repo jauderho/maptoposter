@@ -13,19 +13,28 @@ import time
 from collections.abc import Callable
 from concurrent.futures import as_completed
 from typing import TYPE_CHECKING, Any, TypedDict, cast
+lazy from concurrent.futures import ThreadPoolExecutor
 
 lazy import geopandas as gpd
 lazy import osmnx as ox
+
 # osmnx 2.2.0 does not re-export this as ox.InsufficientResponseError.
 lazy from osmnx._errors import InsufficientResponseError
-lazy from concurrent.futures import ThreadPoolExecutor
-lazy from maptoposter.fetch import street_network
 
-from maptoposter.cache import CacheError, _cache_kind, _features_key, _graph_key, _streets_key, cache_get, cache_set
+from maptoposter.cache import (
+    CacheError,
+    _cache_kind,
+    _features_key,
+    _graph_key,
+    _streets_key,
+    cache_get,
+    cache_set,
+)
 from maptoposter.fetch import overpass as overpass_fallback
 from maptoposter.fetch import postpass
 from maptoposter.layers import LayersConfig, OsmTags
 from maptoposter.road_classes import _highway_rank
+lazy from maptoposter.fetch import street_network
 
 if TYPE_CHECKING:
     # Only used for type hints. Not lazy imports: the FetchedLayers TypedDict
@@ -81,7 +90,7 @@ def _build_streets(point: tuple[float, float], dist: float) -> street_network.St
         return street_network.build_street_network(responses, buffered, polygon, _highway_rank)
     except street_network.StreetNetworkError:
         raise
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - any builder bug falls back to osmnx
         # A builder bug, not bad data. With ox.settings.use_cache (the
         # default) osmnx reads the same response from its own cache.
         logger.warning("⚠ Street network builder failed (%s: %s); using osmnx.graph_from_point.", type(e).__name__, e)
@@ -130,7 +139,7 @@ def fetch_streets(point: tuple[float, float], dist: float) -> Streets | None:
         if streets is None:
             streets = ox.graph_from_point(point, dist=dist, dist_type='bbox', network_type='all', truncate_by_edge=True)
             key = graph_key
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - any fetch error is logged; the caller handles None
         logger.error("Error while fetching the street network: %s", e)
         return None
     # Rate limit between requests
@@ -189,7 +198,7 @@ def fetch_features(point: tuple[float, float], dist: float, tags: OsmTags, name:
         except CacheError as cache_err:
             logger.warning("%s", cache_err)
         return empty
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - any fetch error is logged; the caller handles None
         logger.error("OSMnx error while fetching features: %s", e)
         return None
 

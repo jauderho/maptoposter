@@ -163,7 +163,7 @@ def main(argv: list[str] | None = None) -> int:
         os.chdir(repo_root)  # themes/, fonts/, layers.json are resolved relative to CWD
         sys.path.insert(0, str(repo_root))
         # Safety net: any lookup that slips past the cache-only patch fails at once.
-        setattr(socket, "getaddrinfo", _no_network)
+        setattr(socket, "getaddrinfo", _no_network)  # noqa: B010 - a stub of another signature
 
         with contextlib.redirect_stdout(sys.stderr):
             w0, c0 = time.perf_counter(), time.process_time()
@@ -177,7 +177,7 @@ def main(argv: list[str] | None = None) -> int:
                 return pickle_cache.cache_get(f"{name}_{pt[0]}_{pt[1]}_{d}_{'_'.join(tags)}")
 
             osm = importlib.import_module("maptoposter.fetch.osm")
-            setattr(osm, "fetch_features", cached_only)
+            setattr(osm, "fetch_features", cached_only)  # noqa: B010 - a stub of another signature
             point = (args.lat, args.lon)
             layers = importlib.import_module("maptoposter.layers").load_layers_config()
             theme = importlib.import_module("maptoposter.themes").load_theme(args.theme)

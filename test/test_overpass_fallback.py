@@ -443,7 +443,7 @@ def test_dryrun_bbox_contains_the_osmnx_query_polygon() -> None:
 
 
 def test_parse_dotenv_subset() -> None:
-    text = "\n".join(
+    text = "\n".join(  # noqa: FLY002 - one entry per line reads better
         [
             "# comment",
             "",
@@ -920,7 +920,7 @@ def _osmnx_and_our_read(url: str) -> tuple[object, object]:
     for read in (_http._retrieve_from_cache, of._retrieve_from_cache):
         try:
             results.append(read(url))
-        except Exception as e:  # the exception type is the result
+        except Exception as e:  # noqa: BLE001 - the exception type is the result
             results.append(type(e))
     return results[0], results[1]
 

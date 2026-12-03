@@ -8,26 +8,25 @@ A warm run loads the cached bundle in prepare_render_data and uses none of
 the fetch or build modules: they are lazy imports, used on a cache miss only.
 """
 
+import itertools
 import logging
 import time
 from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 
-lazy import geopandas as gpd
-lazy import osmnx as ox
-lazy from pyproj import Transformer
-lazy from maptoposter.fetch import street_network
-lazy from maptoposter.fetch.osm import fetch_layers
-# --ocean only.
-lazy from maptoposter.fetch.ocean import _fetch_ocean_gdf
-
 import numpy as np
 from matplotlib.path import Path as MplPath
 from numpy.typing import NDArray
+lazy import geopandas as gpd
+lazy import osmnx as ox
+lazy from pyproj import Transformer
 
 from maptoposter.bundle import load_prepared, store_prepared
 from maptoposter.cache import CacheError, _prepared_key
 from maptoposter.layers import LayersConfig, _layers_config_hash
 from maptoposter.road_classes import ROAD_CLASSES, _classify_highway
+lazy from maptoposter.fetch import street_network
+lazy from maptoposter.fetch.ocean import _fetch_ocean_gdf  # --ocean only
+lazy from maptoposter.fetch.osm import fetch_layers
 
 if TYPE_CHECKING:
     # Only used for type hints.
@@ -240,7 +239,7 @@ def _project_street_network(net: street_network.StreetNetwork) -> tuple[list[np.
     coords = np.column_stack((x, y))[net.edge_coords]
     # Slicing is ~3x faster than np.split here and gives the same views.
     bounds = net.edge_offsets.tolist()
-    segments = [coords[a:b] for a, b in zip(bounds[:-1], bounds[1:])]
+    segments = [coords[a:b] for a, b in itertools.pairwise(bounds)]
     class_of = [_classify_highway(h) for h in net.highway_values] + [_classify_highway("unclassified")]
     classes = [class_of[c] for c in net.highway.tolist()]
     return segments, classes, crs

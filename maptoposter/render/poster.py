@@ -13,18 +13,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-lazy from pyproj import Transformer
-# --svg-layers only (post-processing of the saved SVG file).
-lazy from maptoposter.render.svg import _add_svg_layers
-# --topo only: contours and hillshade.
-lazy from maptoposter.render.terrain import _add_terrain_artists
-# --gpx only.
-lazy from maptoposter.render.routes import _add_route_artists
-
 import matplotlib
 import matplotlib.colors as mcolors
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
+lazy from pyproj import Transformer
 
 from maptoposter.options import RenderOptions
 from maptoposter.prepare import PreparedData
@@ -40,6 +33,15 @@ from maptoposter.render.roads import (
 from maptoposter.render.text import _add_attribution_artist, _add_text_artists
 from maptoposter.road_classes import ROAD_CLASSES
 from maptoposter.themes import Theme
+
+# --gpx only.
+lazy from maptoposter.render.routes import _add_route_artists
+
+# --svg-layers only (post-processing of the saved SVG file).
+lazy from maptoposter.render.svg import _add_svg_layers
+
+# --topo only: contours and hillshade.
+lazy from maptoposter.render.terrain import _add_terrain_artists
 
 logger = logging.getLogger(__name__)
 

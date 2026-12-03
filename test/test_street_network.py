@@ -22,13 +22,12 @@ from unittest import mock
 import networkx as nx
 import numpy as np
 import osmnx as ox
-from osmnx import _overpass
 import pytest
+from osmnx import _overpass
 from osmnx._errors import InsufficientResponseError
 from street_fixture import VENICE_DIST, VENICE_POINT, load_venice_overpass
 
-from maptoposter import prepare
-from maptoposter import road_classes
+from maptoposter import prepare, road_classes
 from maptoposter.fetch import street_network as sn
 
 type Json = dict[str, Any]
@@ -315,7 +314,7 @@ def test_non_string_highway_tag_is_rejected() -> None:
 
 
 def test_nothing_inside_polygon_raises() -> None:
-    left, bottom, right, top = BBOX
+    left, _bottom, right, top = BBOX
     far = right + 10 * (right - left)
     responses = [response(node(1, far, top), node(2, far, top + 0.001), way(1, [1, 2], highway="residential"))]
     with pytest.raises(ValueError, match="Found no graph nodes"):
@@ -516,7 +515,7 @@ def test_big_city_parity(city: str) -> None:
     point, dist, name = BIG_CITIES[city]
     path = Path(os.environ["MTP_BIG_JSON_DIR"]) / name
     raw = gzip.decompress(path.read_bytes()) if path.suffix == ".gz" else path.read_bytes()
-    loads: Callable[[], Json] = lambda: json.loads(raw)  # noqa: E731
+    loads: Callable[[], Json] = lambda: json.loads(raw)
     g = run_osmnx([loads()], point, dist)
     print(f"{city}: {len(g.edges)} edges, {assert_parity(g, run_builder([loads()], point, dist))} with mixed highway values")
 

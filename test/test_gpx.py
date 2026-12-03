@@ -14,10 +14,9 @@ from pyproj import Transformer
 
 from maptoposter import gpx as gpx_lib
 from maptoposter import layers as layers_lib
-from maptoposter.options import RenderOptions
-from maptoposter import parallel
-from maptoposter import prepare
+from maptoposter import parallel, prepare
 from maptoposter import themes as theme_lib
+from maptoposter.options import RenderOptions
 from maptoposter.render import poster
 from maptoposter.render import routes as render_routes
 

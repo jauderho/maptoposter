@@ -50,7 +50,7 @@ class _StdoutHandler(logging.Handler):
         try:
             sys.stdout.write(self.format(record) + "\n")
             sys.stdout.flush()
-        except Exception:
+        except Exception:  # noqa: BLE001 - logging.Handler.emit convention
             self.handleError(record)
 
 

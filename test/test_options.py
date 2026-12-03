@@ -35,5 +35,5 @@ def test_render_options_round_trip_through_pickle() -> None:
 def test_render_options_is_frozen_with_slots() -> None:
     options = _options()
     with pytest.raises(dataclasses.FrozenInstanceError):
-        setattr(options, "dpi", 300)
+        setattr(options, "dpi", 300)  # noqa: B010 - the test checks that assignment fails
     assert not hasattr(options, "__dict__")

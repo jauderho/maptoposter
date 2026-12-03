@@ -6,9 +6,6 @@ of a terrain grid. Imported by render_poster only when a terrain grid is given.
 import math
 from typing import TYPE_CHECKING, cast, override
 
-# Contour levels (--topo only).
-lazy from maptoposter import terrain
-
 import matplotlib.colors as mcolors
 import numpy as np
 from matplotlib.axes import Axes
@@ -20,6 +17,9 @@ from maptoposter.render.bands import map_row_bands
 from maptoposter.render.fades import _agg_buffer
 from maptoposter.render.native_poster import HillshadeBlend, HillshadeRecorder
 from maptoposter.themes import Theme
+
+# Contour levels (--topo only).
+lazy from maptoposter import terrain
 
 if TYPE_CHECKING:
     # Only used for type hints.

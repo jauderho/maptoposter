@@ -44,12 +44,11 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
+lazy from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 from numpy.typing import NDArray
-
 lazy import requests
-lazy from concurrent.futures import ThreadPoolExecutor
 lazy from PIL import Image
 lazy from pyproj import CRS, Transformer
 

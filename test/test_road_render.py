@@ -13,17 +13,12 @@ from matplotlib.path import Path as MplPath
 from numpy.typing import NDArray
 from pyproj import Transformer
 
-from maptoposter import bundle
+from maptoposter import bundle, config, parallel, prepare, road_classes
 from maptoposter import cache as pickle_cache
-from maptoposter import config
 from maptoposter import layers as layers_lib
-from maptoposter.options import RenderOptions
-from maptoposter import parallel
-from maptoposter import prepare
-from maptoposter import road_classes
 from maptoposter import themes as theme_lib
-from maptoposter.render import poster
-from maptoposter.render import roads
+from maptoposter.options import RenderOptions
+from maptoposter.render import poster, roads
 from maptoposter.render import svg as render_svg
 
 M, L = int(MplPath.MOVETO), int(MplPath.LINETO)

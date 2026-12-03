@@ -8,7 +8,6 @@ import os
 import threading
 from collections.abc import Mapping
 from pathlib import Path
-
 lazy import xml.etree.ElementTree as ET
 
 from maptoposter.config import FILE_ENCODING

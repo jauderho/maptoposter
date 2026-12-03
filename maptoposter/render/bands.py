@@ -9,7 +9,6 @@ pixels are the same in both modes.
 
 import os
 from collections.abc import Callable
-
 lazy import multiprocessing
 lazy from concurrent.futures import ThreadPoolExecutor, wait
 

@@ -46,22 +46,18 @@ import numpy as np
 import osmnx as ox
 import pytest
 from numpy.typing import NDArray
-
-from maptoposter import config
-from maptoposter import layers as layers_lib
-from maptoposter.options import RenderOptions
-from maptoposter import prepare
-from maptoposter import road_classes
-from maptoposter import themes as theme_lib
-from maptoposter.fetch import osm
-from maptoposter.fetch import street_network
-from maptoposter.render import poster
-from maptoposter.render import roads
 from street_fixture import load_venice_overpass
+
+from maptoposter import config, prepare, road_classes
+from maptoposter import layers as layers_lib
+from maptoposter import themes as theme_lib
+from maptoposter.fetch import osm, street_network
+from maptoposter.options import RenderOptions
+from maptoposter.render import poster, roads
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
-from compare_images import compare, max_channel_diff, write_diff_image  # noqa: E402
+from compare_images import compare, max_channel_diff, write_diff_image
 
 FIXTURE_DIR = REPO_ROOT / "test" / "fixtures" / "venice"
 GOLDEN_DIR = REPO_ROOT / "test" / "fixtures" / "golden"

@@ -9,9 +9,9 @@ import logging
 import time
 from typing import cast
 
-from maptoposter.cache import CacheError, _coords_key, cache_get, cache_set
-
 lazy from geopy.geocoders import Nominatim
+
+from maptoposter.cache import CacheError, _coords_key, cache_get, cache_set
 
 logger = logging.getLogger(__name__)
 

@@ -554,8 +554,9 @@ def test_warm_render_does_not_import_cold_path_modules(env: _Env, capsys: pytest
 
 def _fake_tile_fetch(env: _Env) -> list[tuple[int, int, int]]:
     """Serve synthetic Terrarium tiles (a 50 m cone on the map center) instead of downloading; returns the fetch log."""
-    from maptoposter import terrain
     from terrain_fixture import cone, tile_png, world_pixel
+
+    from maptoposter import terrain
 
     fetched: list[tuple[int, int, int]] = []
 
