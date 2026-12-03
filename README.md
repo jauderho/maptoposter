@@ -76,13 +76,15 @@ What it does now:
 
 - It draws PNG posters (`maptoposter-rs/`, a Rust port of matplotlib's Agg rasterizer): the map layers from the prepared bundle file, then the fades, the text (glyph bitmaps from matplotlib's own font rendering) and the divider, on up to 4 threads. The file is byte-identical to the one matplotlib draws with the extension's PNG encoder, in less time and memory (Tokyo `-d 18000`: 0.35 s less wall time, 0.14 s less CPU, 90 MiB less peak memory). It draws `--topo` posters (the hillshade and the contour lines) and `--gpx` routes too. It draws `--road-render separate` posters (`--max-quality`) too, one path per road edge. With `--all-themes` it draws the PNG posters of all themes in one process, one render thread per poster and one poster per CPU at a time (Boston: 1.5 s less wall time and 11 s less CPU than the worker processes, 1.0 GiB less peak memory in total). Posters it does not draw are drawn by matplotlib, as without the extension: SVG and PDF, a theme with a transparent background, and data that is not in the bundle cache (a failed layer fetch). If the native drawing fails, maptoposter logs a warning and matplotlib draws the poster.
 - It encodes the PNG image data (opaque backgrounds) on up to 4 threads, without a full-size copy of the image. The pixels are the same; the file bytes are not (the file is about 0.1% larger).
+- It keeps the capture of each natively drawn poster (the layout, and the text, fade, divider and route records that matplotlib makes for it) in `CACHE_DIR/captures`, about 0.25 MB per Boston poster. A later run with the same inputs renders from it with no capture. If every poster of the run is in the cache, maptoposter does not import matplotlib at all. The file name is a hash of every input of the capture (theme, options, fonts, `--gpx` and `--topo` data, the bundle file, the matplotlib version and the maptoposter code, see `maptoposter/render/CAPTURE_FORMAT.md`), so a change gives a new capture. Same file bytes. Old captures are not removed: delete `CACHE_DIR/captures` to free the space.
 
-Two switches, for example to compare the results:
+Three switches, for example to compare the results:
 
 | Variable | Effect |
 |---|---|
 | `MAPTOPOSTER_NATIVE=0` | No part of the extension is used: the pure Python code, as without it. |
 | `MAPTOPOSTER_NATIVE_RENDER=0` | matplotlib draws the PNG posters; the PNG encoder stays native. Same file bytes as the native drawing. |
+| `MAPTOPOSTER_CAPTURE_CACHE=0` | No capture cache: no reads, no writes. Same file bytes. |
 
 `-v` logs why a poster is not drawn natively ("Native render: off (...)").
 
