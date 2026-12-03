@@ -6,6 +6,7 @@ CACHE_DIR, so nothing under the repository is read-modify-written.
 """
 
 import hashlib
+import importlib.util
 import json
 import os
 import pickle
@@ -588,6 +589,12 @@ def _captures(env: _Env) -> list[Path]:
     return sorted((env.cache / "captures").glob("*.mtpc"))
 
 
+# Captures are only made by the native renderer (the extension is optional).
+needs_native = pytest.mark.skipif(
+    importlib.util.find_spec("maptoposter_native") is None, reason="the maptoposter_native extension is not installed"
+)
+
+
 @pytest.fixture
 def fresh_memo(monkeypatch: pytest.MonkeyPatch) -> None:
     """No prepared bundle of another test in parallel's per-process memo (same key, another file: another capture key)."""
@@ -596,6 +603,7 @@ def fresh_memo(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(parallel, "_PREPARED_CACHE_MEMO", {})
 
 
+@needs_native
 @pytest.mark.parametrize("all_themes", [False, True], ids=["one-theme", "all-themes"])
 @pytest.mark.usefixtures("fresh_memo")
 def test_warm_run_from_captures_imports_no_matplotlib(
@@ -640,6 +648,7 @@ def test_warm_run_stdout_is_that_of_a_run_without_the_capture_cache(env: _Env, c
     assert outputs["cache"] == outputs["no-cache"]
 
 
+@needs_native
 @pytest.mark.usefixtures("fresh_memo")
 def test_warm_run_with_one_capture_missing_renders_the_rest_from_the_cache(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
     """One miss: the run imports matplotlib, captures that theme again and renders the others from their captures."""
@@ -660,6 +669,7 @@ def test_warm_run_with_one_capture_missing_renders_the_rest_from_the_cache(env: 
     capsys.readouterr()
 
 
+@needs_native
 def test_a_failed_render_from_a_cached_capture_falls_back_to_matplotlib(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
     from maptoposter.render import capture_cache
 
