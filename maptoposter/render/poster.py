@@ -3,14 +3,13 @@ The poster: figure and axes, the map layers in draw order, and the save.
 
 render_poster is a pure rendering step from the prepared bundle: no network
 I/O and no graph projection, and the theme is passed in, so it is safe to run
-in a worker process (--all-themes). The --topo, --gpx, --svg-layers and
---format pdf modules are lazy imports, used only when that option is on.
+in a worker process (--all-themes). The --topo, --gpx and --svg-layers
+modules are lazy imports, used only when that option is on.
 """
 
 import logging
 import time
 from collections.abc import Callable
-from contextlib import nullcontext
 from typing import Any
 
 import matplotlib
@@ -29,9 +28,6 @@ from maptoposter.render.roads import _add_road_artists, _road_layer_id
 from maptoposter.render.text import _add_attribution_artist, _add_text_artists
 from maptoposter.road_classes import ROAD_CLASSES
 from maptoposter.themes import Theme
-
-# --format pdf only.
-lazy from maptoposter.render.pdf import threaded_pdf_streams
 
 # --gpx only.
 lazy from maptoposter.render.routes import _add_route_artists
@@ -250,14 +246,12 @@ def _save_poster(
             fig.suppressComposite = True
         # Vector formats (svg/pdf) aren't the hot path; keep the original,
         # well-tested bbox_inches="tight" behavior for them to avoid parity risk.
-        # PDF: the stream compression runs on a second thread (same bytes).
-        with threaded_pdf_streams() if fmt == "pdf" else nullcontext():
-            fig.savefig(
-                output_file,
-                format=fmt,
-                facecolor=theme["bg"],
-                bbox_inches="tight",
-                pad_inches=0.05,
-            )
+        fig.savefig(
+            output_file,
+            format=fmt,
+            facecolor=theme["bg"],
+            bbox_inches="tight",
+            pad_inches=0.05,
+        )
         if svg_layers:
             _add_svg_layers(output_file, svg_labels)
