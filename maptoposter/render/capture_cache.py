@@ -367,16 +367,36 @@ def _feed_array(h: _Hasher, value: object) -> None:
 def _runtime_digest() -> bytes:
     """The inputs of a capture that do not change while the process runs: Python, the platform, versions, code."""
     h = hashlib.sha256()
-    versions: list[str | None] = []
-    for name in _DISTRIBUTIONS:
-        try:
-            versions.append(importlib.metadata.version(name))
-        except importlib.metadata.PackageNotFoundError:
-            versions.append(None)
+    versions = [_version(name) for name in _DISTRIBUTIONS]
     spec = importlib.util.find_spec("maptoposter_native")
     extension = None if spec is None or spec.origin is None else _file_identity(spec.origin, head=False)
     _feed(h, (sys.version, sys.platform, platform.machine(), versions, extension, _code_digest()))
     return h.digest()
+
+
+def _version(name: str) -> str | None:
+    """
+    importlib.metadata.version(name), or None if the distribution is not installed.
+
+    The Version field of the first distribution found is read from its
+    METADATA file directly: version() parses the file with the email
+    package, whose import takes about 10 ms on an Apple M2 (each run
+    computes the cache key). Anything else (no METADATA file, no Version
+    field) is left to version().
+    """
+    dist = next(iter(importlib.metadata.Distribution.discover(name=name)), None)
+    text = None if dist is None else dist.read_text("METADATA")
+    # The header fields end at the first empty line.
+    for line in (text or "").splitlines():
+        if not line:
+            break
+        field, colon, value = line.partition(":")
+        if colon and field.lower() == "version":
+            return value.lstrip(" \t")
+    try:
+        return importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return None
 
 
 @functools.cache

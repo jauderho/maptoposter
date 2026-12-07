@@ -1477,9 +1477,9 @@ def test_capture_key_changes_with_each_input(venice: dict[str, Any], tmp_path: P
         mp.setenv("MATPLOTLIBRC", str(tmp_path / "matplotlibrc"))
         keys["matplotlibrc"] = _key(venice)
     # The matplotlib version, the code and the file format.
-    real_version = importlib.metadata.version
+    real_version = capture_cache._version
     with monkeypatch.context() as mp:
-        mp.setattr(importlib.metadata, "version", lambda name: "0.0.0" if name == "matplotlib" else real_version(name))
+        mp.setattr(capture_cache, "_version", lambda name: "0.0.0" if name == "matplotlib" else real_version(name))
         capture_cache._runtime_digest.cache_clear()
         keys["matplotlib version"] = _key(venice)
     capture_cache._runtime_digest.cache_clear()
@@ -1494,6 +1494,22 @@ def test_capture_key_changes_with_each_input(venice: dict[str, Any], tmp_path: P
     assert _key(venice) == base, "the key is back after the changes"
     assert base not in keys.values()
     assert len(set(keys.values())) == len(keys), "each input gives its own key"
+
+
+def test_version_is_that_of_importlib_metadata() -> None:
+    """capture_cache._version reads METADATA itself: the same versions as importlib.metadata.version, None if not installed."""
+    for name in (*capture_cache._DISTRIBUTIONS, "pytest"):
+        assert capture_cache._version(name) == importlib.metadata.version(name)
+    assert capture_cache._version("no-such-distribution-maptoposter") is None
+
+
+def test_version_falls_back_to_importlib_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No METADATA file, or no Version field in it: importlib.metadata.version gives the version."""
+    for text in (None, "Metadata-Version: 2.4\nName: matplotlib\n\nVersion: 9.9.9 (in the body)\n"):
+        with monkeypatch.context() as mp:
+            mp.setattr(importlib.metadata.PathDistribution, "read_text", lambda _self, _name, text=text: text)
+            mp.setattr(importlib.metadata, "version", lambda name: f"fallback {name}")
+            assert capture_cache._version("matplotlib") == "fallback matplotlib"
 
 
 def test_code_digest_changes_with_a_source_byte(tmp_path: Path) -> None:
