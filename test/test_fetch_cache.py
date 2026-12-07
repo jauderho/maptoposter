@@ -22,6 +22,7 @@ from osmnx._errors import InsufficientResponseError
 from shapely.geometry import Point
 from street_fixture import install_fake_download
 
+from maptoposter import bundle as bundle_lib
 from maptoposter import cache as pickle_cache
 from maptoposter import config, prepare, road_classes
 from maptoposter import layers as layers_lib
@@ -332,6 +333,112 @@ def test_prepare_from_streets_matches_legacy_graph(monkeypatch: pytest.MonkeyPat
     assert [c for c, h in zip(legacy_classes, highways) if not isinstance(h, list)] == [
         c for c, h in zip(built_classes, highways) if not isinstance(h, list)
     ]
+
+
+@pytest.mark.parametrize(
+    ("lons", "lats"),
+    [
+        ([12.30, 12.37], [45.40, 45.47]),  # UTM, inside one zone
+        ([-0.10, 0.10, 5.9, 6.1], [10.0, 10.1, 10.2, 10.3]),  # UTM, across zone borders
+        ([20.0, 20.1], [83.99999, 83.999999]),  # just inside the north limit
+        ([20.0, 20.1], [84.0, 84.0]),  # on the north limit
+        ([20.0, 20.1], [83.0, 85.5]),  # bounds across the limit, centroid north of it
+        ([20.0, 20.1, 20.2], [85.0, 86.0, 87.0]),  # north of 84: UPS north
+        ([-60.0, -60.1], [-79.99999, -79.999999]),  # just inside the south limit
+        ([-60.0, -60.1], [-80.0, -80.0]),  # on the south limit
+        ([-60.0, -60.1], [-81.5, -79.0]),  # bounds across the limit, centroid south of it
+        ([-60.0, -60.1, 100.0], [-85.0, -86.0, -88.0]),  # south of -80: UPS south
+    ],
+)
+def test_street_crs_matches_osmnx_project_gdf(lons: list[float], lats: list[float]) -> None:
+    lon, lat = np.array(lons), np.array(lats)
+    node_gdf = gpd.GeoDataFrame(geometry=gpd.points_from_xy(lon, lat), crs=street_network.SOURCE_CRS)
+    expected = ox.projection.project_gdf(node_gdf).crs
+
+    crs = prepare._street_crs(lon, lat)
+
+    assert crs == expected
+    assert bundle_lib._crs_meta(crs) == bundle_lib._crs_meta(expected)
+
+
+class _OsmnxProxy:
+    """Stands in for osm's osmnx module: records each use in events, then delegates."""
+
+    def __init__(self, events: list[str]) -> None:
+        self._events = events
+
+    def __getattr__(self, name: str) -> Any:
+        self._events.append("osmnx")
+        return getattr(ox, name)
+
+
+def _record_events(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record, in order, each use of osmnx in fetch.osm and each ThreadPoolExecutor start in fetch_layers."""
+    from concurrent import futures
+
+    events: list[str] = []
+
+    class RecordingExecutor(futures.ThreadPoolExecutor):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            events.append("pool")
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(osm, "ox", _OsmnxProxy(events))
+    monkeypatch.setattr(osm, "ThreadPoolExecutor", RecordingExecutor)
+    return events
+
+
+def _cache_all_layers(layers: layers_lib.LayersConfig) -> None:
+    for layer in [*layers["polygon_layers"], *layers["line_layers"]]:
+        pickle_cache.cache_set(pickle_cache._features_key(POINT, DIST, layer["tags"], layer["name"]), _empty_gdf())
+
+
+def test_fetch_layers_from_cache_does_not_install_overpass_fallback(monkeypatch: pytest.MonkeyPatch, cache_dir: Path) -> None:
+    layers = layers_lib.load_layers_config()
+    install_fake_download(monkeypatch)
+    osm.fetch_streets(POINT, DIST)
+    _cache_all_layers(layers)
+
+    def refuse_install(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("the Overpass fallback must not be installed when no job downloads")
+
+    monkeypatch.setattr(osm.overpass_fallback, "installed", refuse_install)
+    monkeypatch.setattr(osm, "fetch_streets", _refuse_graph_from_point)
+    events = _record_events(monkeypatch)
+
+    fetched = osm.fetch_layers(POINT, DIST, layers)
+
+    assert events == ["pool"]
+    assert isinstance(fetched["streets"], street_network.StreetNetwork)
+    assert all(isinstance(v, gpd.GeoDataFrame) for v in [*fetched["polygons"].values(), *fetched["lines"].values()])
+
+
+@pytest.mark.parametrize("missing", ["feature", "streets", "corrupt-streets", "legacy-graph"])
+def test_fetch_layers_prewarms_osmnx_when_a_job_may_need_it(monkeypatch: pytest.MonkeyPatch, cache_dir: Path, missing: str) -> None:
+    """With any job not served by its cache, osmnx is imported before the pool starts."""
+    layers = layers_lib.load_layers_config()
+    install_fake_download(monkeypatch)
+    osm.fetch_streets(POINT, DIST)
+    _cache_all_layers(layers)
+    streets_path = Path(pickle_cache._cache_path(STREETS_KEY))
+    match missing:
+        case "feature":
+            layer = layers["polygon_layers"][0]
+            Path(pickle_cache._cache_path(pickle_cache._features_key(POINT, DIST, layer["tags"], layer["name"]))).unlink()
+            monkeypatch.setattr(ox, "features_from_point", FakeFetcher(_empty_gdf()))
+        case "streets":
+            streets_path.unlink()
+        case "corrupt-streets":
+            streets_path.write_bytes(b"not a pickle")
+        case "legacy-graph":
+            streets_path.unlink()
+            pickle_cache.cache_set(GRAPH_KEY, ox.load_graphml(GRAPH_FIXTURE))
+    events = _record_events(monkeypatch)
+
+    fetched = osm.fetch_layers(POINT, DIST, layers)
+
+    assert events[:2] == ["osmnx", "pool"]
+    assert fetched["streets"] is not None
 
 
 @pytest.mark.parametrize(

@@ -12,6 +12,8 @@ import logging
 import time
 from collections.abc import Callable
 from concurrent.futures import as_completed
+from contextlib import nullcontext
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict, cast
 lazy from concurrent.futures import ThreadPoolExecutor
 
@@ -24,6 +26,7 @@ lazy from osmnx._errors import InsufficientResponseError
 from maptoposter.cache import (
     CacheError,
     _cache_kind,
+    _cache_path,
     _features_key,
     _graph_key,
     _streets_key,
@@ -59,6 +62,17 @@ def _cached_streets(key: str) -> object:
         cause = e.__cause__ or e
         logger.warning("⚠ Ignoring an unreadable street network cache (%s): %s", _cache_kind(key), type(cause).__name__)
         return None
+
+
+def _cached_street_network(key: str) -> street_network.StreetNetwork | None:
+    """The StreetNetwork cached under a streets_v1 key, or None; any other cached value is ignored, with a warning."""
+    cached = _cached_streets(key)
+    if isinstance(cached, street_network.StreetNetwork):
+        logger.info("✓ Using cached street network")
+        return cached
+    if cached is not None:
+        logger.warning("⚠ Ignoring the cached street network: not a StreetNetwork")
+    return None
 
 
 def _build_streets(point: tuple[float, float], dist: float) -> street_network.StreetNetwork | None:
@@ -120,12 +134,9 @@ def fetch_streets(point: tuple[float, float], dist: float) -> Streets | None:
         cached then, so the next run retries)
     """
     streets_key = _streets_key(point, dist)
-    cached = _cached_streets(streets_key)
-    if isinstance(cached, street_network.StreetNetwork):
-        logger.info("✓ Using cached street network")
-        return cached
+    cached = _cached_street_network(streets_key)
     if cached is not None:
-        logger.warning("⚠ Ignoring the cached street network: not a StreetNetwork")
+        return cached
     graph_key = _graph_key(point, dist)
     legacy = _cached_streets(graph_key)
     if legacy is not None:
@@ -248,7 +259,8 @@ def fetch_layers(point: tuple[float, float], dist: float, layers_config: LayersC
 
     While the pool runs, osmnx's Overpass requests go through
     fetch.overpass (installed here, in the main thread, before the pool
-    starts): fallback endpoints, per-endpoint limits and a circuit breaker.
+    starts, unless no job downloads): fallback endpoints, per-endpoint
+    limits and a circuit breaker.
     With Postpass on (opt-in), a fetch that fails on every Overpass endpoint
     then tries Postpass: one combined query for all layers of the area,
     one request at a time.
@@ -263,21 +275,37 @@ def fetch_layers(point: tuple[float, float], dist: float, layers_config: LayersC
         FetchedLayers with the street network and one GeoDataFrame (or None on failure)
         per configured layer, keyed by layer name.
     """
-    # Pre-warm the osmnx/geopandas/shapely import chain in this (main) thread
-    # before dispatching the pool below. osmnx and geopandas are first used
-    # inside fetch_streets/fetch_features/cache_get's unpickling, and importing the
-    # same heavy extension-module chain for the first time concurrently from
-    # multiple threads can deadlock Python's per-module import lock. `ox` is a
-    # lazy import: this attribute access reifies it (imports osmnx and its
-    # chain) here, before the pool starts. It is a no-op cost-wise once cached
-    # in sys.modules. street_network (also lazy, used by fetch_streets) likewise.
-    _ = ox.__name__, street_network.__name__
-    from tqdm import tqdm
-
     polygon_layers = layers_config["polygon_layers"]
     line_layers = layers_config["line_layers"]
 
-    jobs: dict[str, tuple[Callable[..., object], tuple[object, ...]]] = {"street network": (fetch_streets, (point, dist))}
+    # When every feature layer and the StreetNetwork are cached, no job
+    # downloads, so osmnx (and the Overpass fallback, which imports it) is not
+    # needed. The StreetNetwork is read here, as only a read tells whether
+    # fetch_streets would use it; fetch_features never downloads when its
+    # cache file exists.
+    feature_keys = [_features_key(point, dist, layer["tags"], layer["name"]) for layer in [*polygon_layers, *line_layers]]
+    streets = None
+    if all(Path(_cache_path(key)).exists() for key in feature_keys):
+        streets = _cached_street_network(_streets_key(point, dist))
+    # Pre-warm the import chain that the jobs need in this (main) thread
+    # before dispatching the pool below. geopandas is first used inside
+    # cache_get's unpickling of feature layers (which then imports no other
+    # module), and osmnx inside fetch_streets/fetch_features (downloads,
+    # legacy graph pickles), and
+    # importing the same heavy extension-module chain for the first time
+    # concurrently from multiple threads can deadlock Python's per-module
+    # import lock. `gpd` and `ox` are lazy imports: this attribute access
+    # reifies them (imports the module and its chain) here, before the pool
+    # starts. It is a no-op cost-wise once cached in sys.modules.
+    # street_network (also lazy, used by fetch_streets) likewise.
+    _ = gpd.__name__, street_network.__name__
+    if streets is None:
+        _ = ox.__name__
+    from tqdm import tqdm
+
+    jobs: dict[str, tuple[Callable[..., object], tuple[object, ...]]] = {
+        "street network": (fetch_streets, (point, dist)) if streets is None else (lambda: streets, ())
+    }
     for layer in polygon_layers:
         jobs[f"polygon:{layer['name']}"] = (fetch_features, (point, dist, layer["tags"], layer["name"]))
     for layer in line_layers:
@@ -292,7 +320,7 @@ def fetch_layers(point: tuple[float, float], dist: float, layers_config: LayersC
     ) as pbar:
         layer_tags = [layer["tags"] for layer in [*polygon_layers, *line_layers]]
         with (
-            overpass_fallback.installed(),
+            overpass_fallback.installed() if streets is None else nullcontext(),
             postpass.session(point, dist, layer_tags),
             ThreadPoolExecutor(max_workers=3) as executor,
         ):

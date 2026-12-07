@@ -8,7 +8,6 @@ A warm run loads the cached bundle in prepare_render_data and uses none of
 the fetch or build modules: they are lazy imports, used on a cache miss only.
 """
 
-import itertools
 import logging
 import time
 from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
@@ -199,50 +198,64 @@ def _project_road_segments(g: MultiDiGraph) -> tuple[list[np.ndarray], list[str]
     return segments, classes, crs
 
 
-# Latitude limits of ox.projection.project_gdf's UTM choice (UPS beyond them).
+# Latitude limits of ox.projection.project_gdf's UTM choice (UPS beyond them),
+# and its UPS CRSs.
 _UTM_SOUTH_LIMIT = -80
 _UTM_NORTH_LIMIT = 84
 _UTM_LIMIT_MARGIN = 1e-6
+_UPS_SOUTH_CRS = "epsg:32761"
+_UPS_NORTH_CRS = "epsg:32661"
 
 
 def _street_crs(lon: np.ndarray, lat: np.ndarray) -> CRS:
     """
     CRS that ox.projection.project_gdf picks for these node points, as in
-    _project_road_segments.
+    _project_road_segments, without importing osmnx.
 
-    project_gdf takes UPS if the points' centroid is beyond the UTM latitude
-    limits, else gdf.estimate_utm_crs(), which reads only the total bounds. A
-    centroid lies within the bounds, so when the bounds are inside the limits
-    (with a margin for rounding) the two corner points give the same CRS
-    without building a GeoDataFrame of every node.
+    project_gdf (osmnx 2.x, to_crs=None, unprojected points) takes UPS if
+    the points' centroid is beyond the UTM latitude limits, else
+    gdf.estimate_utm_crs(), which reads only the total bounds, and returns
+    gdf.to_crs(that). This does the same. A centroid lies within the bounds,
+    so when the bounds are inside the limits (with a margin for rounding) the
+    two corner points give the same CRS without building a GeoDataFrame of
+    every node.
     """
     lat_min, lat_max = float(lat.min()), float(lat.max())
     if _UTM_SOUTH_LIMIT + _UTM_LIMIT_MARGIN < lat_min and lat_max < _UTM_NORTH_LIMIT - _UTM_LIMIT_MARGIN:
         lon, lat = np.array([lon.min(), lon.max()]), np.array([lat_min, lat_max])
     node_gdf = gpd.GeoDataFrame(geometry=gpd.points_from_xy(lon, lat), crs=street_network.SOURCE_CRS)
-    crs: CRS = ox.projection.project_gdf(node_gdf).crs  # geopandas has no type hints
+    centroid = node_gdf.union_all().centroid
+    if centroid.y < _UTM_SOUTH_LIMIT:
+        to_crs = _UPS_SOUTH_CRS
+    elif centroid.y > _UTM_NORTH_LIMIT:
+        to_crs = _UPS_NORTH_CRS
+    else:
+        to_crs = node_gdf.estimate_utm_crs()
+    crs: CRS = node_gdf.to_crs(to_crs).crs  # geopandas has no type hints
     return crs
 
 
-def _project_street_network(net: street_network.StreetNetwork) -> tuple[list[np.ndarray], list[str], CRS]:
+def _project_street_network(net: street_network.StreetNetwork) -> tuple[np.ndarray, np.ndarray, np.ndarray, CRS]:
     """
     Project a StreetNetwork and classify its edges by highway tag.
 
-    Same result as _project_road_segments on the osmnx graph the network
-    mirrors: same CRS, edge order and float64 coordinates (one pyproj call
-    over every coordinate row, as for edge geometries there). Only the class
-    of merged edges with mixed highway values can differ (see street_network).
+    Returns the flat road arrays of _flat_roads (coords, offsets, class codes)
+    and the projected CRS, made directly from the network's flat arrays (no
+    array per edge). Same result as _flat_roads on _project_road_segments of
+    the osmnx graph the network mirrors: same CRS, edge order and float64
+    coordinates (one pyproj call over every coordinate row, as for edge
+    geometries there). Only the class of merged edges with mixed highway
+    values can differ (see street_network).
     """
     n = net.n_nodes
     crs = _street_crs(net.lon[:n], net.lat[:n])
     x, y = Transformer.from_crs(street_network.SOURCE_CRS, crs, always_xy=True).transform(net.lon, net.lat)
-    coords = np.column_stack((x, y))[net.edge_coords]
-    # Slicing is ~3x faster than np.split here and gives the same views.
-    bounds = net.edge_offsets.tolist()
-    segments = [coords[a:b] for a, b in itertools.pairwise(bounds)]
-    class_of = [_classify_highway(h) for h in net.highway_values] + [_classify_highway("unclassified")]
-    classes = [class_of[c] for c in net.highway.tolist()]
-    return segments, classes, crs
+    coords = np.ascontiguousarray(np.column_stack((x, y))[net.edge_coords], dtype=np.float64)
+    offsets = np.asarray(net.edge_offsets, dtype=np.int64)
+    code_of = {c: i for i, c in enumerate(ROAD_CLASSES)}
+    classes = [_classify_highway(h) for h in net.highway_values] + [_classify_highway("unclassified")]
+    codes = np.array([code_of[c] for c in classes], dtype=np.uint8)[net.highway]
+    return coords, offsets, codes, crs
 
 
 def prepare_render_data(
@@ -297,10 +310,10 @@ def prepare_render_data(
     logger.info("Preparing render data (projecting + classifying roads)...")
     prepare_start = time.perf_counter()
     if isinstance(streets, street_network.StreetNetwork):
-        segments, classes, crs = _project_street_network(streets)
+        road_coords, road_offsets, road_classes, crs = _project_street_network(streets)
     else:
         segments, classes, crs = _project_road_segments(streets)
-    road_coords, road_offsets, road_classes = _flat_roads(segments, classes)
+        road_coords, road_offsets, road_classes = _flat_roads(segments, classes)
 
     polygons = {
         layer["name"]: _polygon_paths(fetched["polygons"].get(layer["name"]), crs)
