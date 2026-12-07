@@ -526,6 +526,44 @@ print(json.dumps(sorted(sys.modules)))
 """
 
 
+def test_a_run_freezes_its_objects_once_at_exit(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    """main registers gc.freeze to run at exit (no final garbage collection), once however often it runs."""
+    import atexit
+    import gc
+
+    registered: list[object] = []
+    env.monkeypatch.setattr(atexit, "register", registered.append)
+    env.monkeypatch.setattr(atexit, "unregister", lambda func: registered.remove(func) if func in registered else None)
+    env.cache_coordinates()
+    env.fake_osm()
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "-W", "1", "-H", "1")
+    assert env.run(*args) == 0
+    assert env.run(*args) == 0
+    capsys.readouterr()
+    assert registered == [gc.freeze]
+
+
+def test_a_run_with_frozen_objects_at_exit_writes_the_same_poster(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    """A fresh process (gc.freeze at exit) exits with status 0 and writes the poster of an in-process run."""
+    env.cache_coordinates()
+    env.fake_osm()
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "-W", "1", "-H", "1")
+    env.monkeypatch.setenv("MAPTOPOSTER_CAPTURE_CACHE", "0")
+    assert env.run(*args) == 0
+    (poster,) = (env.work / "posters").glob("*.png")
+    expected = hashlib.sha256(poster.read_bytes()).hexdigest()
+    poster.unlink()
+    capsys.readouterr()
+    result = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "create_map_poster.py"), *args],
+        cwd=env.work, env={**os.environ, "CACHE_DIR": str(env.cache)}, capture_output=True, text=True, timeout=300, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "✓ Poster generation complete!" in result.stdout
+    (poster,) = (env.work / "posters").glob("*.png")
+    assert hashlib.sha256(poster.read_bytes()).hexdigest() == expected
+
+
 def test_warm_render_does_not_import_cold_path_modules(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
     """A fresh process that renders from the cache imports no fetch/build-path module."""
     env.cache_coordinates()
