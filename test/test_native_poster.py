@@ -1396,6 +1396,126 @@ def test_shared_render_function_falls_back_to_render_png(
     assert "ValueError" in caplog.text and "OSError" in caplog.text
 
 
+@pytest.mark.parametrize("error", [RuntimeError("map exploded"), TypeError("map exploded")], ids=["expected", "unexpected"])
+def test_all_themes_with_a_failing_map_coverage_have_the_matplotlib_bytes(
+    native: ModuleType, venice: dict[str, Any], venice_cache: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture, error: Exception,
+) -> None:
+    """
+    MapCoverage fails on its own thread: each poster is rendered with render_poster_png (an error MapCoverage may
+    raise, debug log) or drawn by matplotlib (any other error, a warning each), with the bytes of matplotlib.
+    """
+    if not hasattr(native, "MapCoverage"):
+        pytest.skip("the installed extension has no MapCoverage (rebuild it)")
+
+    def failing(*_args: object) -> None:
+        raise error
+
+    monkeypatch.setattr(native, "MapCoverage", failing)
+    jobs, options = _jobs(tmp_path, ALL_THEMES), _options(venice)
+    with caplog.at_level(logging.DEBUG, logger=LOGGER):
+        done = list(parallel.render_all_themes(venice_cache, jobs, options, verbose=False))
+    assert sorted(done) == sorted(job.output_file for job in jobs)
+    if isinstance(error, RuntimeError):
+        assert "Shared map coverage failed (RuntimeError: map exploded)" in caplog.text
+        assert "Native render failed" not in caplog.text
+    else:
+        assert caplog.text.count("⚠ Native render failed (TypeError: map exploded); drawing with matplotlib") == len(jobs)
+    want = _matplotlib_posters(venice, monkeypatch, jobs, options)
+    assert [_sha256(Path(job.output_file).read_bytes()) for job in jobs] == [_sha256(png) for png in want]
+
+
+def test_all_themes_compute_the_map_while_the_capture_template_is_made(
+    native: ModuleType, venice: dict[str, Any], venice_cache: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The shared map is computed on its own thread: it starts before the capture template is made, not after."""
+    if not hasattr(native, "MapCoverage"):
+        pytest.skip("the installed extension has no MapCoverage (rebuild it)")
+    coverage_started = threading.Event()
+    real_save, real_coverage = capture_template.save, native.MapCoverage
+    waited: list[bool] = []
+
+    def save(*args: Any, **kwargs: Any) -> None:
+        waited.append(coverage_started.wait(timeout=10))
+        real_save(*args, **kwargs)
+
+    def coverage(bundle_path: str, layout_json: str, threads: int) -> Any:
+        coverage_started.set()
+        return real_coverage(bundle_path, layout_json, threads)
+
+    monkeypatch.setattr(capture_template, "save", save)
+    monkeypatch.setattr(native, "MapCoverage", coverage)
+    jobs, options = _jobs(tmp_path, ALL_THEMES), _options(venice)
+    list(parallel.render_all_themes(venice_cache, jobs, options, verbose=False))
+    assert waited == [True]
+    assert len(list((tmp_path / "capture_templates").glob("*.mtpt"))) == 1
+    want = _matplotlib_posters(venice, monkeypatch, jobs, options)
+    assert [_sha256(Path(job.output_file).read_bytes()) for job in jobs] == [_sha256(png) for png in want]
+
+
+def test_one_poster_renders_while_the_capture_template_is_made(
+    native: ModuleType, venice: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """save_png renders the poster on another thread while this one makes the capture template."""
+    reference = _reference(venice, tmp_path, monkeypatch)
+    render_started = threading.Event()
+    real_save = capture_template.save
+    waited: list[bool] = []
+
+    def save(*args: Any, **kwargs: Any) -> None:
+        waited.append(render_started.wait(timeout=10))
+        real_save(*args, **kwargs)
+
+    def render(*args: Any) -> None:
+        render_started.set()
+        native.render_poster_png(*args)
+
+    monkeypatch.setattr(capture_template, "save", save)
+    _fake_extension(monkeypatch, render)
+    assert _render(venice, tmp_path / "native.png") == reference
+    assert waited == [True]
+    assert len(list((tmp_path / "capture_templates").glob("*.mtpt"))) == 1
+
+
+def test_a_failing_capture_template_changes_no_poster(
+    native: ModuleType, venice: dict[str, Any], venice_cache: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """capture_template.save raising while the posters render (one poster, --all-themes): the same bytes, no template."""
+
+    def failing(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("template exploded")
+
+    monkeypatch.setattr(capture_template, "save", failing)
+    jobs, options = _jobs(tmp_path, ALL_THEMES), _options(venice)
+    with caplog.at_level(logging.DEBUG, logger="maptoposter.render.poster"):
+        one = _render(venice, tmp_path / "one.png", jobs[1].theme)
+        list(parallel.render_all_themes(venice_cache, jobs, options, verbose=False))
+    # Each captured poster tries to make the template: the one poster, then the other themes.
+    assert caplog.text.count("Capture template: not made (RuntimeError: template exploded)") == len(jobs)
+    assert not (tmp_path / "capture_templates").exists()
+    want = _matplotlib_posters(venice, monkeypatch, jobs, options)
+    assert _sha256(one) == _sha256(want[1])
+    assert [_sha256(Path(job.output_file).read_bytes()) for job in jobs] == [_sha256(png) for png in want]
+
+
+def test_a_failing_native_render_still_makes_the_capture_template(
+    native: ModuleType, venice: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The render failing while the template is made: matplotlib draws the poster; the template is written all the same."""
+    reference = _reference(venice, tmp_path, monkeypatch)
+
+    def failing(*_args: object) -> None:
+        raise RuntimeError("renderer exploded")
+
+    _fake_extension(monkeypatch, failing)
+    with caplog.at_level(logging.WARNING):
+        assert _render(venice, tmp_path / "fallback.png") == reference
+    assert "Native render failed (RuntimeError: renderer exploded); drawing with matplotlib" in caplog.text
+    assert len(list((tmp_path / "capture_templates").glob("*.mtpt"))) == 1
+
+
 def test_failed_render_of_a_cached_capture_falls_back_to_matplotlib(
     native: ModuleType, venice: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,

@@ -40,6 +40,7 @@ from collections.abc import Buffer, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Final, Protocol
+lazy from concurrent.futures import ThreadPoolExecutor
 
 lazy import numpy as np
 
@@ -174,6 +175,28 @@ def shared_render_function(
     return render
 
 
+def shared_render_function_later(
+    render_png: RenderPosterPng, map_bundle: str, map_layout: str, threads: int
+) -> RenderPosterPng:
+    """
+    shared_render_function computed on a thread of its own: returns at once, and each render waits for it.
+
+    The caller goes on meanwhile (render_all_themes: the capture template
+    and the next captures). The renders have the bytes of render_png either way.
+    """
+    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="maptoposter-map")
+    shared = executor.submit(shared_render_function, render_png, map_bundle, map_layout, threads)
+    executor.shutdown(wait=False)
+
+    def render(
+        bundle_path: str, layout_json: str, extras: bytes, out_path: str, software: bytes | None,
+        threads: int, png_threads: int,
+    ) -> None:
+        shared.result()(bundle_path, layout_json, extras, out_path, software, threads, png_threads)
+
+    return render
+
+
 @dataclass(frozen=True, slots=True)
 class NativeRender:
     """A captured poster, ready for maptoposter_native.render_poster_png."""
@@ -228,13 +251,17 @@ class NativeJob:
 
     render runs on any thread; finish runs on the thread that made the job,
     after render: on a render error it logs the warning and draws the poster
-    with matplotlib (fallback), as save_png's fallback does.
+    with matplotlib (fallback), as save_png's fallback does. after_capture,
+    if any, is work of the capture that the poster does not need (the
+    capture template, render.poster): the thread that made the job runs it
+    once the render is on its way.
     """
 
     output_file: str
     native_render: NativeRender
     fallback: Callable[[], None]
     render_start: float
+    after_capture: Callable[[], None] | None = None
 
     def render(self, threads: int, png_threads: int) -> str:
         """Render and write the poster; returns its output file."""

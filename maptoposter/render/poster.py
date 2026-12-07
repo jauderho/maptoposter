@@ -12,6 +12,7 @@ is rendered from it, with no figure.
 
 import logging
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 import matplotlib
@@ -184,8 +185,10 @@ def _draw(
         defer_native=defer_native,
     )
     if captured is not None:
+        on_capture = None if native_map is None else native_map.on_capture
         return NativeJob(
-            output_file, captured, lambda: _save_png_matplotlib(fig, theme, output_file, options.dpi, native_map), render_start
+            output_file, captured, lambda: _save_png_matplotlib(fig, theme, output_file, options.dpi, native_map), render_start,
+            None if on_capture is None else partial(on_capture, captured.poster),
         )
     return None
 

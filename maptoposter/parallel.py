@@ -52,6 +52,7 @@ from maptoposter.render.capture_cache import (
     RenderPosterPng,
     cached_job,
     shared_render_function,
+    shared_render_function_later,
 )
 from maptoposter.themes import Theme
 
@@ -205,14 +206,17 @@ def render_all_themes(prepared_key: str, jobs: Sequence[ThemeJob], options: Rend
                     yield job.output_file
                     continue
                 if len(native_jobs) > 1:
-                    # The map of the first native poster, computed once for all of them.
+                    # The map of the first native poster, computed once for all of them, on a
+                    # thread of its own: this thread makes the capture template meanwhile.
                     render = native_job.native_render
                     if shared is None:
-                        shared = shared_render_function(
+                        shared = shared_render_function_later(
                             render.render_png, render.bundle_path, render.poster.layout_json, cpus
                         )
                     native_job.native_render = dataclasses.replace(render, render_png=shared)
                 pending[renders.submit(native_job.render, NATIVE_THREADS_PER_POSTER, NATIVE_PNG_THREADS_PER_POSTER)] = native_job
+                if native_job.after_capture is not None:
+                    native_job.after_capture()
         while pending:
             yield from _completed(pending, block=True)
 

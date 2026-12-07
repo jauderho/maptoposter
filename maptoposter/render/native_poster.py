@@ -43,6 +43,7 @@ import logging
 import os
 import struct
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
@@ -186,7 +187,8 @@ class NativeMap:
     path_records: set[int] = field(default_factory=set)
     # The capture_cache key of the poster: capture_png writes its capture to the cache. None: not cached.
     capture_key: str | None = None
-    # Called with the capture after capture_png captured the poster (render.poster: the capture template).
+    # Called with the capture once the poster is captured, while it renders (save_png, or
+    # NativeJob.after_capture of render.poster): the capture template. Must not raise.
     on_capture: Callable[[CapturedPoster], None] | None = None
     # The collections, kept alive so that their ids stay unique.
     _artists: list[Collection] = field(default_factory=list)
@@ -784,6 +786,7 @@ def capture_png(fig: Figure, facecolor: str, dpi: int, native: NativeMap) -> Nat
     None if the extension is not available or the poster has a drawing that
     the native renderer does not draw (debug log), or if the capture fails (warning).
     With native.capture_key, the capture is written to the capture cache.
+    native.on_capture is left to the caller.
     """
     render = _native_render_poster_png()
     if render is None:
@@ -793,8 +796,6 @@ def capture_png(fig: Figure, facecolor: str, dpi: int, native: NativeMap) -> Nat
         poster = captured_poster(fig, facecolor, dpi, native)
         if native.capture_key is not None:
             capture_cache.store(native.capture_key, poster)
-        if native.on_capture is not None:
-            native.on_capture(poster)
         return NativeRender(render, native.bundle_path, poster)
     except UnsupportedDrawError as e:
         logger.debug("Native render: not supported (%s); drawing with matplotlib", e)
@@ -810,14 +811,20 @@ def save_png(fig: Figure, facecolor: str, output_file: str, dpi: int, native: Na
     Returns False if the poster has a drawing that the native renderer does
     not draw (debug log) or if the native render fails (warning): the caller
     then saves it with matplotlib (over a partly written file, if any).
+    native.on_capture runs on this thread while the poster renders on another.
     """
     captured = capture_png(fig, facecolor, dpi, native)
     if captured is None:
         return False
-    try:
-        captured.render(output_file, render_threads(), png.png_threads())
-    except Exception as e:  # noqa: BLE001 - never lose a poster: matplotlib draws it instead.
-        log_render_failure(e)
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="maptoposter-render") as executor:
+        rendered = executor.submit(captured.render, output_file, render_threads(), png.png_threads())
+        if native.on_capture is not None:
+            native.on_capture(captured.poster)
+        error = rendered.exception()
+    if error is not None:
+        if not isinstance(error, Exception):
+            raise error
+        log_render_failure(error)
         return False
     captured.log_rendered()
     return True
