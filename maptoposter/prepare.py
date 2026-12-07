@@ -17,9 +17,10 @@ from matplotlib.path import Path as MplPath
 from numpy.typing import NDArray
 lazy import geopandas as gpd
 lazy import osmnx as ox
+lazy import shapely
 lazy from pyproj import Transformer
 
-from maptoposter.bundle import load_prepared, store_prepared
+from maptoposter.bundle import _paths, load_prepared, store_prepared
 from maptoposter.cache import CacheError, _prepared_key
 from maptoposter.layers import LayersConfig, _layers_config_hash
 from maptoposter.road_classes import ROAD_CLASSES, _classify_highway
@@ -82,28 +83,26 @@ def _polygon_paths(gdf: GeoDataFrame | None, crs: Any) -> list[MplPath] | None:
 
     polys = polys.to_crs(crs)
 
-    paths: list[MplPath] = []
-    for geom in polys.geometry:
-        if geom is None or geom.is_empty:
-            continue
-        # geopandas' _sanitize_geoms() normalizes geometries before extracting
-        # components (canonical ring start point/winding). Match that exactly:
-        # it doesn't change the shape, but it does change per-vertex ordering,
-        # which shows up as sub-pixel antialiasing differences at fill edges
-        # if skipped.
-        geom = geom.normalize()
-        sub_polygons = geom.geoms if geom.geom_type == "MultiPolygon" else (geom,)
-        for poly in sub_polygons:
-            paths.append(
-                MplPath.make_compound_path(
-                    MplPath(np.asarray(poly.exterior.coords)[:, :2], closed=True),
-                    *[
-                        MplPath(np.asarray(ring.coords)[:, :2], closed=True)
-                        for ring in poly.interiors
-                    ],
-                )
-            )
-
+    geoms = polys.geometry.to_numpy()
+    geoms = geoms[~(shapely.is_missing(geoms) | shapely.is_empty(geoms))]
+    # geopandas' _sanitize_geoms() normalizes geometries before extracting
+    # components (canonical ring start point/winding). Match that exactly:
+    # it doesn't change the shape, but it does change per-vertex ordering,
+    # which shows up as sub-pixel antialiasing differences at fill edges
+    # if skipped.
+    parts = shapely.get_parts(shapely.normalize(geoms))
+    # Each part's rings (exterior first, then holes) as one flat vertex array.
+    # Codes are those make_compound_path gives Path(ring, closed=True) rings:
+    # MOVETO, LINETOs, CLOSEPOLY on the closing vertex.
+    vertices, vertex_parts = shapely.get_coordinates(parts, return_index=True)
+    ring_sizes = shapely.get_num_coordinates(shapely.get_rings(parts))
+    ring_ends = np.cumsum(ring_sizes)
+    codes = np.full(len(vertices), MplPath.LINETO, dtype=MplPath.code_type)
+    codes[(ring_ends - ring_sizes)[ring_sizes > 0]] = MplPath.MOVETO
+    codes[ring_ends[ring_sizes > 0] - 1] = MplPath.CLOSEPOLY
+    bounds = np.zeros(len(parts) + 1, dtype=np.int64)
+    np.cumsum(np.bincount(vertex_parts, minlength=len(parts)), out=bounds[1:])
+    paths = _paths(vertices, codes, bounds.tolist())
     return paths or None
 
 
