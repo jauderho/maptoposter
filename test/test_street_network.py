@@ -112,12 +112,14 @@ def assert_parity(g: nx.MultiDiGraph, net: sn.StreetNetwork) -> int:
         assert net.n_edges == 0
         return 0
     seg_ox, cls_ox, crs_ox = prepare._project_road_segments(g)
-    seg, cls, crs = prepare._project_street_network(net)
+    coords_ox, offsets_ox, codes_ox = prepare._flat_roads(seg_ox, cls_ox)
+    coords, offsets, codes, crs = prepare._project_street_network(net)
     assert crs == crs_ox
-    assert len(seg) == len(seg_ox)
-    for a, b in zip(seg, seg_ox):
-        assert a.dtype == b.dtype and a.shape == b.shape and np.array_equal(a, b)
-    for (_u, _v, _k, d), c, c_ox in zip(edges, cls, cls_ox):
+    assert coords.dtype == coords_ox.dtype and coords.flags.c_contiguous
+    assert np.array_equal(coords.view(np.uint64), coords_ox.view(np.uint64))  # bit for bit
+    assert offsets.dtype == offsets_ox.dtype and np.array_equal(offsets, offsets_ox)
+    assert codes.dtype == codes_ox.dtype and len(codes) == len(codes_ox)
+    for (_u, _v, _k, d), c, c_ox in zip(edges, codes, codes_ox):
         if not isinstance(d.get("highway"), list):
             assert c == c_ox
     return mixed
@@ -302,7 +304,8 @@ def test_highway_missing_and_mixed_values() -> None:
     ]
     net = check_parity([response(*els)])
     assert "primary" in net.edge_highways()  # residential+primary merged, primary wins
-    assert set(prepare._project_street_network(net)[1]) <= set(road_classes._BASE_ROAD_WIDTHS)
+    codes = prepare._project_street_network(net)[2]
+    assert {road_classes.ROAD_CLASSES[c] for c in codes} <= set(road_classes._BASE_ROAD_WIDTHS)
 
 
 def test_non_string_highway_tag_is_rejected() -> None:
