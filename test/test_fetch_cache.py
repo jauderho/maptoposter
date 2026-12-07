@@ -28,6 +28,7 @@ from maptoposter import config, prepare, road_classes
 from maptoposter import layers as layers_lib
 from maptoposter import themes as theme_lib
 from maptoposter.fetch import osm, street_network
+from maptoposter.fetch import overpass as overpass_fallback
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GRAPH_FIXTURE = REPO_ROOT / "test" / "fixtures" / "venice" / "graph.graphml.gz"
@@ -402,7 +403,7 @@ def test_fetch_layers_from_cache_does_not_install_overpass_fallback(monkeypatch:
     def refuse_install(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("the Overpass fallback must not be installed when no job downloads")
 
-    monkeypatch.setattr(osm.overpass_fallback, "installed", refuse_install)
+    monkeypatch.setattr(overpass_fallback, "installed", refuse_install)
     monkeypatch.setattr(osm, "fetch_streets", _refuse_graph_from_point)
     events = _record_events(monkeypatch)
 
