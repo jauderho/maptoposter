@@ -588,6 +588,39 @@ def test_warm_render_does_not_import_cold_path_modules(env: _Env, capsys: pytest
     assert sorted(modules & COLD_PATH_MODULES) == []
 
 
+# Modules that a cold prepare from complete raw caches (no prepared bundle) must not import.
+OSMNX_MODULES = frozenset({"osmnx", "networkx", "matplotlib.pyplot", "requests"})
+
+
+def test_prepare_from_raw_caches_does_not_import_osmnx(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    """A fresh process that prepares from cached raw data (all present) imports no osmnx and writes the same bundle."""
+    env.cache_coordinates()
+    env.fake_osm()
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "-W", "1", "-H", "1")
+    assert env.run(*args) == 0  # caches the raw data and the prepared bundle
+    capsys.readouterr()
+    (bundle,) = env.cache.glob("prepared_v5_*.mtpb")
+    expected = hashlib.sha256(bundle.read_bytes()).hexdigest()
+    bundle.unlink()
+
+    result = subprocess.run(
+        [sys.executable, "-c", WARM_RUN, str(REPO_ROOT / "create_map_poster.py"), *args],
+        cwd=env.work,
+        env={**os.environ, "CACHE_DIR": str(env.cache)},
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "✓ Using cached street network" in result.stdout
+    assert "✓ Done! Poster saved as" in result.stdout
+    modules = set(json.loads(result.stdout.splitlines()[-1]))
+    assert sorted(modules & OSMNX_MODULES) == []
+    assert hashlib.sha256(bundle.read_bytes()).hexdigest() == expected
+
+
 # --- --topo (synthetic elevation tiles; no network) ---
 
 

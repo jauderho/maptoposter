@@ -195,28 +195,40 @@ def _project_road_segments(g: MultiDiGraph) -> tuple[list[np.ndarray], list[str]
     return segments, classes, crs
 
 
-# Latitude limits of ox.projection.project_gdf's UTM choice (UPS beyond them).
+# Latitude limits of ox.projection.project_gdf's UTM choice (UPS beyond them),
+# and its UPS CRSs.
 _UTM_SOUTH_LIMIT = -80
 _UTM_NORTH_LIMIT = 84
 _UTM_LIMIT_MARGIN = 1e-6
+_UPS_SOUTH_CRS = "epsg:32761"
+_UPS_NORTH_CRS = "epsg:32661"
 
 
 def _street_crs(lon: np.ndarray, lat: np.ndarray) -> CRS:
     """
     CRS that ox.projection.project_gdf picks for these node points, as in
-    _project_road_segments.
+    _project_road_segments, without importing osmnx.
 
-    project_gdf takes UPS if the points' centroid is beyond the UTM latitude
-    limits, else gdf.estimate_utm_crs(), which reads only the total bounds. A
-    centroid lies within the bounds, so when the bounds are inside the limits
-    (with a margin for rounding) the two corner points give the same CRS
-    without building a GeoDataFrame of every node.
+    project_gdf (osmnx 2.x, to_crs=None, unprojected points) takes UPS if
+    the points' centroid is beyond the UTM latitude limits, else
+    gdf.estimate_utm_crs(), which reads only the total bounds, and returns
+    gdf.to_crs(that). This does the same. A centroid lies within the bounds,
+    so when the bounds are inside the limits (with a margin for rounding) the
+    two corner points give the same CRS without building a GeoDataFrame of
+    every node.
     """
     lat_min, lat_max = float(lat.min()), float(lat.max())
     if _UTM_SOUTH_LIMIT + _UTM_LIMIT_MARGIN < lat_min and lat_max < _UTM_NORTH_LIMIT - _UTM_LIMIT_MARGIN:
         lon, lat = np.array([lon.min(), lon.max()]), np.array([lat_min, lat_max])
     node_gdf = gpd.GeoDataFrame(geometry=gpd.points_from_xy(lon, lat), crs=street_network.SOURCE_CRS)
-    crs: CRS = ox.projection.project_gdf(node_gdf).crs  # geopandas has no type hints
+    centroid = node_gdf.union_all().centroid
+    if centroid.y < _UTM_SOUTH_LIMIT:
+        to_crs = _UPS_SOUTH_CRS
+    elif centroid.y > _UTM_NORTH_LIMIT:
+        to_crs = _UPS_NORTH_CRS
+    else:
+        to_crs = node_gdf.estimate_utm_crs()
+    crs: CRS = node_gdf.to_crs(to_crs).crs  # geopandas has no type hints
     return crs
 
 
