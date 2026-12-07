@@ -15,13 +15,15 @@ import networkx as nx
 import numpy as np
 import osmnx as ox
 import pytest
+import shapely
 from matplotlib.backend_bases import RendererBase
 from matplotlib.figure import Figure
 from matplotlib.image import AxesImage
 from matplotlib.patches import Rectangle
+from matplotlib.path import Path as MplPath
 from PIL import Image
 from pyproj import Transformer
-from shapely.geometry import LineString, box
+from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box
 
 from maptoposter import cache as pickle_cache
 from maptoposter import cli, config, prepare, road_classes
@@ -300,6 +302,66 @@ def test_polygon_paths_use_passed_crs_near_utm_zone_boundary() -> None:
     expected = gdf.to_crs(BOUNDARY_CRS).geometry.iloc[0].normalize()
     assert paths is not None and len(paths) == 1
     assert np.array_equal(paths[0].vertices, np.asarray(expected.exterior.coords)[:, :2])
+
+
+def _polygon_paths_per_geometry(gdf: gpd.GeoDataFrame, crs: str) -> list[MplPath]:
+    """Reference: the pre-vectorization _polygon_paths (one make_compound_path per polygon)."""
+    polys = gdf[gdf.geometry.type.isin(["Polygon", "MultiPolygon"])].to_crs(crs)
+    paths: list[MplPath] = []
+    for geom in polys.geometry:
+        if geom is None or geom.is_empty:
+            continue
+        geom = geom.normalize()
+        for poly in geom.geoms if geom.geom_type == "MultiPolygon" else (geom,):
+            paths.append(
+                MplPath.make_compound_path(
+                    MplPath(np.asarray(poly.exterior.coords)[:, :2], closed=True),
+                    *[MplPath(np.asarray(ring.coords)[:, :2], closed=True) for ring in poly.interiors],
+                )
+            )
+    return paths
+
+
+def _ring(cx: float, cy: float, r: float, n: int) -> list[tuple[float, float]]:
+    t = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    return list(zip((cx + r * np.cos(t)).tolist(), (cy + r * np.sin(t)).tolist(), strict=True))
+
+
+def test_polygon_paths_match_per_geometry_compound_paths() -> None:
+    hole = [(11.991, 45.001), (11.992, 45.001), (11.992, 45.002), (11.991, 45.002)]
+    geometries = [
+        box(11.99, 45.0, 11.995, 45.005),
+        Polygon(_ring(11.99, 45.0, 0.01, 300), [_ring(11.99, 45.0, 0.002, 40), _ring(11.995, 45.0, 0.001, 7)]),
+        None,
+        Polygon(),
+        MultiPolygon([Polygon(box(11.99, 45.0, 11.995, 45.005).exterior.coords, [hole]), box(12.0, 45.0, 12.001, 45.001)]),
+        LineString([(11.985, 45.0), (11.995, 45.01)]),
+        Point(11.99, 45.0),
+        Polygon([(11.99, 45.0, 1.0), (11.995, 45.0, 2.0), (11.995, 45.005, 3.0)]),
+        shapely.from_wkt("MULTIPOLYGON (((11.99 45, 11.995 45, 11.995 45.005, 11.99 45)), EMPTY)"),
+        MultiPolygon(),
+        Polygon(_ring(12.0, 45.0, 0.01, 200)),
+    ]
+    gdf = gpd.GeoDataFrame(geometry=geometries, crs="EPSG:4326")
+    paths = prepare._polygon_paths(gdf, BOUNDARY_CRS)
+    expected = _polygon_paths_per_geometry(gdf, BOUNDARY_CRS)
+    assert paths is not None and len(paths) == len(expected) == 8
+    for got, want in zip(paths, expected, strict=True):
+        got_attrs, want_attrs = vars(got).copy(), vars(want).copy()
+        got_v, want_v = np.asarray(got_attrs.pop("_vertices")), np.asarray(want_attrs.pop("_vertices"))
+        assert got_v.dtype == want_v.dtype and got_v.shape == want_v.shape
+        assert np.array_equal(got_v.view(np.uint64), want_v.view(np.uint64))
+        got_c, want_c = np.asarray(got_attrs.pop("_codes")), np.asarray(want_attrs.pop("_codes"))
+        assert got_c.dtype == want_c.dtype and np.array_equal(got_c, want_c)
+        # _should_simplify, _simplify_threshold, _interpolation_steps, _readonly: same values and types.
+        assert got_attrs == want_attrs
+        assert [type(v) for v in got_attrs.values()] == [type(v) for v in want_attrs.values()]
+
+
+@pytest.mark.parametrize("geometries", [[None], [Polygon()], [LineString([(11.985, 45.0), (11.995, 45.01)])]])
+def test_polygon_paths_none_without_polygons(geometries: list[object]) -> None:
+    gdf = gpd.GeoDataFrame(geometry=geometries, crs="EPSG:4326")
+    assert prepare._polygon_paths(gdf, BOUNDARY_CRS) is None
 
 
 def test_line_segments_use_passed_crs_near_utm_zone_boundary() -> None:
