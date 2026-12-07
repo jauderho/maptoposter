@@ -4,16 +4,15 @@ PDF output: matplotlib's PDF stream compression on a second thread.
 matplotlib's PdfFile compresses every small write to a PDF stream on the
 drawing thread: about 30,000 zlib compress() calls (0.4 s) for the page
 content of a large poster, in series with the path formatting. In
-threaded_pdf_streams, each stream collects its writes in batches of about
-PDF_CHUNK_BYTES, and a worker thread gives each write of a batch, in order,
-to matplotlib's own Stream.write. zlib releases the GIL while it compresses,
-so the compression runs while the drawing thread formats the next paths.
+threaded_pdf_streams, each stream batches its writes into PDF_CHUNK_BYTES
+chunks and a worker thread gives them, in order, to matplotlib's own
+Stream.write (the same compressor object and the same input bytes). zlib
+releases the GIL while it compresses, so the compression runs while the
+drawing thread formats the next paths.
 
-The PDF bytes are the same as matplotlib's: the same compressor object gets
-the same compress() calls, with the same input bytes, in the same order.
-The write boundaries matter: with zlib-ng (the zlib module of the Windows
-Python builds), deflate output depends on how the input is split into
-compress() calls.
+The PDF bytes are the same as matplotlib's: deflate output depends on the
+input bytes, the level and the flush points, not on how the input is split
+into compress() calls (test/test_pdf.py checks this on real poster streams).
 """
 
 import logging
@@ -34,12 +33,12 @@ logger = logging.getLogger(__name__)
 # own streams until the identity tests pass there and this is widened.
 VERIFIED_MATPLOTLIB = (3, 11)
 
-# Bytes of stream input per worker task (a batch of whole writes). Each write
-# is one compress() call, which takes the GIL again after it; the drawing
-# thread gives the GIL up only at the switch interval (5 ms). Measured on an
-# Apple M2 (Tokyo noir, a 9.9 MB page content stream from about 30,000
-# writes): the run takes 1.02 s with matplotlib's own streams, 0.95-0.97 s
-# with this.
+# Bytes of stream input per worker task. compress() takes the GIL again after
+# each output block, and the drawing thread gives it up only at the switch
+# interval (5 ms), so small chunks make the worker wait. Measured on an Apple
+# M2 (Tokyo noir, a 9.9 MB page content stream), savefig: 0.72 s on the
+# drawing thread; 0.60 s with 256 KiB chunks, 0.58 s with 1 MiB, 0.61 s with
+# 2 MiB (more of the compression is left after the drawing).
 PDF_CHUNK_BYTES = 1024 * 1024
 # Chunks queued for the worker at most (2 to 16 give the same time).
 PDF_MAX_QUEUED_CHUNKS = 2
@@ -50,7 +49,7 @@ _patch_lock = threading.RLock()
 
 class _ThreadedStream:
     """
-    A backend_pdf.Stream whose write() calls run, unchanged and in order, on a worker thread.
+    A backend_pdf.Stream whose write() calls run in order on a worker thread.
 
     PdfFile uses only write() and end() of its current stream. The worker
     starts at the first full chunk, so a small stream never starts a thread.
@@ -81,10 +80,10 @@ class _ThreadedStream:
         self._pending_bytes += len(data)
         if self._pending_bytes < PDF_CHUNK_BYTES:
             return
-        batch = self._take_pending()
+        chunk = self._take_pending()
         if self._worker is None:
             self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="maptoposter-pdf")
-        self._queued.append(self._worker.submit(self._write_batch, batch))
+        self._queued.append(self._worker.submit(self._write_chunk, chunk))
         if len(self._queued) > PDF_MAX_QUEUED_CHUNKS:
             self._wait(len(self._queued) - PDF_MAX_QUEUED_CHUNKS)
 
@@ -93,26 +92,25 @@ class _ThreadedStream:
         self._wait(len(self._queued))
         self._stop()
         self._ending = True
-        for data in self._take_pending():
-            self._stream.write(data)
+        if self._pending:
+            self._stream.write(self._take_pending())
         self._stream.end()
 
-    def _write_batch(self, batch: tuple[bytes, ...]) -> None:
-        """Worker task: Stream.write of each write of a batch; nothing after a failed write."""
+    def _write_chunk(self, chunk: bytes) -> None:
+        """Worker task: Stream.write of one chunk; nothing after a failed chunk."""
         if self._failed:
             return
         try:
-            for data in batch:
-                self._stream.write(data)
+            self._stream.write(chunk)
         except BaseException:
             self._failed = True
             raise
 
-    def _take_pending(self) -> tuple[bytes, ...]:
-        batch = tuple(self._pending)
+    def _take_pending(self) -> bytes:
+        chunk = b"".join(self._pending)
         self._pending.clear()
         self._pending_bytes = 0
-        return batch
+        return chunk
 
     def _wait(self, count: int) -> None:
         """Wait for the first count queued chunks; on an error, stop the worker, drop the input and raise it."""

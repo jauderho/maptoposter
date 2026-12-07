@@ -134,57 +134,48 @@ def test_threaded_pdf_has_the_bytes_of_matplotlib(
         assert worker.count > 10  # many chunks went through the worker
 
 
-def _compress_calls(monkeypatch: pytest.MonkeyPatch) -> list[list[bytes]]:
-    """From now on, the input of each compress() call of each compressed Stream, in order, one list per stream."""
+def test_zlib_output_does_not_depend_on_the_input_chunks(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, venice: PreparedData) -> None:
+    """The input of every compressed stream of a poster gives the same deflate bytes in any split."""
     streams: list[list[bytes]] = []
     stock_init: Callable[..., None] = STOCK_STREAM.__init__
-
-    class _Recorder:
-        def __init__(self, compressobj: Any, calls: list[bytes]) -> None:
-            self._compressobj = compressobj
-            self._calls = calls
-
-        def compress(self, data: bytes) -> bytes:
-            self._calls.append(bytes(data))
-            result: bytes = self._compressobj.compress(data)
-            return result
-
-        def flush(self, *args: Any) -> bytes:
-            result: bytes = self._compressobj.flush(*args)
-            return result
+    stock_write: Callable[[Any, bytes], None] = STOCK_STREAM.write
+    inputs: dict[int, list[bytes]] = {}
 
     def init(stream: Any, *args: Any, **kwargs: Any) -> None:
         stock_init(stream, *args, **kwargs)
+        inputs[id(stream)] = []
         if stream.compressobj is not None:
-            streams.append([])
-            stream.compressobj = _Recorder(stream.compressobj, streams[-1])
+            streams.append(inputs[id(stream)])
+
+    def write(stream: Any, data: bytes) -> None:
+        inputs[id(stream)].append(data)
+        stock_write(stream, data)
 
     monkeypatch.setattr(STOCK_STREAM, "__init__", init)
-    return streams
+    monkeypatch.setattr(STOCK_STREAM, "write", write)
+    _render_stock(monkeypatch, venice, tmp_path / "stock.pdf")
+    level = matplotlib.rcParams["pdf.compression"]
 
+    def deflate(chunks: list[bytes]) -> bytes:
+        compressor = zlib.compressobj(level)
+        return b"".join([compressor.compress(chunk) for chunk in chunks] + [compressor.flush()])
 
-@pytest.mark.parametrize("name", OPTIONS)
-def test_threaded_pdf_makes_the_compress_calls_of_matplotlib(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, venice: PreparedData, name: str
-) -> None:
-    """
-    Each compressor gets the same compress() calls (same input bytes, same splits, same order) as with matplotlib's own streams.
-
-    The splits matter: with zlib-ng (the zlib of the Windows Python builds),
-    deflate output depends on how the input is split into compress() calls.
-    """
-    with monkeypatch.context() as patch:
-        stock_calls = _compress_calls(patch)
-        _render_stock(monkeypatch, venice, tmp_path / "stock.pdf", **OPTIONS[name])
-    with monkeypatch.context() as patch:
-        threaded_calls = _compress_calls(patch)
-        patch.setattr(pdf, "PDF_CHUNK_BYTES", 4096)
-        worker = _WorkerWrites(patch)
-        _render(venice, tmp_path / "threaded.pdf", **OPTIONS[name])
-    assert worker.count > 10, "the worker made the compress() calls"
-    assert len(stock_calls) > 5
-    assert max(sum(map(len, calls)) for calls in stock_calls) > 100_000
-    assert threaded_calls == stock_calls
+    rng = random.Random(0)
+    largest = max(sum(map(len, writes)) for writes in streams)
+    assert len(streams) > 5
+    assert largest > 100_000
+    for writes in streams:
+        data = b"".join(writes)
+        cuts = sorted(rng.sample(range(1, len(data)), min(100, len(data) - 1))) if len(data) > 1 else []
+        splits = [
+            [data],
+            [data[i : i + 7] for i in range(0, len(data), 7)],
+            [data[i : i + 65536] for i in range(0, len(data), 65536)],
+            [data[start:end] for start, end in zip([0, *cuts], [*cuts, len(data)], strict=True)],
+        ]
+        want = deflate(writes)
+        for split in splits:
+            assert deflate(split) == want
 
 
 class _FailingArtist(Artist):
@@ -276,7 +267,7 @@ def test_worker_error_at_the_end_of_a_stream_is_raised(monkeypatch: pytest.Monke
 
 
 def test_small_stream_starts_no_thread(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Writes below one chunk are written on the calling thread at end(), in order, one Stream.write each."""
+    """Writes below one chunk are written on the calling thread at end(), in order."""
     order: list[tuple[str, bytes]] = []
 
     class FakeStream:
@@ -293,7 +284,7 @@ def test_small_stream_starts_no_thread(monkeypatch: pytest.MonkeyPatch) -> None:
     assert order == []
     assert stream._worker is None
     stream.end()
-    assert order == [("write", b"a"), ("write", b"b"), ("end", b""), ("write", b"length")]
+    assert order == [("write", b"ab"), ("end", b""), ("write", b"length")]
 
 
 def test_stream_is_restored_after_the_block(tmp_path: Path) -> None:
