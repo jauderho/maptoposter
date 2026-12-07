@@ -127,6 +127,8 @@ Output:
 """
 
 import argparse
+import atexit
+import gc
 import logging
 import math
 import sys
@@ -596,6 +598,18 @@ def _positive_float(value: str) -> float:
     return number
 
 
+def _skip_final_collection() -> None:
+    """
+    At exit, freeze the objects of the process (gc.freeze): the interpreter then skips their final garbage collection.
+
+    The objects of matplotlib, numpy and pyproj make that collection take
+    about 40 ms on an Apple M2. The process ends anyway: the memory goes
+    back to the system. Objects freed by reference count are freed as before.
+    """
+    atexit.unregister(gc.freeze)
+    atexit.register(gc.freeze)
+
+
 def main() -> None:
     """Command-line entry point (the maptoposter command, python -m maptoposter and python create_map_poster.py)."""
     parser = argparse.ArgumentParser(
@@ -865,6 +879,7 @@ Examples:
                 "lower --dpi or the poster size"
             )
     configure_logging(args.verbose)
+    _skip_final_collection()
     overpass_fallback.set_primary_url(args.overpass_url)
     postpass.configure(args.postpass or postpass.env_enabled(), args.postpass_url)
 
