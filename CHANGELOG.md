@@ -88,9 +88,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Encode after the draw: 0.31 s → 0.23 s CPU for Tokyo, 0.26 s → 0.18 s for Boston
 - **New dependency `zlib-ng`** - the PNG zlib stream comes from zlib-ng; same pixels, about half the deflate time
   - Encode after the draw for Tokyo: 0.21 s → 0.11 s CPU; files about 30% larger than with the `zlib` module (8.7 MB → 11.4 MB), still smaller than before (13.6 MB)
-- **PDF compression on a second thread** - matplotlib's PDF stream compression runs on a worker thread while the paths are formatted (`maptoposter/render/pdf.py`). The compressor gets the same `compress()` calls, in the same order, so the PDF files are byte-identical on every zlib (zlib-ng, as in the Windows Python builds, gives other bytes if the input is split otherwise)
-  - Tokyo (`-d 18000`, noir): 1.02 s → 0.96 s wall, CPU unchanged; Boston (`-d 8000`, noir): 1.19 s → 1.17 s wall
-  - Only with matplotlib 3.11.x; another series uses matplotlib's own compression, as before
 - **Hillshade blended in bands of rows** - the PNG hillshade upsample and blend work on 64 rows at a time; same pixels, much less temporary memory at high dpi (600 dpi: 0.75 s → 0.26 s CPU)
 - **`--ocean` reads the water polygons without GDAL** - a small shapefile reader (`maptoposter/fetch/shapefile.py`, numpy and shapely only) streams the `.shp` out of the cached zip; `pyogrio` is no longer a direct dependency (it is still installed, because geopandas requires it). Same clipped polygons and same pixels
   - Read of the global dataset for one city: about 4.3 s → 2.7 s CPU; first `--ocean` poster for Boston (`-d 8000`) from cached data: 5.5 s → 3.9 s CPU
