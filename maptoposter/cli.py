@@ -134,9 +134,10 @@ import argparse
 import logging
 import math
 import sys
+import threading
 import time
 import traceback
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from collections.abc import Set as AbstractSet
 from datetime import datetime
 from pathlib import Path
@@ -191,7 +192,7 @@ from maptoposter.themes import (
 )
 
 # Also lazy: modules that only the fetch/build path uses. tqdm is imported
-# in main(), where --all-themes uses it.
+# in _progress, where --all-themes uses it.
 # --topo and --format stl only: elevation tiles (terrain). --format stl only:
 # the 3D-printable terrain model (model3d).
 lazy from maptoposter import model3d, terrain
@@ -619,6 +620,18 @@ def _print_complete() -> None:
     print("=" * 50)
 
 
+def _progress(results: Iterable[str], total: int) -> Iterable[str]:
+    """The --all-themes progress bar (tqdm) over results, the output files."""
+    from tqdm import tqdm
+
+    # Only this process writes the bar: a thread lock is enough. tqdm's
+    # default lock adds a multiprocessing lock, whose creation starts the
+    # multiprocessing resource tracker (one more Python process: about 7 ms
+    # wall and 40 ms CPU on an Apple M2).
+    tqdm.set_lock(threading.RLock())
+    return cast("Iterable[str]", tqdm(results, total=total, desc="Rendering themes", unit="theme"))
+
+
 def _render_from_captures(
     args: argparse.Namespace,
     themes_to_generate: list[str],
@@ -664,19 +677,12 @@ def _render_from_captures(
         draw_matplotlib(prepared[0], job.theme, job.output_file, options)
 
     if args.all_themes:
-        from tqdm import tqdm
-
         logger.info("Rendering %d themes in parallel...", len(themes))
         jobs: list[ThemeJob] = []
         for theme_name, theme in zip(themes_to_generate, themes, strict=True):
             log_loaded_theme(theme, theme_name)
             jobs.append(ThemeJob(theme, generate_output_filename(args.city, theme_name, args.format)))
-        for result_file in tqdm(
-            render_cached_themes(render_png, bundle_path, jobs, posters, options, fallback),
-            total=len(jobs),
-            desc="Rendering themes",
-            unit="theme",
-        ):
+        for result_file in _progress(render_cached_themes(render_png, bundle_path, jobs, posters, options, fallback), len(jobs)):
             logger.info("✓ Rendered %s", result_file)
     else:
         log_loaded_theme(themes[0], args.theme)
@@ -1174,8 +1180,6 @@ Examples:
                 render_poster(prepared, load_theme(theme_name), output_file, options)
                 logger.info("✓ Rendered %s", output_file)
         elif args.all_themes:
-            from tqdm import tqdm
-
             logger.info("Rendering %d themes in parallel...", len(themes_to_generate))
             # Load every theme JSON once in this process and pass the dict
             # itself to each render (and process-pool worker), instead of a
@@ -1184,12 +1188,7 @@ Examples:
                 ThemeJob(load_theme(theme_name), generate_output_filename(args.city, theme_name, args.format))
                 for theme_name in themes_to_generate
             ]
-            for result_file in tqdm(
-                render_all_themes(prepared_key, jobs, options, args.verbose),
-                total=len(jobs),
-                desc="Rendering themes",
-                unit="theme",
-            ):
+            for result_file in _progress(render_all_themes(prepared_key, jobs, options, args.verbose), len(jobs)):
                 logger.info("✓ Rendered %s", result_file)
         else:
             theme = load_theme(args.theme)
