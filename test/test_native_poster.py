@@ -52,6 +52,7 @@ from maptoposter.render import (
     capture_cache,
     capture_template,
     fades,
+    map_geometry,
     native_poster,
     poster,
     roads,
@@ -1839,7 +1840,7 @@ def _matplotlib_fade(color: str, location: str) -> NDArray[np.uint8]:
     image = cast("fades._FadeImage", ax.images[-1])
     width, height = fig.canvas.get_width_height(physical=True)
     fade = image._agg_fade(width, height)
-    assert isinstance(fade, fades.FadeBlend)
+    assert isinstance(fade, map_geometry.FadeBlend)
     return np.concatenate([fade.rows, fade.left.reshape(-1, 4), fade.right.reshape(-1, 4)])
 
 

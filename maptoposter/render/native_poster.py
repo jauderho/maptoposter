@@ -15,7 +15,7 @@ pixel buffer, which keeps every drawing call in order:
 - everything else becomes the extra records, a scene in the
   maptoposter-rs/FORMAT.md layout: the --topo hillshade (HillshadeBlend),
   the --topo contours (one PATH record per contour path), the --gpx
-  routes (one PATH record per route), the fades (fades.FadeBlend), the
+  routes (one PATH record per route), the fades (map_geometry.FadeBlend), the
   glyph bitmaps of each text (matplotlib's own FreeType rendering in
   RendererAgg.draw_text) and the other paths (the divider), cleaned by matplotlib's Path.cleaned (the C++ code of Agg's
   draw_path). The layout's extras_at keeps the order: for each extra
@@ -79,7 +79,8 @@ from maptoposter.render.capture_cache import (
     RenderPosterPng,
     log_render_failure,
 )
-from maptoposter.render.fades import FadeBlend, FadeRecorder
+from maptoposter.render.fades import FadeRecorder
+from maptoposter.render.map_geometry import FadeBlend, fade_payload
 from maptoposter.render.native import NATIVE_RENDER_ENV, native_module, render_threads
 from maptoposter.render.roads import SEPARATE_ROADS
 from maptoposter.render.text_model import TextContext, TextSlot
@@ -803,15 +804,7 @@ class _CaptureRenderer(RendererAgg, FadeRecorder, HillshadeRecorder):
     @override
     def record_fade(self, fade: FadeBlend) -> None:
         """A _FadeImage: one FADE record."""
-        payload = b"".join((
-            capture_template.FADE_HEAD.pack(0, fade.x0, fade.y0, fade.x1, fade.y1, 0.0, 0.0, 0.0, 0.0),
-            np.ascontiguousarray(fade.rows, dtype=np.uint8).tobytes(),
-            capture_template.FADE_EDGE.pack(fade.left_x, fade.left.shape[1]),
-            np.ascontiguousarray(fade.left, dtype=np.uint8).tobytes(),
-            capture_template.FADE_EDGE.pack(fade.right_x, fade.right.shape[1]),
-            np.ascontiguousarray(fade.right, dtype=np.uint8).tobytes(),
-        ))
-        self._extra(_TAG_FADE, payload)
+        self._extra(_TAG_FADE, fade_payload(fade))
 
     def scene(self) -> bytes:
         """The extra records as a scene file (FORMAT.md, float64 coordinates)."""

@@ -4,9 +4,7 @@ Gradient fades: the top and bottom fade images, and the Agg buffer helpers
 and of the --topo hillshade (render.terrain) use.
 """
 
-import math
 from collections.abc import Callable
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, override
 
 import matplotlib.colors as mcolors
@@ -18,6 +16,15 @@ from matplotlib.transforms import Bbox, TransformedBbox
 from numpy.typing import ArrayLike, NDArray
 
 from maptoposter.render.bands import map_row_bands
+from maptoposter.render.map_geometry import (
+    FADE_MIN_FAST_WIDTH,
+    FadeBlend,
+    FadeLocation,
+    Rect,
+    fade_blend,
+    fade_extent,
+    fade_gradient,
+)
 from maptoposter.themes import Theme
 
 if TYPE_CHECKING:
@@ -42,42 +49,8 @@ def _agg_over(color: NDArray[np.int32], alpha: NDArray[np.int32], pixel: NDArray
     return np.where(alpha == 255, color, blended)
 
 
-# _FadeImage: matplotlib resamples strips of this width (pixels). The last
-# column of a strip can differ from the full image, unless it is the image's
-# right edge; the other columns are the same.
-FADE_STRIP_WIDTH = 4
-# Columns at each image edge that can differ from the other columns (for
-# example transparent when the image edge is near a pixel centre).
-FADE_EDGE_COLUMNS = 2
-# Below this image width (pixels) the plain drawing is used.
-FADE_MIN_FAST_WIDTH = 4 * FADE_STRIP_WIDTH
 # Pixel rows of the fade blended in one band (render.bands).
 FADE_BAND_ROWS = 64
-
-
-@dataclass(frozen=True, slots=True)
-class FadeBlend:
-    """
-    What a _FadeImage blends on an Agg canvas (the fast path), in pixels, y down.
-
-    The region [x0, x1) x [y0, y1) is opaque. Each pixel takes its straight-alpha
-    source RGBA from its edge block if its column is in one (left: columns
-    [left_x, left_x + left.shape[1]), right likewise), else from its row
-    (rows[y - y0]); _agg_over is the blend. The columns [inner_x0, inner_x1)
-    are the ones between the edge blocks.
-    """
-
-    x0: int
-    y0: int
-    x1: int
-    y1: int
-    rows: NDArray[np.uint8]  # (y1 - y0, 4)
-    inner_x0: int
-    inner_x1: int
-    left_x: int
-    left: NDArray[np.uint8]  # (y1 - y0, columns, 4)
-    right_x: int
-    right: NDArray[np.uint8]  # (y1 - y0, columns, 4)
 
 
 class FadeRecorder:
@@ -133,38 +106,13 @@ class _FadeImage(AxesImage):
         # _make_image (matplotlib's resampling) has no type hints: bind it to a typed name before the call.
         make_image: Callable[[ArrayLike, Bbox, TransformedBbox, Bbox], tuple[NDArray[np.uint8] | None, float, float, object]]
         make_image = getattr(self, "_make_image")  # noqa: B009 - private matplotlib method, not in the stubs
-        # (pixels top row first, left pixel column, top pixel row) of each strip.
-        strips: list[tuple[NDArray[np.uint8], int, int]] = []
-        for x in (clipped.x0, (clipped.x0 + clipped.x1 - FADE_STRIP_WIDTH) / 2, clipped.x1 - FADE_STRIP_WIDTH):
-            strip = Bbox(np.array([[x, clip.y0], [x + FADE_STRIP_WIDTH, clip.y1]]))
-            image, image_x, image_y, _ = make_image(source, in_bbox, out_bbox, strip)
-            if image is None:
-                return True
-            # Image row 0 is the bottom pixel row. Agg's draw_image truncates the position (C casts).
-            strips.append((np.asarray(image)[::-1], int(image_x), int(height - (image_y + image.shape[0]))))
-        (left_strip, image_x0, image_top), (centre, _, _), (right_strip, right_x, _) = strips
-        image_x1 = right_x + right_strip.shape[1]
-        # The image pixels inside Agg's clip box (rounded, inclusive).
-        x0 = max(image_x0, math.floor(clip.x0 + 0.5), 0)
-        x1 = min(image_x1, math.floor(clip.x1 + 0.5) + 1, width)
-        y0 = max(image_top, math.floor(height - clip.y1 + 0.5), 0)
-        y1 = min(image_top + centre.shape[0], math.floor(height - clip.y0 + 0.5) + 1, height)
-        if x1 <= x0 or y1 <= y0:
-            return True
-        rows = slice(y0 - image_top, y1 - image_top)
-        # The edge columns inside [x0, x1): (first column, pixels) of each edge.
-        edges: list[tuple[int, NDArray[np.uint8]]] = []
-        for edge_x, edge in ((image_x0, left_strip[:, :FADE_EDGE_COLUMNS]),
-                             (image_x1 - FADE_EDGE_COLUMNS, right_strip[:, -FADE_EDGE_COLUMNS:])):
-            e0 = max(edge_x, x0)
-            e1 = max(min(edge_x + FADE_EDGE_COLUMNS, x1), e0)
-            edges.append((e0, edge[rows, e0 - edge_x:e1 - edge_x]))
-        (left_x, left_pixels), (right_x0, right_pixels) = edges
-        return FadeBlend(
-            x0=x0, y0=y0, x1=x1, y1=y1, rows=centre[rows, 0],
-            inner_x0=max(x0, image_x0 + FADE_EDGE_COLUMNS), inner_x1=min(x1, image_x1 - FADE_EDGE_COLUMNS),
-            left_x=left_x, left=left_pixels, right_x=right_x0, right=right_pixels,
-        )
+
+        def strip_image(strip: Rect) -> tuple[NDArray[np.uint8] | None, float, float]:
+            x0, y0, x1, y1 = strip
+            image, image_x, image_y, _ = make_image(source, in_bbox, out_bbox, Bbox(np.array([[x0, y0], [x1, y1]])))
+            return image, image_x, image_y
+
+        return fade_blend((clip.x0, clip.y0, clip.x1, clip.y1), (clipped.x0, clipped.x1), strip_image, width, height)
 
     def _draw_agg(self, renderer: RendererAgg) -> bool:
         """Blend into the Agg buffer (or record, for a FadeRecorder). False if the plain drawing must be used instead."""
@@ -220,28 +168,14 @@ def create_gradient_fade(ax: Axes, color: str, location: str = "bottom", zorder:
     alpha) is blended with a lookup table. SVG and PDF use the plain drawing.
     """
     rgb = np.round(np.array(mcolors.to_rgb(color)) * 255)
-    gradient = np.empty((256, 1, 4), dtype=np.uint8)
-    gradient[:, :, :3] = rgb
-
-    if location == "bottom":
-        gradient[:, 0, 3] = np.arange(255, -1, -1)
-        extent_y_start: float = 0
-        extent_y_end = 0.25
-    else:
-        gradient[:, 0, 3] = np.arange(256)
-        extent_y_start = 0.75
-        extent_y_end = 1.0
-
-    xlim = ax.get_xlim()
-    ylim = ax.get_ylim()
-    y_range = ylim[1] - ylim[0]
-
-    y_bottom = ylim[0] + y_range * extent_y_start
-    y_top = ylim[0] + y_range * extent_y_end
+    # Any location other than "bottom" is the top fade.
+    where: FadeLocation = "bottom" if location == "bottom" else "top"
+    gradient = fade_gradient(rgb, where)
+    left, right, y_bottom, y_top = fade_extent(ax.get_xlim(), ax.get_ylim(), where)
 
     image = ax.imshow(
         gradient,
-        extent=(xlim[0], xlim[1], y_bottom, y_top),
+        extent=(left, right, y_bottom, y_top),
         aspect="auto",
         interpolation="nearest",
         zorder=zorder,

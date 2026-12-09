@@ -37,6 +37,7 @@ from maptoposter.render.capture_cache import (
     log_start,
 )
 from maptoposter.render.fades import _add_fade_artists
+from maptoposter.render.map_geometry import crop_limits
 from maptoposter.render.native import render_threads
 from maptoposter.render.roads import (
     _add_road_artists,
@@ -86,25 +87,9 @@ def get_crop_limits(
     """
     # The prepared bundle is keyed by the center point, so its stored center is
     # this point's; project it only for a bundle without one.
-    center_x, center_y = center_xy if center_xy is not None else project_center(crs, *center_lat_lon)
-
+    center = center_xy if center_xy is not None else project_center(crs, *center_lat_lon)
     fig_width, fig_height = fig.get_size_inches()
-    aspect = fig_width / fig_height
-
-    # Start from the *requested* radius
-    half_x = dist
-    half_y = dist
-
-    # Cut inward to match aspect
-    if aspect > 1:  # landscape → reduce height
-        half_y = half_x / aspect
-    else:  # portrait → reduce width
-        half_x = half_y * aspect
-
-    return (
-        (center_x - half_x, center_x + half_x),
-        (center_y - half_y, center_y + half_y),
-    )
+    return crop_limits(center, (fig_width, fig_height), dist)
 
 
 def render_poster(
