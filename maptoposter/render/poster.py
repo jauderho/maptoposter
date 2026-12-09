@@ -17,10 +17,9 @@ import matplotlib.colors as mcolors
 from matplotlib.axes import Axes
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
-lazy from pyproj import Transformer
 
 from maptoposter.options import RenderOptions
-from maptoposter.prepare import PreparedData
+from maptoposter.prepare import PreparedData, project_center
 from maptoposter.render import png
 from maptoposter.render.areas import _add_line_artists, _add_polygon_artists
 from maptoposter.render.fades import _add_fade_artists
@@ -48,7 +47,11 @@ matplotlib.rcParams["path.simplify_threshold"] = 1.0
 
 
 def get_crop_limits(
-    crs: Any, center_lat_lon: tuple[float, float], fig: Figure, dist: float
+    crs: Any,
+    center_lat_lon: tuple[float, float],
+    fig: Figure,
+    dist: float,
+    center_xy: tuple[float, float] | None = None,
 ) -> tuple[tuple[float, float], tuple[float, float]]:
     """
     Crop inward to preserve aspect ratio while guaranteeing
@@ -60,13 +63,12 @@ def get_crop_limits(
         center_lat_lon: (latitude, longitude) of the map center.
         fig: Matplotlib figure (used for its aspect ratio).
         dist: Requested radius in meters.
+        center_xy: The center already projected into crs (PreparedData["center_xy"]).
+            None projects center_lat_lon with pyproj (project_center).
     """
-    lat, lon = center_lat_lon
-
-    # Project center point into the prepared data's CRS. Uses pyproj directly
-    # (already a transitive dependency via geopandas) instead of osmnx, so this
-    # warm-path call doesn't need to import osmnx.
-    center_x, center_y = Transformer.from_crs("EPSG:4326", crs, always_xy=True).transform(lon, lat)
+    # The prepared bundle is keyed by the center point, so its stored center is
+    # this point's; project it only for a bundle without one.
+    center_x, center_y = center_xy if center_xy is not None else project_center(crs, *center_lat_lon)
 
     fig_width, fig_height = fig.get_size_inches()
     aspect = fig_width / fig_height
@@ -196,7 +198,7 @@ def _set_map_limits(
 ) -> tuple[tuple[float, float], tuple[float, float]]:
     """Set the axes limits to the crop of the poster aspect (get_crop_limits); returns them (xlim, ylim)."""
     # Determine cropping limits to maintain the poster aspect ratio
-    crop_xlim, crop_ylim = get_crop_limits(prepared["crs"], point, fig, dist)
+    crop_xlim, crop_ylim = get_crop_limits(prepared["crs"], point, fig, dist, prepared.get("center_xy"))
     ax.set_aspect("equal", adjustable="box")
     ax.set_xlim(crop_xlim)
     ax.set_ylim(crop_ylim)

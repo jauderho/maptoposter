@@ -81,12 +81,19 @@ A layer whose value is `None` in `PreparedData` (no data) has no arrays.
 ```json
 {"crs": {"type": "pyproj", "srs": "EPSG:32619"},
  "polygons": [["water", true], ["farmland", false], ...],
- "lines": [["rail", true]]}
+ "lines": [["rail", true]],
+ "center_xy": [334321.0, 4521090.5]}
 ```
 
 - `crs`: `{"type": "pyproj", "srs": ...}` (the `pyproj.CRS` input string, as
   pickle keeps it) or `{"type": "str", "value": ...}`.
 - `polygons`, `lines`: layer names in `PreparedData` order; `false` means `None`.
+- `center_xy` (optional): the map center `[x, y]` in the map CRS, from
+  `Transformer.from_crs("EPSG:4326", crs, always_xy=True).transform(lon, lat)`.
+  Two finite JSON numbers written with `repr`, so they read back bit for bit.
+  A file without the key is valid (a reader projects the center itself); a
+  present key that is not two finite numbers makes the file invalid. The key
+  is not part of the layout fingerprint and needs no version bump.
 
 ## Layout fingerprint
 

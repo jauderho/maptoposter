@@ -475,7 +475,7 @@ def test_prepared_v5_bundle_round_trip(tmp_path: Path, monkeypatch: pytest.Monke
     prepared = _prepared(*_random_network(5))
     bundle.store_prepared("prepared_v5_test", prepared)
     loaded = bundle.load_prepared("prepared_v5_test")
-    assert isinstance(loaded, dict) and loaded.keys() == prepared.keys()
+    assert isinstance(loaded, dict) and loaded.keys() - {"center_xy"} == prepared.keys() - {"center_xy"}
     for key in ("road_coords", "road_offsets", "road_classes", "road_twins"):
         assert loaded[key].dtype == prepared[key].dtype and np.array_equal(loaded[key], prepared[key]), key
     assert pickle_cache.PREPARED_CACHE_VERSION == "prepared_v5"
