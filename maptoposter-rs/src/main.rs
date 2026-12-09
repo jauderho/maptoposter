@@ -15,7 +15,8 @@
 //!                      and EXTRAS.bin. OUT.png is 8-bit RGB, pHYs at the layout dpi
 //!   --threads N        worker threads for preparation, bands and PNG encode
 //!                      (default: available CPUs)
-//!   --bands N          horizontal bands rendered in parallel (default: threads);
+//!   --bands N          horizontal bands rendered in parallel at least (default:
+//!                      threads; each 2 MiB PNG row chunk is one band or more);
 //!                      the pixels are the same for every band count
 //!   --verbose, -v      print the render time to stderr
 

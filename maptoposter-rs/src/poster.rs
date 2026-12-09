@@ -14,7 +14,7 @@ use thiserror::Error;
 use crate::bundle::{Bundle, BundleError};
 use crate::coverage::MapCoverage;
 use crate::geom::Raster;
-use crate::idat::CHUNK_BYTES;
+use crate::idat::{self, CHUNK_BYTES};
 use crate::layout::{Layout, LayoutError};
 use crate::map::{self, MapError};
 use crate::png::{self, PngError};
@@ -28,7 +28,8 @@ pub struct PosterOptions<'a> {
     /// The text of the PNG tEXt "Software" chunk (Latin-1 bytes), or None for no chunk.
     pub software: Option<&'a [u8]>,
     /// Threads that build, prepare, render and compress the poster: one pool
-    /// of the larger of `threads` and `png_threads` (the bytes do not depend on either).
+    /// of the larger of `threads` and `png_threads` (at most one PNG thread
+    /// per PNG row chunk); the bytes do not depend on either.
     pub threads: usize,
     /// See `threads`.
     pub png_threads: usize,
@@ -170,9 +171,16 @@ fn check_options(options: &PosterOptions<'_>) -> Result<(), PosterError> {
     Ok(())
 }
 
-/// The pool that renders and compresses a poster of `options`.
-fn poster_pool(options: &PosterOptions<'_>) -> Result<rayon::ThreadPool, PosterError> {
-    thread_pool(options.threads.max(options.png_threads))
+/// The pool that renders and compresses a poster of `options` on `layout`'s
+/// canvas in chunks of `chunk_bytes`: `threads`, or `png_threads` if more,
+/// but no more PNG threads than chunks (as `idat::encode`).
+fn poster_pool(
+    options: &PosterOptions<'_>,
+    layout: &Layout,
+    chunk_bytes: usize,
+) -> Result<rayon::ThreadPool, PosterError> {
+    let chunks = idat::chunk_rows(layout.width, layout.height, chunk_bytes).len();
+    thread_pool(options.threads.max(options.png_threads.min(chunks)))
 }
 
 fn thread_pool(threads: usize) -> Result<rayon::ThreadPool, PosterError> {
@@ -223,7 +231,7 @@ fn poster_parts(
 ) -> Result<(Layout, Vec<Vec<u8>>), PosterError> {
     check_options(options)?;
     let layout = Layout::parse(layout_json)?;
-    let parts = poster_pool(options)?
+    let parts = poster_pool(options, &layout, chunk_bytes)?
         .install(|| render_parts(bundle_path, &layout, extras, options.bands, chunk_bytes))?;
     Ok((layout, parts))
 }
@@ -339,7 +347,8 @@ impl SharedMap {
     ) -> Result<(Layout, Vec<Vec<u8>>), PosterError> {
         check_options(options)?;
         let layout = Layout::parse(layout_json)?;
-        let parts = poster_pool(options)?.install(|| self.render_parts(&layout, extras))?;
+        let parts = poster_pool(options, &layout, self.chunk_bytes)?
+            .install(|| self.render_parts(&layout, extras))?;
         Ok((layout, parts))
     }
 
