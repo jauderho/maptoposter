@@ -21,8 +21,9 @@ import networkx as nx
 import numpy as np
 import osmnx as ox
 import pytest
+from matplotlib.figure import Figure
 from matplotlib.path import Path as MplPath
-from pyproj import CRS
+from pyproj import CRS, Transformer
 from shapely.geometry import LineString, MultiLineString
 
 from maptoposter import bundle, config, parallel, prepare
@@ -90,7 +91,9 @@ def _assert_same(got: PreparedData, want: PreparedData) -> None:
 
     bundle_path is where the data is stored, not data: test_bundle_path_is_the_cache_file checks it.
     """
-    assert [k for k in got if k != "bundle_path"] == [k for k in want if k != "bundle_path"]
+    skip = {"bundle_path", "center_xy"}
+    assert [k for k in got if k not in skip] == [k for k in want if k not in skip]
+    assert got.get("center_xy") == want.get("center_xy")
     for field in ROAD_FIELDS:
         assert got[field].dtype == want[field].dtype, field
         assert got[field].shape == want[field].shape, field
@@ -229,7 +232,7 @@ def test_file_layout_is_aligned_and_little_endian(venice: dict[str, Any]) -> Non
     assert [e.name for e in entries][:4] == list(ROAD_FIELDS)
     assert all(e.offset % bundle.ALIGN == 0 for e in entries)
     assert entries[-1].offset + entries[-1].length == len(data)
-    assert isinstance(meta, dict) and set(meta) == {"crs", "polygons", "lines"}
+    assert isinstance(meta, dict) and set(meta) == {"crs", "polygons", "lines", "center_xy"}
 
 
 def test_unsupported_crs_is_not_cached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -504,3 +507,100 @@ def test_small_fixture_is_current(tmp_path: Path) -> None:
     assert out.read_bytes() == SMALL_FIXTURE.read_bytes()
     _assert_same(bundle.read_bundle(SMALL_FIXTURE), script.fixture_prepared())
     assert SMALL_FIXTURE.stat().st_size < 200_000
+
+
+# --- projected center (meta key center_xy) ---
+
+CENTER_POINTS = (
+    (45.4371908, 12.3345898),  # Venice, UTM 33N
+    (-33.8688197, 151.2092955),  # southern and eastern hemisphere
+    (-34.6037, -58.3816),  # southern and western hemisphere
+    (40.7127753, -74.0059728),  # western hemisphere
+    (35.6811673, 138.0000001),  # on a UTM zone edge (138 E)
+    (51.5, 11.9999999),  # just west of a zone edge (12 E)
+    (-0.0001, 179.9999),  # near the equator and the antimeridian
+)
+
+
+def _utm_crs(lat: float, lon: float) -> CRS:
+    zone = int((lon + 180) // 6) + 1
+    return CRS.from_epsg((32600 if lat >= 0 else 32700) + zone)
+
+
+def _minimal(crs: CRS | str, center: tuple[float, float] | None) -> PreparedData:
+    prepared: PreparedData = {
+        "road_coords": np.zeros((0, 2)),
+        "road_offsets": np.zeros(1, dtype=np.int64),
+        "road_classes": np.zeros(0, dtype=np.uint8),
+        "road_twins": np.zeros(0, dtype=bool),
+        "polygons": {},
+        "lines": {},
+        "crs": crs,
+    }
+    if center is not None:
+        prepared["center_xy"] = center
+    return prepared
+
+
+@pytest.mark.parametrize("point", CENTER_POINTS)
+def test_center_round_trips_bit_for_bit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, point: tuple[float, float]) -> None:
+    monkeypatch.setattr(config, "CACHE_DIR", tmp_path)
+    crs = _utm_crs(*point)
+    center = prepare.project_center(crs, *point)
+    bundle.store_prepared("prepared_v5_center", _minimal(crs, center))
+    loaded = bundle.load_prepared("prepared_v5_center")
+    assert loaded is not None
+    stored = loaded.get("center_xy")
+    assert stored is not None
+    assert struct.pack("<2d", *stored) == struct.pack("<2d", *center)
+
+
+def test_bundle_without_center_loads_with_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An old bundle (no center_xy key) loads, and get_crop_limits projects the center itself."""
+    monkeypatch.setattr(config, "CACHE_DIR", tmp_path)
+    point = CENTER_POINTS[0]
+    crs = _utm_crs(*point)
+    bundle.store_prepared("prepared_v5_old", _minimal(crs, None))
+    assert "center_xy" not in bundle.bundle_arrays(_minimal(crs, None))[1]
+    loaded = bundle.load_prepared("prepared_v5_old")
+    assert loaded is not None and loaded["center_xy"] is None
+    fig = Figure(figsize=(3, 4))
+    limits = poster.get_crop_limits(loaded["crs"], point, fig, 500.0, loaded.get("center_xy"))
+    assert limits == poster.get_crop_limits(crs, point, fig, 500.0)
+
+
+@pytest.mark.parametrize("bad", [[1.0], [1.0, 2.0, 3.0], ["a", "b"], [1.0, float("inf")], [float("nan"), 1.0], "xy", 5, [1, 2]])
+def test_bad_center_metadata_is_a_miss(bad: object) -> None:
+    arrays, meta = bundle.bundle_arrays(_minimal("EPSG:32633", (1.0, 2.0)))
+    meta["center_xy"] = bad
+    with pytest.raises(bundle.BundleError, match="center_xy"):
+        bundle.bundle_to_prepared(arrays, meta)
+
+
+@pytest.mark.parametrize("point", CENTER_POINTS)
+def test_crop_limits_with_stored_center_equal_pyproj(point: tuple[float, float]) -> None:
+    crs = _utm_crs(*point)
+    fig = Figure(figsize=(12, 16))
+    x, y = Transformer.from_crs("EPSG:4326", crs, always_xy=True).transform(point[1], point[0])
+    assert prepare.project_center(crs, *point) == (x, y)
+    stored = poster.get_crop_limits(crs, point, fig, 1000.0, (x, y))
+    assert stored == poster.get_crop_limits(crs, point, fig, 1000.0)
+    assert stored[0][0] < x < stored[0][1] and stored[1][0] < y < stored[1][1]
+
+
+def test_stored_center_does_not_use_pyproj_transformer(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*_a: object, **_k: object) -> None:
+        raise AssertionError("Transformer used")
+
+    monkeypatch.setattr(prepare, "Transformer", type("T", (), {"from_crs": staticmethod(refuse)}), raising=False)
+    limits = poster.get_crop_limits("EPSG:32633", POINT, Figure(figsize=(1, 1)), 10.0, (100.0, 200.0))
+    assert limits == ((90.0, 110.0), (190.0, 210.0))
+
+
+def test_prepared_bundle_stores_the_projected_center(venice: dict[str, Any]) -> None:
+    built = _build(venice)
+    center = built.get("center_xy")
+    assert center is not None
+    assert center == prepare.project_center(built["crs"], *POINT)
+    loaded = bundle.read_bundle(_bundle_file(venice))
+    assert loaded.get("center_xy") == center

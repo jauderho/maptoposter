@@ -62,6 +62,9 @@ class PreparedData(TypedDict):
     # the cache); absent if it is in memory only (a failed layer fetch or
     # cache write). The native PNG renderer maps this file (render.native_poster).
     bundle_path: NotRequired[str]
+    # The map center projected into crs (project_center). None or absent in a
+    # bundle written before the key existed; get_crop_limits then projects it.
+    center_xy: NotRequired[tuple[float, float] | None]
 
 
 def _polygon_paths(gdf: GeoDataFrame | None, crs: Any) -> list[MplPath] | None:
@@ -257,6 +260,12 @@ def _project_street_network(net: street_network.StreetNetwork) -> tuple[np.ndarr
     return coords, offsets, codes, crs
 
 
+def project_center(crs: Any, lat: float, lon: float) -> tuple[float, float]:
+    """The point (lat, lon) in WGS 84 projected into crs, as (x, y) in CRS units (always_xy)."""
+    x, y = Transformer.from_crs("EPSG:4326", crs, always_xy=True).transform(lon, lat)
+    return x, y
+
+
 def prepare_render_data(
     point: tuple[float, float], dist: float, layers_config: LayersConfig, ocean: bool = False
 ) -> PreparedData:
@@ -334,6 +343,7 @@ def prepare_render_data(
         "polygons": polygons,
         "lines": lines,
         "crs": crs,
+        "center_xy": project_center(crs, *point),
     }
 
     # None means the fetch failed (an area with no features gives an empty

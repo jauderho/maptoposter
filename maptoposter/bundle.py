@@ -16,6 +16,7 @@ returns None, and the caller rebuilds and overwrites it.
 
 import json
 import logging
+import math
 import mmap
 import struct
 from dataclasses import dataclass
@@ -181,6 +182,9 @@ def bundle_arrays(prepared: PreparedData) -> tuple[dict[str, np.ndarray], dict[s
             v, o = _line_arrays(segments) if segments else (np.zeros((0, 2)), np.zeros(1, np.int64))
             arrays |= {f"lines/{name}/coords": v, f"lines/{name}/offsets": o}
     meta: dict[str, object] = {"crs": _crs_meta(prepared["crs"]), "polygons": polygon_layers, "lines": line_layers}
+    center = prepared.get("center_xy")
+    if center is not None:
+        meta["center_xy"] = [float(center[0]), float(center[1])]
     return arrays, meta
 
 
@@ -328,6 +332,16 @@ def _layer_names(meta: dict[str, object], kind: str) -> list[tuple[str, bool]]:
     return out
 
 
+def _center_from_meta(meta: dict[str, object]) -> tuple[float, float] | None:
+    """The stored projected map center, or None when the key is absent (a bundle written without it)."""
+    match meta.get("center_xy"):
+        case None:
+            return None
+        case [float(x), float(y)] if math.isfinite(x) and math.isfinite(y):
+            return x, y
+    raise BundleError("bad center_xy metadata")
+
+
 def _paths(vertices: np.ndarray, codes: np.ndarray, bounds: list[int]) -> list[MplPath]:
     """
     Path objects over slices of the flat arrays, with the attributes the
@@ -403,6 +417,7 @@ def bundle_to_prepared(arrays: dict[str, np.ndarray], meta: object) -> PreparedD
         "polygons": polygons,
         "lines": lines,
         "crs": _crs_from_meta(meta.get("crs")),
+        "center_xy": _center_from_meta(meta),
     }
 
 

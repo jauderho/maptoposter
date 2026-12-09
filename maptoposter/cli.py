@@ -1159,7 +1159,8 @@ Examples:
         # --format stl loads the same grid (topo implied), then writes the model instead of a poster.
         if args.topo or args.format == "stl":
             crop_xlim, crop_ylim = get_crop_limits(
-                prepared["crs"], coords, Figure(figsize=(args.width, args.height)), compensated_dist
+                prepared["crs"], coords, Figure(figsize=(args.width, args.height)), compensated_dist,
+                prepared.get("center_xy"),
             )
             terrain_grid = terrain.load_terrain(
                 prepared["crs"], crop_xlim, crop_ylim, config.CACHE_DIR / "terrain", args.terrain_cells,

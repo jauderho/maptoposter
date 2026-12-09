@@ -476,7 +476,7 @@ def test_prepared_v5_bundle_round_trip(tmp_path: Path, monkeypatch: pytest.Monke
     path = bundle.store_prepared("prepared_v5_test", prepared)
     loaded = bundle.load_prepared("prepared_v5_test")
     # The loaded data also names its file (bundle_path).
-    assert isinstance(loaded, dict) and loaded.keys() == {*prepared.keys(), "bundle_path"}
+    assert isinstance(loaded, dict) and loaded.keys() - {"center_xy"} == {*prepared.keys(), "bundle_path"} - {"center_xy"}
     assert loaded.get("bundle_path") == path == str(tmp_path / "prepared_v5_test.mtpb")
     for key in ("road_coords", "road_offsets", "road_classes", "road_twins"):
         assert loaded[key].dtype == prepared[key].dtype and np.array_equal(loaded[key], prepared[key]), key
