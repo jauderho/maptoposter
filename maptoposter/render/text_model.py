@@ -253,6 +253,7 @@ class _Font(Protocol):
     def get_descent(self) -> int: ...
     def get_sfnt_table(self, name: str) -> Mapping[str, object] | None: ...
     def set_charmap(self, i: int) -> None: ...
+    def get_char_index(self, codepoint: int) -> int: ...
     def _layout(self, string: str, *, flags: object, features: None, language: None) -> Sequence[_LayoutItem]: ...
     def _set_transform(self, matrix: Sequence[Sequence[int]], delta: Sequence[int]) -> None: ...
     def _render_glyph(self, index: int, flags: object, mode: object) -> _Bitmap: ...
@@ -275,23 +276,35 @@ _FONT_METHODS: Final = (
 )
 
 
-def _load_ft2font() -> ModuleType | None:
-    """matplotlib.ft2font, loaded from its file without importing the matplotlib package; None if not found."""
-    if (loaded := sys.modules.get("matplotlib.ft2font")) is not None:
+def matplotlib_extension(name: str) -> ModuleType | None:
+    """
+    matplotlib.<name>, a C extension of matplotlib, loaded from its file without importing the matplotlib package.
+
+    The loaded module if matplotlib already imported it. None if not found.
+    The module is not added to sys.modules. render.cross_template loads
+    _path and _image this way.
+    """
+    full_name = f"matplotlib.{name}"
+    if (loaded := sys.modules.get(full_name)) is not None:
         return loaded
     spec = importlib.util.find_spec("matplotlib")  # Finds the package without importing it.
     if spec is None or not spec.submodule_search_locations:
         return None
     for directory in spec.submodule_search_locations:
         for suffix in importlib.machinery.EXTENSION_SUFFIXES:
-            path = Path(directory) / f"ft2font{suffix}"
+            path = Path(directory) / f"{name}{suffix}"
             if not path.is_file():
                 continue
-            loader = importlib.machinery.ExtensionFileLoader("matplotlib.ft2font", str(path))
-            module = importlib.util.module_from_spec(importlib.machinery.ModuleSpec("matplotlib.ft2font", loader, origin=str(path)))
+            loader = importlib.machinery.ExtensionFileLoader(full_name, str(path))
+            module = importlib.util.module_from_spec(importlib.machinery.ModuleSpec(full_name, loader, origin=str(path)))
             loader.exec_module(module)
             return module
     return None
+
+
+def _load_ft2font() -> ModuleType | None:
+    """matplotlib.ft2font, loaded from its file without importing the matplotlib package; None if not found."""
+    return matplotlib_extension("ft2font")
 
 
 @cache
@@ -438,8 +451,14 @@ def _font_extent(font: _Font, size_pt: float, dpi: float) -> tuple[float, float]
     raise ValueError("font without OS/2 and hhea tables")
 
 
-def _draw_position(context: TextContext, slot: TextSlot, flags: object, text: str, size_pt: float) -> tuple[float, float]:
-    """Text._get_layout and Text.draw for one unrotated line: the (x, y) that Text.draw passes to draw_text."""
+def _draw_position(
+    context: TextContext, slot: TextSlot, flags: object, text: str, size_pt: float
+) -> tuple[tuple[float, float], Rect]:
+    """
+    Text._get_layout and Text.draw for one unrotated line: the (x, y) that Text.draw passes to draw_text, and the window.
+
+    The window is Text.get_window_extent: (x0, y0, x1, y1) in display pixels, y up.
+    """
     # The extent of the first font of get_font.
     min_ascent, min_descent = _font_extent(_get_font(context, slot), size_pt, context.figure_dpi)
     # RendererAgg.get_text_width_height_descent (through _prepare_font).
@@ -484,16 +503,72 @@ def _draw_position(context: TextContext, slot: TextSlot, flags: object, text: st
         ymin + height_rot - baseline / 2  # center_baseline
     )
     posx, posy = slot.anchor
+    # Text._get_layout's bbox (from the bounds at the aligned position), translated to the anchor.
+    window_x0 = xmin - offsetx + posx
+    window_y0 = ymin - offsety + posy
+    window = (window_x0, window_y0, window_x0 + (xmax - xmin), window_y0 + height_rot)
     x = (line_x - offsetx) + posx
     y = (line_y - offsety) + posy
     if context.flipy:
         y = context.height - y
-    return x, y
+    return (x, y), window
+
+
+def text_window(context: TextContext, slot: TextSlot, text: str, size_pt: float) -> Rect | None:
+    """
+    The window extent (x0, y0, x1, y1, display pixels, y up) of text in slot at size_pt, as Text.get_window_extent.
+
+    None if text_record does not cover the text (debug log).
+    """
+    if (reason := unsupported(context, slot, text)) is not None:
+        logger.debug("Text model: %r not covered: %s", text, reason)
+        return None
+    freetype = _freetype()
+    if freetype is None:
+        return None
+    try:
+        _, window = _draw_position(context, slot, freetype.load_flags(_typed(context.load_flags, int)), text, float(size_pt))
+    except Exception as e:  # noqa: BLE001 - no model: the caller draws with matplotlib.
+        logger.debug("Text model: window of %r failed: %s", text, e)
+        return None
+    return window
+
+
+@lru_cache(64)
+def _face(path: str, index: int, thread_id: int) -> _Font:
+    """One font file as an FT2Font of its own (no fallbacks), to look up its glyphs."""
+    del thread_id  # Part of the key only: an FT2Font is not shared between threads.
+    freetype = _freetype()
+    if freetype is None:
+        raise RuntimeError("no ft2font")
+    return freetype.font(path, face_index=index)
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_face.cache_clear)
+
+
+def has_glyphs(context: TextContext, slot: TextSlot, text: str) -> bool:
+    """
+    True if each character of text has a glyph in a font of the slot other than the Last Resort font.
+
+    matplotlib warns about a character that only the Last Resort font (or no
+    font) has; text_record gives no warning, so a caller that must log as
+    matplotlib does checks this first. False if it cannot be checked.
+    """
+    fonts = [(path, index) for path, index in slot.fonts if (path, index) != (context.last_resort_path, 0)]
+    try:
+        faces = [_face(path, index, threading.get_ident()) for path, index in fonts]
+        lookup: list[Callable[[int], int]] = [face.get_char_index for face in faces]
+        return all(any(get(ord(char)) != 0 for get in lookup) for char in text)
+    except Exception as e:  # noqa: BLE001 - not checked: the caller draws with matplotlib.
+        logger.debug("Text model: glyphs of %r not checked: %s", text, e)
+        return False
 
 
 def _text_record(freetype: _FreeType, context: TextContext, slot: TextSlot, text: str, size_pt: float) -> bytes:
     flags = freetype.load_flags(_typed(context.load_flags, int))
-    x, y = _draw_position(context, slot, flags, text, size_pt)
+    (x, y), _ = _draw_position(context, slot, flags, text, size_pt)
     # RendererAgg.draw_text: _prepare_font, then _layout (no font features, no language).
     font = _get_font(context, slot)
     font.clear()

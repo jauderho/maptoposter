@@ -4,8 +4,16 @@ name, country, coordinates and credit line, and the script check for the city
 name (is_latin_script).
 
 render.text draws these texts with matplotlib and render.text_model draws
-them without it. Both get the strings and sizes from this module.
+them without it. Both get the strings and sizes from this module. So do
+render.poster and render.cross_template for the names shown (display_names)
+and the scale of the text (scale_factor).
 """
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    # Only used for type hints.
+    from maptoposter.options import RenderOptions
 
 # The roles of the poster texts, in draw order.
 ROLE_CITY = "city"
@@ -21,6 +29,22 @@ BASE_COORDS = 14
 ATTRIBUTION_SIZE = 8
 
 ATTRIBUTION = "© OpenStreetMap contributors"
+
+
+def display_names(options: RenderOptions) -> tuple[str, str]:
+    """
+    The city and country names on the poster (i18n).
+
+    Priority: display_city/display_country > name_label/country_label > city/country.
+    """
+    display_city = options.display_city or options.name_label or options.city
+    display_country = options.display_country or options.country_label or options.country
+    return display_city, display_country
+
+
+def scale_factor(width: float, height: float) -> float:
+    """The scale of the text and of the road and line widths: the smaller poster side over 12 inches (the reference)."""
+    return min(height, width) / 12.0
 
 
 def is_latin_script(text: str) -> bool:

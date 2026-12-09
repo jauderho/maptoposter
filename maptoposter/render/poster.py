@@ -22,7 +22,13 @@ from matplotlib.figure import Figure
 
 from maptoposter.options import RenderOptions
 from maptoposter.prepare import PreparedData, project_center
-from maptoposter.render import capture_cache, capture_template, native_poster, png
+from maptoposter.render import (
+    capture_cache,
+    capture_template,
+    native_poster,
+    png,
+    text_content,
+)
 from maptoposter.render.areas import (
     _add_line_artists,
     _add_polygon_artists,
@@ -216,9 +222,7 @@ def _figure(
         return gid
 
     # Handle display names for i18n support
-    # Priority: display_city/display_country > name_label/country_label > city/country
-    display_city = options.display_city or options.name_label or options.city
-    display_country = options.display_country or options.country_label or options.country
+    display_city, display_country = text_content.display_names(options)
 
     fig, ax = _new_figure(theme, options.width, options.height, svg_gid)
 
@@ -226,7 +230,7 @@ def _figure(
 
     # Calculate scale factor based on smaller dimension (reference 12 inches).
     # Used both for text sizing and for road/line-layer linewidth scaling (issue #125).
-    scale_factor = min(options.height, options.width) / 12.0
+    scale_factor = text_content.scale_factor(options.width, options.height)
 
     # Layer 1b: --topo hillshade and contours
     contours = None
