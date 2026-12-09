@@ -3,14 +3,17 @@ fetch_streets caching (street network, legacy graph pickle, osmnx fallback,
 partial Overpass responses), and for prepare_render_data / --all-themes when a
 layer fetch failed."""
 
+import functools
 import os
 import pickle
 import runpy
 import shutil
 import sys
+import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import geopandas as gpd
 import networkx as nx
@@ -611,3 +614,143 @@ def test_cache_set_replaces_entry_and_leaves_no_temporary_file(cache_dir: Path) 
 
     assert pickle_cache.cache_get(RAW_KEY) == "second"
     assert [p.name for p in cache_dir.iterdir()] == [Path(pickle_cache._cache_path(RAW_KEY)).name]
+
+
+# --- prepare_render_data: feature layers on a worker thread ---
+
+VENICE_DIR = REPO_ROOT / "test" / "fixtures" / "venice"
+
+
+class _Deferred[T]:
+    """A task of _SerialExecutor: result() runs it, in the calling thread."""
+
+    def __init__(self, task: Callable[[], T]) -> None:
+        self.result = task
+
+
+class _SerialExecutor:
+    """Stands in for prepare's ThreadPoolExecutor: each task runs when its result is read, in the calling thread."""
+
+    def __init__(self, max_workers: int) -> None:
+        self.max_workers = max_workers
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+    def submit[**P, T](self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs) -> _Deferred[T]:
+        return _Deferred(functools.partial(fn, *args, **kwargs))
+
+
+def _patch_venice_inputs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Venice street network (Overpass fixture), polygon layers (gpkg fixtures) and, as rail, the water outlines."""
+    install_fake_download(monkeypatch)
+    frames = {p.stem: gpd.read_file(p) for p in sorted(VENICE_DIR.glob("*.gpkg"))}
+    water = features.FeatureLayer.from_frame(frames["water"])
+    rail = features.FeatureLayer(shapely.boundary(water.geometries), water.crs)
+
+    def fake_features(point: tuple[float, float], dist: float, tags: dict[str, Any], name: str) -> features.FeatureLayer:
+        if name == "rail":
+            return rail
+        return features.FeatureLayer.from_frame(frames.get(name, gpd.GeoDataFrame(geometry=[], crs="EPSG:4326")))
+
+    monkeypatch.setattr(osm, "fetch_features", fake_features)
+
+
+def _prepare_venice(cache_dir: Path) -> tuple[prepare.PreparedData, bytes]:
+    """A cold prepare_render_data of the Venice fixture, and the bundle file it stored."""
+    for f in _prepared_files(cache_dir):
+        f.unlink()
+    prepared = prepare.prepare_render_data(POINT, DIST, layers_lib.load_layers_config())
+    (path,) = _prepared_files(cache_dir)
+    return prepared, path.read_bytes()
+
+
+def _same_bits(a: np.ndarray, b: np.ndarray) -> bool:
+    return a.dtype == b.dtype and a.shape == b.shape and a.tobytes() == b.tobytes()
+
+
+def test_prepare_layer_thread_matches_serial(monkeypatch: pytest.MonkeyPatch, cache_dir: Path) -> None:
+    """The feature layers made on the worker thread are bit for bit the serial ones, and so is the bundle."""
+    _patch_venice_inputs(monkeypatch)
+    threads: list[int] = []
+    feature_layers = prepare._feature_layers
+
+    def recording_feature_layers(*args: Any) -> Any:
+        threads.append(threading.get_ident())
+        return feature_layers(*args)
+
+    monkeypatch.setattr(prepare, "_feature_layers", recording_feature_layers)
+    threaded, threaded_file = _prepare_venice(cache_dir)
+    monkeypatch.setattr(prepare, "ThreadPoolExecutor", _SerialExecutor)
+    serial, serial_file = _prepare_venice(cache_dir)
+
+    assert threads[0] != threading.get_ident()
+    assert threads[1] == threading.get_ident()
+    assert threaded_file == serial_file
+    for key in ("road_coords", "road_offsets", "road_classes", "road_twins"):
+        assert _same_bits(threaded[key], serial[key]), key
+    assert threaded["crs"] == serial["crs"]
+    assert threaded.get("center_xy") == serial.get("center_xy")
+    assert threaded["polygons"].keys() == serial["polygons"].keys()
+    assert any(layer is not None for layer in serial["polygons"].values())
+    for name, layer in serial["polygons"].items():
+        other = threaded["polygons"][name]
+        if layer is None or other is None:
+            assert layer is other, name
+            continue
+        for part in ("vertices", "codes", "offsets"):
+            assert _same_bits(getattr(other, part), getattr(layer, part)), (name, part)
+    assert threaded["lines"].keys() == serial["lines"].keys()
+    rail = serial["lines"]["rail"]
+    other_rail = threaded["lines"]["rail"]
+    assert rail is not None and other_rail is not None and len(rail) == len(other_rail) > 0
+    assert all(_same_bits(a, b) for a, b in zip(other_rail, rail))
+
+
+def test_prepare_layer_thread_error_reaches_caller(monkeypatch: pytest.MonkeyPatch, cache_dir: Path) -> None:
+    """An exception in the worker reaches the caller as it does serially, and nothing is cached."""
+    _patch_venice_inputs(monkeypatch)
+
+    def failing_polygon_layer(layer: features.FeatureLayer | None, crs: Any) -> None:
+        raise ValueError("bad layer")
+
+    monkeypatch.setattr(prepare, "_polygon_layer", failing_polygon_layer)
+    layers = layers_lib.load_layers_config()
+    with pytest.raises(ValueError, match="^bad layer$"):
+        prepare.prepare_render_data(POINT, DIST, layers)
+    monkeypatch.setattr(prepare, "ThreadPoolExecutor", _SerialExecutor)
+    with pytest.raises(ValueError, match="^bad layer$"):
+        prepare.prepare_render_data(POINT, DIST, layers)
+    assert _prepared_files(cache_dir) == []
+
+
+def test_prepare_road_error_waits_for_layer_thread(monkeypatch: pytest.MonkeyPatch, cache_dir: Path) -> None:
+    """An exception on the main thread reaches the caller only after the worker has stopped."""
+    _patch_venice_inputs(monkeypatch)
+    raised = threading.Event()
+    worker_done = threading.Event()
+    feature_layers = prepare._feature_layers
+
+    def slow_feature_layers(*args: Any) -> Any:
+        assert raised.wait(5)
+        threading.Event().wait(0.2)  # time.sleep is patched out by cache_dir
+        result = feature_layers(*args)
+        worker_done.set()
+        return result
+
+    def failing_twin_flags(*_args: Any) -> None:
+        raised.set()
+        raise RuntimeError("bad roads")
+
+    monkeypatch.setattr(prepare, "_feature_layers", slow_feature_layers)
+    monkeypatch.setattr(prepare, "_road_twin_flags", failing_twin_flags)
+    threads_before = set(threading.enumerate())
+    with pytest.raises(RuntimeError, match="^bad roads$"):
+        prepare.prepare_render_data(POINT, DIST, layers_lib.load_layers_config())
+
+    assert worker_done.is_set()
+    assert set(threading.enumerate()) <= threads_before
+    assert _prepared_files(cache_dir) == []

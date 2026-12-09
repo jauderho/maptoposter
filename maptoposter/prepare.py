@@ -11,6 +11,7 @@ the fetch or build modules: they are lazy imports, used on a cache miss only.
 import logging
 import time
 from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
+lazy from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 from numpy.typing import NDArray
@@ -41,6 +42,8 @@ lazy from maptoposter.fetch.osm import fetch_layers
 if TYPE_CHECKING:
     # Only used for type hints.
     from networkx import MultiDiGraph
+
+    from maptoposter.fetch.osm import FetchedLayers
 
 logger = logging.getLogger(__name__)
 
@@ -252,7 +255,9 @@ def _street_crs(lon: np.ndarray, lat: np.ndarray) -> CRS:
     return CRS.from_epsg(utm_crs_list[0].code)
 
 
-def _project_street_network(net: street_network.StreetNetwork) -> tuple[np.ndarray, np.ndarray, np.ndarray, CRS]:
+def _project_street_network(
+    net: street_network.StreetNetwork, crs: CRS | None = None
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, CRS]:
     """
     Project a StreetNetwork and classify its edges by highway tag.
 
@@ -263,9 +268,12 @@ def _project_street_network(net: street_network.StreetNetwork) -> tuple[np.ndarr
     coordinates (one pyproj call over every coordinate row, as for edge
     geometries there). Only the class of merged edges with mixed highway
     values can differ (see street_network).
+
+    crs: the _street_crs of the network's nodes, if already known.
     """
-    n = net.n_nodes
-    crs = _street_crs(net.lon[:n], net.lat[:n])
+    if crs is None:
+        n = net.n_nodes
+        crs = _street_crs(net.lon[:n], net.lat[:n])
     x, y = Transformer.from_crs(street_network.SOURCE_CRS, crs, always_xy=True).transform(net.lon, net.lat)
     coords = np.ascontiguousarray(np.column_stack((x, y))[net.edge_coords], dtype=np.float64)
     offsets = np.asarray(net.edge_offsets, dtype=np.int64)
@@ -273,6 +281,21 @@ def _project_street_network(net: street_network.StreetNetwork) -> tuple[np.ndarr
     classes = [_classify_highway(h) for h in net.highway_values] + [_classify_highway("unclassified")]
     codes = np.array([code_of[c] for c in classes], dtype=np.uint8)[net.highway]
     return coords, offsets, codes, crs
+
+
+def _feature_layers(
+    fetched: FetchedLayers, layers_config: LayersConfig, crs: CRS
+) -> tuple[dict[str, PolygonLayer | None], dict[str, list[np.ndarray] | None]]:
+    """The configured polygon and line layers of fetched, projected into crs (_polygon_layer, _line_segments)."""
+    polygons = {
+        layer["name"]: _polygon_layer(fetched["polygons"].get(layer["name"]), crs)
+        for layer in layers_config["polygon_layers"]
+    }
+    lines = {
+        layer["name"]: _line_segments(fetched["lines"].get(layer["name"]), crs)
+        for layer in layers_config["line_layers"]
+    }
+    return polygons, lines
 
 
 def project_center(crs: Any, lat: float, lon: float) -> tuple[float, float]:
@@ -334,19 +357,23 @@ def prepare_render_data(
     logger.info("Preparing render data (projecting + classifying roads)...")
     prepare_start = time.perf_counter()
     if isinstance(streets, street_network.StreetNetwork):
-        road_coords, road_offsets, road_classes, crs = _project_street_network(streets)
+        # The feature layers (shapely and pyproj calls, mostly without the GIL)
+        # are projected on one worker thread while this thread projects the
+        # roads. Both use the same CRS object: pyproj CRS and Transformer
+        # objects are thread safe (pyproj >= 3.1: one PROJ context and one
+        # PROJ object per thread). The worker alone uses the layer geometries.
+        n = streets.n_nodes
+        crs = _street_crs(streets.lon[:n], streets.lat[:n])
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            layers_future = executor.submit(_feature_layers, fetched, layers_config, crs)
+            road_coords, road_offsets, road_classes, _ = _project_street_network(streets, crs)
+            road_twins = _road_twin_flags(road_coords, road_offsets, road_classes)
+            polygons, lines = layers_future.result()
     else:
         segments, classes, crs = _project_road_segments(streets)
         road_coords, road_offsets, road_classes = _flat_roads(segments, classes)
-
-    polygons = {
-        layer["name"]: _polygon_layer(fetched["polygons"].get(layer["name"]), crs)
-        for layer in layers_config["polygon_layers"]
-    }
-    lines = {
-        layer["name"]: _line_segments(fetched["lines"].get(layer["name"]), crs)
-        for layer in layers_config["line_layers"]
-    }
+        polygons, lines = _feature_layers(fetched, layers_config, crs)
+        road_twins = _road_twin_flags(road_coords, road_offsets, road_classes)
 
     if ocean:
         ocean_gdf = _fetch_ocean_gdf(point, dist)
@@ -356,7 +383,7 @@ def prepare_render_data(
         "road_coords": road_coords,
         "road_offsets": road_offsets,
         "road_classes": road_classes,
-        "road_twins": _road_twin_flags(road_coords, road_offsets, road_classes),
+        "road_twins": road_twins,
         "polygons": polygons,
         "lines": lines,
         "crs": crs,
