@@ -18,21 +18,21 @@ from maptoposter.prepare import PreparedData
 
 # The --road-render and --road-twins modes (RoadRender, RoadTwins,
 # ROAD_RENDER_MODES, ROAD_TWIN_MODES) are in road_classes: the cli reads them
-# with no matplotlib import.
+# with no matplotlib import. So are the combined class order and the classes
+# drawn (render.cross_template reads them with no matplotlib import).
 from maptoposter.road_classes import (
     _BASE_ROAD_WIDTHS,
+    _COMBINED_ROAD_ORDER,
     ROAD_CLASSES,
     RoadRender,
     RoadTwins,
+    _combined_road_classes,
+    road_draw_mask,
 )
 from maptoposter.themes import Theme
 
 logger = logging.getLogger(__name__)
 
-# Class draw order of "combined" mode: minor roads first, major roads on top.
-# "default" goes under "residential" (same width; residential is the more
-# specific class).
-_COMBINED_ROAD_ORDER: tuple[str, ...] = ("default", "residential", "tertiary", "secondary", "primary", "motorway")
 # Width multipliers for --road-twins drop, in both road render modes. A two-way
 # street drawn twice (keep) blends its anti-aliased edges twice and looks
 # heavier; drawn once it loses ink. Measured on Boston, Hong Kong, New York and
@@ -122,17 +122,9 @@ def _combined_road_paths(
     return paths
 
 
-def _combined_road_classes(offsets: np.ndarray, classes: np.ndarray, edges: NDArray[np.bool_]) -> list[str]:
-    """The road classes of _combined_road_paths (same arguments), in the same order, without building the paths."""
-    drawn = classes[edges & (np.diff(offsets) > 0)]
-    present = np.bincount(drawn, minlength=len(ROAD_CLASSES)) > 0
-    return [c for c in _COMBINED_ROAD_ORDER if present[ROAD_CLASSES.index(c)]]
-
-
 def _road_draw_mask(prepared: PreparedData, road_twins: RoadTwins) -> NDArray[np.bool_]:
     """True for the road edges drawn with road_twins (all, or not the twins)."""
-    classes = prepared["road_classes"]
-    return ~prepared["road_twins"] if road_twins == "drop" else np.ones(len(classes), dtype=bool)
+    return road_draw_mask(prepared["road_twins"], road_twins)
 
 
 def _fill_combined_road_paths(

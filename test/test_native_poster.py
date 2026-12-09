@@ -40,7 +40,7 @@ from PIL import Image
 from pyproj import Transformer
 from shapely.geometry import LineString
 
-from maptoposter import config, fonts, parallel, prepare
+from maptoposter import config, fonts, parallel, prepare, road_classes
 from maptoposter import layers as layers_lib
 from maptoposter import themes as theme_lib
 from maptoposter.bundle import bundle_arrays, read_bundle, write_bundle
@@ -1031,7 +1031,7 @@ def test_combined_road_classes_are_those_of_the_paths() -> None:
         classes = rng.integers(0, 6, len(lengths)).astype(np.uint8)
         edges = rng.random(len(lengths)) < 0.7
         want = [c for c, _ in roads._combined_road_paths(coords, offsets, classes, edges)]
-        assert roads._combined_road_classes(offsets, classes, edges) == want
+        assert road_classes._combined_road_classes(offsets, classes, edges) == want
 
 
 # --- Private matplotlib API guard ---------------------------------------------------

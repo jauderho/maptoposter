@@ -7,10 +7,15 @@ it), so its order is part of the prepared cache format. A leaf module: the
 fetch (street network merge rank), prepare and render code all use it.
 
 Also the --road-render and --road-twins modes (render.roads draws them): the
-cli reads them with no matplotlib import.
+cli reads them with no matplotlib import. And the road classes that "combined"
+mode draws (_combined_road_classes), which render.cross_template reads with
+no matplotlib import.
 """
 
 from typing import Literal
+
+lazy import numpy as np
+lazy from numpy.typing import NDArray
 
 # --road-render modes. "separate": one LineCollection with one path per edge,
 # in edge order (classes interleaved). "combined": one compound path per road
@@ -35,6 +40,22 @@ _BASE_ROAD_WIDTHS: frozendict[str, float] = frozendict({
 })
 # Road class codes of PreparedData["road_classes"]: index into this tuple.
 ROAD_CLASSES: tuple[str, ...] = tuple(_BASE_ROAD_WIDTHS)
+# Class draw order of "combined" mode: minor roads first, major roads on top.
+# "default" goes under "residential" (same width; residential is the more
+# specific class).
+_COMBINED_ROAD_ORDER: tuple[str, ...] = ("default", "residential", "tertiary", "secondary", "primary", "motorway")
+
+
+def road_draw_mask(twins: NDArray[np.bool_], road_twins: RoadTwins) -> NDArray[np.bool_]:
+    """True for the road edges drawn with road_twins (all, or not the twins), from PreparedData["road_twins"]."""
+    return ~twins if road_twins == "drop" else np.ones(len(twins), dtype=bool)
+
+
+def _combined_road_classes(offsets: np.ndarray, classes: np.ndarray, edges: NDArray[np.bool_]) -> list[str]:
+    """The road classes of render.roads._combined_road_paths (same arguments), in the same order, without building the paths."""
+    drawn = classes[edges & (np.diff(offsets) > 0)]
+    present = np.bincount(drawn, minlength=len(ROAD_CLASSES)) > 0
+    return [c for c in _COMBINED_ROAD_ORDER if present[ROAD_CLASSES.index(c)]]
 
 
 def _classify_highway(highway: str | list[str] | None) -> str:

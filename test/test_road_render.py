@@ -95,7 +95,7 @@ def test_combined_paths_codes_and_vertices_per_class() -> None:
 
 
 def test_combined_paths_follow_minor_to_major_order() -> None:
-    order = list(roads._COMBINED_ROAD_ORDER)
+    order = list(road_classes._COMBINED_ROAD_ORDER)
     segments = [_seg((i, 0), (i, 1)) for i in range(len(order))]
     paths = _paths(segments, list(reversed(order)))
     assert [name for name, _ in paths] == order
@@ -105,7 +105,7 @@ def test_combined_paths_follow_minor_to_major_order() -> None:
 
 def test_combined_paths_vertex_total_matches_segments() -> None:
     rng = np.random.default_rng(7)
-    classes = list(roads._COMBINED_ROAD_ORDER)
+    classes = list(road_classes._COMBINED_ROAD_ORDER)
     segments = [rng.random((int(rng.integers(2, 9)), 2)) for _ in range(200)]
     seg_classes = [classes[int(i)] for i in rng.integers(0, len(classes), 200)]
     paths = _paths(segments, seg_classes)
@@ -251,7 +251,7 @@ def test_combined_differs_only_where_segments_overlap() -> None:
 
 def test_render_poster_combined_is_deterministic(tmp_path: Path) -> None:
     rng = np.random.default_rng(3)
-    classes = list(roads._COMBINED_ROAD_ORDER)
+    classes = list(road_classes._COMBINED_ROAD_ORDER)
     center = np.array(Transformer.from_crs("EPSG:4326", "EPSG:32633", always_xy=True).transform(12.3, 45.0))
     segments = [center + rng.random((4, 2)) * 1000 - 500 for _ in range(300)]
     seg_classes = [classes[i % len(classes)] for i in range(300)]
@@ -399,7 +399,7 @@ def test_twins_match_reference_on_random_network() -> None:
     classes: list[str] = []
     for i in range(400):
         seg = grid[i, : int(rng.integers(1, 6))]
-        road_class = roads._COMBINED_ROAD_ORDER[int(rng.integers(0, 2))]
+        road_class = road_classes._COMBINED_ROAD_ORDER[int(rng.integers(0, 2))]
         segments.append(seg)
         classes.append(road_class)
         if rng.random() < 0.6:  # two-way: add the reversed twin, sometimes much later
@@ -510,7 +510,7 @@ def test_v4_twin_flags_render_like_removing_the_twins(tmp_path: Path, road_rende
 
 @pytest.mark.parametrize("road_render", road_classes.ROAD_RENDER_MODES)
 def test_drop_scales_widths_and_keep_does_not(road_render: road_classes.RoadRender) -> None:
-    order = list(roads._COMBINED_ROAD_ORDER)
+    order = list(road_classes._COMBINED_ROAD_ORDER)
     prepared = _prepared([_seg((i, 0), (i, 1)) for i in range(len(order))], order)
     widths: dict[str, list[float]] = {}
     for twins in road_classes.ROAD_TWIN_MODES:
