@@ -1,7 +1,7 @@
 """
 Poster text: the city name, country, coordinates and divider line, and the
-credit line, with the default fonts (FONTS) and the script check for the city
-name (is_latin_script).
+credit line, with the default fonts (FONTS). The strings and font sizes are
+those of render.text_content (is_latin_script is there too).
 """
 
 from collections.abc import Callable
@@ -9,8 +9,10 @@ from typing import TYPE_CHECKING
 
 from matplotlib.axes import Axes
 from matplotlib.font_manager import FontProperties
+from matplotlib.text import Text
 
 from maptoposter.fonts import load_fonts
+from maptoposter.render import text_content
 from maptoposter.themes import Theme
 
 # --topo only: the elevation data credit.
@@ -26,44 +28,6 @@ FONTS = load_fonts()
 # Font loading is in maptoposter.fonts.
 
 
-def is_latin_script(text: str) -> bool:
-    """
-    Check if text is primarily Latin script.
-    Used to determine if letter-spacing should be applied to city names.
-
-    :param text: Text to analyze
-    :return: True if text is primarily Latin script, False otherwise
-    """
-    if not text:
-        return True
-
-    latin_count = 0
-    total_alpha = 0
-
-    for char in text:
-        if char.isalpha():
-            total_alpha += 1
-            # Latin Unicode ranges:
-            # - Basic Latin: U+0000 to U+007F
-            # - Latin-1 Supplement: U+0080 to U+00FF
-            # - Latin Extended-A: U+0100 to U+017F
-            # - Latin Extended-B: U+0180 to U+024F
-            if ord(char) < 0x250:
-                latin_count += 1
-
-    # If no alphabetic characters, default to Latin (numbers, symbols, etc.)
-    if total_alpha == 0:
-        return True
-
-    # Consider it Latin if >80% of alphabetic characters are Latin
-    return (latin_count / total_alpha) > 0.8
-
-
-def coordinates_text(lat: float, lon: float) -> str:
-    """The coordinates line: absolute degrees with the hemisphere letters (no minus sign)."""
-    return f"{abs(lat):.4f}° {'N' if lat >= 0 else 'S'} / {abs(lon):.4f}° {'E' if lon >= 0 else 'W'}"
-
-
 def _add_text_artists(
     ax: Axes,
     theme: Theme,
@@ -73,54 +37,34 @@ def _add_text_artists(
     fonts: dict[str, str] | None,
     scale_factor: float,
     svg_gid: Callable[[str, str], str | None],
-) -> None:
-    """The city name, country, coordinates and divider line (zorder 11); fonts falls back to FONTS."""
-    # Base font sizes (at 12 inches width)
-    base_main = 60
-    base_sub = 22
-    base_coords = 14
+) -> list[tuple[str, Text]]:
+    """
+    The city name, country, coordinates and divider line (zorder 11); fonts falls back to FONTS.
 
+    Returns the texts and their roles (text_content.ROLE_*), in draw order.
+    """
     # 4. Typography - use custom fonts if provided, otherwise use default FONTS
     active_fonts = fonts or FONTS
     if active_fonts:
         # font_main is calculated dynamically later based on length
         font_sub = FontProperties(
-            fname=active_fonts["light"], size=base_sub * scale_factor
+            fname=active_fonts["light"], size=text_content.country_font_size(scale_factor)
         )
         font_coords = FontProperties(
-            fname=active_fonts["regular"], size=base_coords * scale_factor
+            fname=active_fonts["regular"], size=text_content.coordinates_font_size(scale_factor)
         )
     else:
         # Fallback to system fonts
         font_sub = FontProperties(
-            family="monospace", weight="normal", size=base_sub * scale_factor
+            family="monospace", weight="normal", size=text_content.country_font_size(scale_factor)
         )
         font_coords = FontProperties(
-            family="monospace", size=base_coords * scale_factor
+            family="monospace", size=text_content.coordinates_font_size(scale_factor)
         )
 
-    # Format city name based on script type
-    # Latin scripts: apply uppercase and letter spacing for aesthetic
-    # Non-Latin scripts (CJK, Thai, Arabic, etc.): no spacing, preserve case structure
-    if is_latin_script(display_city):
-        # Latin script: uppercase with letter spacing (e.g., "P  A  R  I  S")
-        spaced_city = "  ".join(list(display_city.upper()))
-    else:
-        # Non-Latin script: no spacing, no forced uppercase
-        # For scripts like Arabic, Thai, Japanese, etc.
-        spaced_city = display_city
-
-    # Dynamically adjust font size based on city name length to prevent truncation
-    # We use the already scaled "main" font size as the starting point.
-    base_adjusted_main = base_main * scale_factor
-    city_char_count = len(display_city)
-
-    # Heuristic: If length is > 10, start reducing.
-    if city_char_count > 10:
-        length_factor = 10 / city_char_count
-        adjusted_font_size = max(base_adjusted_main * length_factor, 10 * scale_factor)
-    else:
-        adjusted_font_size = base_adjusted_main
+    # City name: letter spaced for Latin scripts; its font size from its length.
+    spaced_city = text_content.city_text(display_city)
+    adjusted_font_size = text_content.city_font_size(display_city, scale_factor)
 
     if active_fonts:
         font_main_adjusted = FontProperties(
@@ -132,7 +76,7 @@ def _add_text_artists(
         )
 
     # --- BOTTOM TEXT ---
-    ax.text(
+    city = ax.text(
         0.5,
         0.14,
         spaced_city,
@@ -144,10 +88,10 @@ def _add_text_artists(
         gid=svg_gid("text-city", "Text: city"),
     )
 
-    ax.text(
+    country = ax.text(
         0.5,
         0.10,
-        display_country.upper(),
+        text_content.country_text(display_country),
         transform=ax.transAxes,
         color=theme["text"],
         ha="center",
@@ -156,12 +100,10 @@ def _add_text_artists(
         gid=svg_gid("text-country", "Text: country"),
     )
 
-    coords = coordinates_text(*point)
-
-    ax.text(
+    coordinates = ax.text(
         0.5,
         0.07,
-        coords,
+        text_content.coordinates_text(point),
         transform=ax.transAxes,
         color=theme["text"],
         alpha=0.7,
@@ -180,20 +122,27 @@ def _add_text_artists(
         zorder=11,
         gid=svg_gid("text-divider", "Text: divider"),
     )
+    return [
+        (text_content.ROLE_CITY, city),
+        (text_content.ROLE_COUNTRY, country),
+        (text_content.ROLE_COORDINATES, coordinates),
+    ]
 
 
-def _add_attribution_artist(ax: Axes, theme: Theme, terrain_grid: TerrainGrid | None, svg_gid: Callable[[str, str], str | None]) -> None:
-    """The credit line (bottom right, zorder 11): OpenStreetMap, plus the elevation data with a terrain grid."""
+def _add_attribution_artist(ax: Axes, theme: Theme, terrain_grid: TerrainGrid | None, svg_gid: Callable[[str, str], str | None]) -> tuple[str, Text]:
+    """
+    The credit line (bottom right, zorder 11): OpenStreetMap, plus the elevation data with a terrain grid.
+
+    Returns the text and its role (text_content.ROLE_ATTRIBUTION).
+    """
     # --- ATTRIBUTION (bottom right) ---
     if FONTS:
-        font_attr = FontProperties(fname=FONTS["light"], size=8)
+        font_attr = FontProperties(fname=FONTS["light"], size=text_content.ATTRIBUTION_SIZE)
     else:
-        font_attr = FontProperties(family="monospace", size=8)
+        font_attr = FontProperties(family="monospace", size=text_content.ATTRIBUTION_SIZE)
 
-    credit = "© OpenStreetMap contributors"
-    if terrain_grid is not None:
-        credit += f" · {terrain.ATTRIBUTION}"
-    ax.text(
+    credit = text_content.attribution_text(None if terrain_grid is None else terrain.ATTRIBUTION)
+    attribution = ax.text(
         0.98,
         0.02,
         credit,
@@ -206,3 +155,4 @@ def _add_attribution_artist(ax: Axes, theme: Theme, terrain_grid: TerrainGrid | 
         zorder=11,
         gid=svg_gid("text-attribution", "Text: attribution"),
     )
+    return text_content.ROLE_ATTRIBUTION, attribution

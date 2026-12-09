@@ -65,13 +65,34 @@ def get_available_themes() -> list[str]:
     return themes
 
 
+def _theme_file(theme_name: str) -> str:
+    return str(Path(THEMES_DIR) / f"{theme_name}.json")
+
+
+def read_theme_file(theme_name: str) -> Theme | None:
+    """The theme JSON of theme_name, or None if it has no file. Logs nothing (load_theme logs)."""
+    theme_file = _theme_file(theme_name)
+    if not Path(theme_file).exists():
+        return None
+    with Path(theme_file).open(encoding=FILE_ENCODING) as f:
+        return cast("Theme", json.load(f))
+
+
+def log_loaded_theme(theme: Theme, theme_name: str) -> None:
+    """The lines load_theme logs for a theme read from its file."""
+    logger.info("✓ Loaded theme: %s", theme.get("name", theme_name))
+    if "description" in theme:
+        logger.info("  %s", theme["description"])
+
+
 def load_theme(theme_name: str = "terracotta") -> Theme:
     """
     Load theme from JSON file in themes directory.
     """
-    theme_file = str(Path(THEMES_DIR) / f"{theme_name}.json")
+    theme = read_theme_file(theme_name)
 
-    if not Path(theme_file).exists():
+    if theme is None:
+        theme_file = _theme_file(theme_name)
         logger.warning("⚠ Theme file '%s' not found. Using default terracotta theme.", theme_file)
         # Fallback to embedded terracotta theme
         return {
@@ -90,12 +111,8 @@ def load_theme(theme_name: str = "terracotta") -> Theme:
             "road_default": "#D9A08A",
         }
 
-    with Path(theme_file).open(encoding=FILE_ENCODING) as f:
-        theme = cast("Theme", json.load(f))
-        logger.info("✓ Loaded theme: %s", theme.get("name", theme_name))
-        if "description" in theme:
-            logger.info("  %s", theme["description"])
-        return theme
+    log_loaded_theme(theme, theme_name)
+    return theme
 
 
 def list_themes() -> None:

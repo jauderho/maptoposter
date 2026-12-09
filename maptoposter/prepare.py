@@ -70,6 +70,10 @@ class PreparedData(TypedDict):
     # numpy coordinate arrays, same shape as one road edge above.
     lines: dict[str, list[np.ndarray] | None]
     crs: Any
+    # The prepared bundle file that holds this data (read from or written to
+    # the cache); absent if it is in memory only (a failed layer fetch or
+    # cache write). The native PNG renderer maps this file (render.native_poster).
+    bundle_path: NotRequired[str]
     # The map center projected into crs (project_center). None or absent in a
     # bundle written before the key existed; get_crop_limits then projects it.
     center_xy: NotRequired[tuple[float, float] | None]
@@ -405,7 +409,7 @@ def prepare_render_data(
 
     logger.debug("Prepare stage took %.2fs", time.perf_counter() - prepare_start)
     try:
-        store_prepared(key, bundle)
+        bundle["bundle_path"] = store_prepared(key, bundle)
     except CacheError as e:
         logger.warning("%s", e)
 

@@ -200,6 +200,15 @@ def _fill_missing_weights(font_files: dict[str, str]) -> dict[str, str]:
     return font_files
 
 
+def default_font_paths() -> dict[str, str]:
+    """The paths of the local Roboto fonts (load_fonts without a family), whether they exist or not."""
+    return {
+        "bold": str(Path(FONTS_DIR) / "Roboto-Bold.ttf"),
+        "regular": str(Path(FONTS_DIR) / "Roboto-Regular.ttf"),
+        "light": str(Path(FONTS_DIR) / "Roboto-Light.ttf"),
+    }
+
+
 def load_fonts(font_family: str | None = None) -> dict[str, str] | None:
     """
     Load fonts from local directory or download from Google Fonts.
@@ -221,11 +230,7 @@ def load_fonts(font_family: str | None = None) -> dict[str, str] | None:
         logger.warning("⚠ Failed to load '%s', falling back to local Roboto", font_family)
 
     # Default: Load local Roboto fonts
-    fonts = {
-        "bold": str(Path(FONTS_DIR) / "Roboto-Bold.ttf"),
-        "regular": str(Path(FONTS_DIR) / "Roboto-Regular.ttf"),
-        "light": str(Path(FONTS_DIR) / "Roboto-Light.ttf"),
-    }
+    fonts = default_font_paths()
 
     # Verify fonts exist
     for path in fonts.values():

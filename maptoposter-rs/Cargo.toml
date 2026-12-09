@@ -1,0 +1,38 @@
+[package]
+name = "mtp-render"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+description = "maptoposter renderer: Agg rasterizer, prepared bundle reader, PNG writer (library), and the mtp-render tool."
+license = "MIT"
+publish = false
+
+[lib]
+name = "mtp_render"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mtp-render"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+# bytemuck and memmap2: the prepared bundle reader (src/bundle.rs).
+bytemuck = "1.25.2"
+# flate2, thiserror and zlib-rs: the PNG IDAT encoder (src/idat.rs, also used by native/).
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+memmap2 = "0.9.12"
+rayon = "1.12.0"
+# serde and serde_json: the layout file (src/layout.rs, LAYOUT.md); float_roundtrip
+# reads every float exactly as Python wrote it.
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
+thiserror = "2.0.21"
+zlib-rs = { version = "0.6.9", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+png = "0.18.1"
+
+[profile.release]
+codegen-units = 1
+lto = "fat"

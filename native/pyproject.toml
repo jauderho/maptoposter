@@ -1,0 +1,21 @@
+[project]
+name = "maptoposter-native"
+version = "0.1.0"
+description = "Optional native kernels for maptoposter."
+requires-python = ">=3.15"
+license = {text = "MIT"}
+
+[build-system]
+requires = ["maturin>=1.16,<2"]
+build-backend = "maturin"
+
+[tool.maturin]
+module-name = "maptoposter_native"
+
+[tool.uv]
+# Rebuild on `uv pip install ./native` when the Rust sources change, those of
+# the path dependency ../maptoposter-rs included.
+cache-keys = [
+    {file = "pyproject.toml"}, {file = "Cargo.toml"}, {file = "Cargo.lock"}, {file = "src/**/*.rs"},
+    {file = "../maptoposter-rs/Cargo.toml"}, {file = "../maptoposter-rs/src/**/*.rs"},
+]

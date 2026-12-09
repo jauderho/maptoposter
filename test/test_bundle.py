@@ -26,7 +26,7 @@ from matplotlib.path import Path as MplPath
 from pyproj import CRS, Transformer
 from shapely.geometry import LineString, MultiLineString
 
-from maptoposter import bundle, config, parallel, prepare
+from maptoposter import bundle, bundle_format, config, parallel, prepare
 from maptoposter import cache as pickle_cache
 from maptoposter import layers as layers_lib
 from maptoposter import themes as theme_lib
@@ -88,8 +88,12 @@ def venice(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
 
 
 def _assert_same(got: PreparedData, want: PreparedData) -> None:
-    """Every field equal: arrays exact with the same dtype and shape, polygon arrays and Path attributes, layer order, CRS."""
-    assert [k for k in got if k != "center_xy"] == [k for k in want if k != "center_xy"]
+    """Every data field equal: arrays exact with the same dtype and shape, polygon arrays and Path attributes, layer order, CRS.
+
+    bundle_path is where the data is stored, not data: test_bundle_path_is_the_cache_file checks it.
+    """
+    skip = {"bundle_path", "center_xy"}
+    assert [k for k in got if k not in skip] == [k for k in want if k not in skip]
     assert got.get("center_xy") == want.get("center_xy")
     for field in ROAD_FIELDS:
         assert got[field].dtype == want[field].dtype, field
@@ -166,6 +170,16 @@ def test_round_trip_every_field_equal(venice: dict[str, Any]) -> None:
 
     assert venice["builds"]["streets"] == 1, "second run loads the bundle"
     _assert_same(loaded, built)
+
+
+def test_bundle_path_is_the_cache_file(venice: dict[str, Any]) -> None:
+    """The prepared data names the bundle file it was written to or read from (render.native_poster maps it)."""
+    built = _build(venice)
+    assert built.get("bundle_path") == str(_bundle_file(venice))
+    loaded = bundle.load_prepared(venice["key"])
+    assert loaded is not None and loaded.get("bundle_path") == str(_bundle_file(venice))
+    assert bundle.read_bundle(SMALL_FIXTURE).get("bundle_path") == str(SMALL_FIXTURE)
+    assert "bundle_path" not in bundle.bundle_arrays(built)[1], "not stored in the metadata"
 
 
 def test_path_codes_are_matplotlib_path_codes() -> None:
@@ -260,10 +274,10 @@ def test_file_layout_is_aligned_and_little_endian(venice: dict[str, Any]) -> Non
     _build(venice)
     data = _bundle_file(venice).read_bytes()
     magic, version, header_size, fingerprint = struct.unpack_from("<8sIIQ", data, 0)
-    assert (magic, version, header_size, fingerprint) == (bundle.MAGIC, bundle.FORMAT_VERSION, bundle.HEADER_SIZE, bundle.LAYOUT_FINGERPRINT)
-    entries, meta = bundle.read_table(data)
+    assert (magic, version, header_size, fingerprint) == (bundle_format.MAGIC, bundle_format.FORMAT_VERSION, bundle_format.HEADER_SIZE, bundle_format.LAYOUT_FINGERPRINT)
+    entries, meta = bundle_format.read_table(data)
     assert [e.name for e in entries][:4] == list(ROAD_FIELDS)
-    assert all(e.offset % bundle.ALIGN == 0 for e in entries)
+    assert all(e.offset % bundle_format.ALIGN == 0 for e in entries)
     assert entries[-1].offset + entries[-1].length == len(data)
     assert isinstance(meta, dict) and set(meta) == {"crs", "polygons", "lines", "center_xy"}
 
@@ -293,7 +307,7 @@ def _patch_entry(field: int, fmt: str, value: Any) -> Any:
     offsets = (0, 8, 12, 13, 14, 16, 24, 32, 40)
 
     def patch(data: bytearray) -> None:
-        struct.pack_into(fmt, data, bundle.HEADER_SIZE + offsets[field], value)
+        struct.pack_into(fmt, data, bundle_format.HEADER_SIZE + offsets[field], value)
     return patch
 
 
@@ -305,7 +319,7 @@ def _set_bytes(at: int, value: bytes) -> Any:
 
 def _road_twins_value(value: int) -> Any:
     def patch(data: bytearray) -> None:
-        entry = next(e for e in bundle.read_table(bytes(data))[0] if e.name == "road_twins")
+        entry = next(e for e in bundle_format.read_table(bytes(data))[0] if e.name == "road_twins")
         data[entry.offset] = value
     return patch
 
@@ -313,8 +327,8 @@ def _road_twins_value(value: int) -> Any:
 CORRUPTIONS: dict[str, Any] = {
     "bad magic": _set_bytes(0, b"NOTABNDL"),
     "pickle at the bundle path": lambda data: data.__setitem__(slice(None), pickle.dumps({"road_coords": 1})),
-    "bad version": _patch_u32(8, bundle.FORMAT_VERSION + 1),
-    "bad header size": _patch_u32(12, bundle.HEADER_SIZE + 8),
+    "bad version": _patch_u32(8, bundle_format.FORMAT_VERSION + 1),
+    "bad header size": _patch_u32(12, bundle_format.HEADER_SIZE + 8),
     "bad layout fingerprint": _set_bytes(16, b"\x00" * 8),
     "array count too large": _patch_u32(24, 1_000_000),
     "table points out of bounds": _patch_entry(7, "<Q", 1 << 40),
@@ -331,8 +345,8 @@ CORRUPTIONS: dict[str, Any] = {
 
 def _misaligned(data: bytearray) -> None:
     # Offset 8 past an aligned array start: in bounds, but not 64-byte aligned.
-    entry_offset = struct.unpack_from("<Q", data, bundle.HEADER_SIZE + 32)[0]
-    struct.pack_into("<Q", data, bundle.HEADER_SIZE + 32, entry_offset + 8)
+    entry_offset = struct.unpack_from("<Q", data, bundle_format.HEADER_SIZE + 32)[0]
+    struct.pack_into("<Q", data, bundle_format.HEADER_SIZE + 32, entry_offset + 8)
 
 
 CORRUPTIONS["misaligned offset"] = _misaligned
@@ -344,7 +358,7 @@ def _truncate(at: int | None) -> Any:
     return patch
 
 
-for _at in (0, 7, bundle.HEADER_SIZE - 1, bundle.HEADER_SIZE + 5, None, -1):
+for _at in (0, 7, bundle_format.HEADER_SIZE - 1, bundle_format.HEADER_SIZE + 5, None, -1):
     CORRUPTIONS[f"truncated at {'half' if _at is None else _at}"] = _truncate(_at)
 
 
@@ -403,8 +417,8 @@ def test_invalid_file_is_a_miss_and_is_rebuilt(
 def _metadata_only(meta: bytes) -> bytes:
     """A bundle with no arrays and the given metadata bytes."""
     header = struct.pack(
-        "<8sIIQIIQQQQQQ", bundle.MAGIC, bundle.FORMAT_VERSION, bundle.HEADER_SIZE, bundle.LAYOUT_FINGERPRINT, 0, 0,
-        bundle.HEADER_SIZE, bundle.HEADER_SIZE, 0, bundle.HEADER_SIZE, len(meta), bundle.HEADER_SIZE + len(meta),
+        "<8sIIQIIQQQQQQ", bundle_format.MAGIC, bundle_format.FORMAT_VERSION, bundle_format.HEADER_SIZE, bundle_format.LAYOUT_FINGERPRINT, 0, 0,
+        bundle_format.HEADER_SIZE, bundle_format.HEADER_SIZE, 0, bundle_format.HEADER_SIZE, len(meta), bundle_format.HEADER_SIZE + len(meta),
     )
     return header + meta
 
@@ -418,7 +432,7 @@ def test_deeply_nested_metadata_is_rejected(stack_mib: int) -> None:
 
     def read() -> None:
         try:
-            bundle.read_table(data)
+            bundle_format.read_table(data)
         except BaseException as e:  # noqa: BLE001 - checked below, in the test thread.
             errors.append(e)
 
@@ -432,14 +446,14 @@ def test_deeply_nested_metadata_is_rejected(stack_mib: int) -> None:
         thread.join()
     else:
         read()
-    assert len(errors) == 1 and isinstance(errors[0], bundle.BundleError), errors
+    assert len(errors) == 1 and isinstance(errors[0], bundle_format.BundleError), errors
     assert "bad metadata" in str(errors[0])
 
 
 @pytest.mark.parametrize("meta", [b"[]", b"1", b'"x"', b"null"])
 def test_metadata_that_is_not_an_object_is_rejected(meta: bytes) -> None:
-    with pytest.raises(bundle.BundleError, match="bad metadata: a JSON .*, expected an object"):
-        bundle.read_table(_metadata_only(meta))
+    with pytest.raises(bundle_format.BundleError, match="bad metadata: a JSON .*, expected an object"):
+        bundle_format.read_table(_metadata_only(meta))
 
 
 def test_empty_file_is_a_miss(venice: dict[str, Any], caplog: pytest.LogCaptureFixture) -> None:
@@ -606,7 +620,7 @@ def test_bundle_without_center_loads_with_none(tmp_path: Path, monkeypatch: pyte
 def test_bad_center_metadata_is_a_miss(bad: object) -> None:
     arrays, meta = bundle.bundle_arrays(_minimal("EPSG:32633", (1.0, 2.0)))
     meta["center_xy"] = bad
-    with pytest.raises(bundle.BundleError, match="center_xy"):
+    with pytest.raises(bundle_format.BundleError, match="center_xy"):
         bundle.bundle_to_prepared(arrays, meta)
 
 

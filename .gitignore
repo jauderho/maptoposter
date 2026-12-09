@@ -17,6 +17,8 @@ dist/
 build/
 *.pyc
 __pycache__/
+native/target/
+maptoposter-rs/target/
 
 # IDE
 .idea/
