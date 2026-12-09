@@ -55,6 +55,8 @@ from maptoposter.render import (
     native_poster,
     poster,
     roads,
+    text_content,
+    text_model,
 )
 from maptoposter.render import native as render_native
 from maptoposter.render import terrain as render_terrain
@@ -2123,3 +2125,22 @@ def test_a_failing_probe_or_template_write_leaves_the_poster_unchanged(
     with caplog.at_level(logging.WARNING):
         assert _render(venice, tmp_path / "write.png") == good
     assert "⚠ Capture template write failed" in caplog.text
+
+
+# --- Text context (render.text_model) ----------------------------------------------------
+
+
+@pytest.mark.parametrize("no_text", [False, True])
+def test_capture_keeps_a_text_context_that_the_text_model_makes_again(venice: dict[str, Any], no_text: bool) -> None:
+    """Each TEXT record of a full poster capture has its slot (with its role); the model makes every record again."""
+    theme = theme_lib.load_theme("noir")
+    options = _options(venice, display_city="Exampleville", display_country="Freedonia", no_text=no_text)
+    fig, native_map, _, _ = poster._figure(read_bundle(venice["bundle"]), theme, options, native=True)
+    assert native_map is not None
+    capture = native_poster.capture(fig, theme["bg"], options.dpi, native_map)
+    context = capture.text_context
+    assert context is not None
+    roles = [text_content.ROLE_CITY, text_content.ROLE_COUNTRY, text_content.ROLE_COORDINATES]
+    assert [slot.role if slot else None for slot in context.slots] == [*([] if no_text else roles), text_content.ROLE_ATTRIBUTION]
+    check = text_model.self_check(capture.extras, context)
+    assert check.ok, check

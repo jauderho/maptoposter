@@ -22,6 +22,11 @@ pixel buffer, which keeps every drawing call in order:
   record, the map layers drawn before it (the hillshade is drawn after the
   backgrounds, the contours after the polygon layers).
 
+With the TEXT records the capture keeps what render.text_model needs to make
+them again without matplotlib (Capture.text_context): the rcParams that the
+text drawing reads, and the anchor, alignment, fonts, size and color of each
+text.
+
 maptoposter_native.render_poster_png then renders the map and the extra
 records in that order with its Agg port and writes the PNG with the chunks of
 png._save_png_rgb. The file is byte-identical to the matplotlib drawing
@@ -33,8 +38,11 @@ matplotlib as without the extension.
 
 Private matplotlib API: the capture renderer replaces RendererAgg's C++
 renderer (_renderer, then _update_methods) to receive the glyph bitmaps of
-draw_text and the draw_path calls; see _CaptureRenderer. Nothing else is
-private here (the fade resampling in render.fades uses AxesImage._make_image).
+draw_text and the draw_path calls; see _CaptureRenderer. The text context
+reads FontManager._find_fonts_by_props (the font files of a text, as Agg
+gets them) and checks for RendererAgg._get_font_height_metrics; a text
+whose context cannot be read has none. Nothing else is private here (the
+fade resampling in render.fades uses AxesImage._make_image).
 """
 
 import io
@@ -45,16 +53,20 @@ import struct
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from enum import Enum
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, override
 
+import matplotlib as mpl
 import matplotlib.colors as mcolors
 import numpy as np
+from matplotlib.artist import Artist
 from matplotlib.backend_bases import GraphicsContextBase
+from matplotlib.backends import backend_agg
 from matplotlib.backends.backend_agg import FigureCanvasAgg, RendererAgg
 from matplotlib.collections import Collection
-from matplotlib.font_manager import FontProperties
+from matplotlib.font_manager import FontProperties, fontManager
 from matplotlib.path import Path as MplPath
 from matplotlib.text import Text
 from matplotlib.transforms import Affine2D, Bbox, Transform
@@ -70,6 +82,7 @@ from maptoposter.render.capture_cache import (
 from maptoposter.render.fades import FadeBlend, FadeRecorder
 from maptoposter.render.native import NATIVE_RENDER_ENV, native_module, render_threads
 from maptoposter.render.roads import SEPARATE_ROADS
+from maptoposter.render.text_model import TextContext, TextSlot
 from maptoposter.road_classes import ROAD_CLASSES
 
 if TYPE_CHECKING:
@@ -99,7 +112,7 @@ _TAG_PATH, _TAG_FADE, _TAG_TEXT, _TAG_HILLSHADE = (
     capture_template.TAG_PATH, capture_template.TAG_FADE, capture_template.TAG_TEXT, capture_template.TAG_HILLSHADE
 )
 _PATH_FILL, _PATH_STROKE, _PATH_ANTIALIASED, _PATH_CLIP_RECT = 1, 2, 4, 8
-_TEXT_CLIP_RECT, _TEXT_ANTIALIASED = 1, 2
+_TEXT_CLIP_RECT, _TEXT_ANTIALIASED = capture_template.TEXT_CLIP_RECT, capture_template.TEXT_ANTIALIASED
 # Path codes the renderer draws (no curves).
 _DRAWN_CODES = (MplPath.MOVETO, MplPath.LINETO, MplPath.CLOSEPOLY)
 
@@ -185,13 +198,15 @@ class NativeMap:
     layers: dict[int, MapLayer] = field(default_factory=dict)
     # Other collections (the --topo contours, the --gpx routes), drawn as PATH extra records, one per path.
     path_records: set[int] = field(default_factory=set)
+    # The role (render.text_content.ROLE_*) of each poster text, by its identity (for the text context).
+    text_roles: dict[int, str] = field(default_factory=dict)
     # The capture_cache key of the poster: capture_png writes its capture to the cache. None: not cached.
     capture_key: str | None = None
     # Called with the capture once the poster is captured, while it renders (save_png, or
     # NativeJob.after_capture of render.poster): the capture template. Must not raise.
     on_capture: Callable[[CapturedPoster], None] | None = None
-    # The collections, kept alive so that their ids stay unique.
-    _artists: list[Collection] = field(default_factory=list)
+    # The collections and texts, kept alive so that their ids stay unique.
+    _artists: list[Artist] = field(default_factory=list)
 
     def add(self, collection: Collection, layer: MapLayer) -> None:
         self.layers[id(collection.get_paths())] = layer
@@ -200,6 +215,10 @@ class NativeMap:
     def add_path_records(self, collection: Collection) -> None:
         self.path_records.add(id(collection.get_paths()))
         self._artists.append(collection)
+
+    def add_text(self, text: Text, role: str) -> None:
+        self.text_roles[id(text)] = role
+        self._artists.append(text)
 
 
 def ineligible_reason(prepared: PreparedData, theme: Theme, options: RenderOptions) -> str | None:
@@ -270,6 +289,8 @@ class Capture:
     height: int
     layout: Json
     extras: bytes
+    # What render.text_model needs to make the TEXT records of extras again; None if it could not be read.
+    text_context: TextContext | None = None
 
 
 # --- Capture ----------------------------------------------------------------
@@ -278,6 +299,13 @@ class Capture:
 def _rgba(values: ArrayLike) -> RGBA:
     r, g, b, a = (float(v) for v in np.asarray(values, dtype=np.float64).ravel()[:4])
     return (r, g, b, a)
+
+
+def _rc_int(value: object) -> int | None:
+    """An integer or None rcParams value (text.kerning_factor, text.hinting_factor); raises ValueError for any other."""
+    if value is None or (isinstance(value, int) and not isinstance(value, bool)):
+        return value
+    raise ValueError(f"rcParams value {value!r} is not an integer")
 
 
 def _face(rgb_face: ArrayLike | None, gc: GraphicsContextBase) -> RGBA | None:
@@ -307,9 +335,7 @@ def _solid(dashes: tuple[float | None, ArrayLike | None]) -> None:
         raise UnsupportedDrawError("dashed strokes are not supported")
 
 
-def _string(text: str) -> bytes:
-    data = text.encode()
-    return struct.pack("<I", len(data)) + data
+_string = capture_template.pack_string
 
 
 @dataclass(slots=True)
@@ -381,6 +407,8 @@ class _CaptureRenderer(RendererAgg, FadeRecorder, HillshadeRecorder):
         # For each extra record: the map layers drawn before it (LAYOUT.md extras_at).
         self.extras_at: list[int] = []
         self._text: _Text | None = None
+        # The text context of each TEXT record, in order (None: not read, see _text_slot).
+        self.text_slots: list[TextSlot | None] = []
 
     # --- RendererAgg methods that touch the pixel buffer: not supported -----
 
@@ -659,6 +687,91 @@ class _CaptureRenderer(RendererAgg, FadeRecorder, HillshadeRecorder):
         finally:
             self._text = None
         self._extra(_TAG_TEXT, text.header + struct.pack("<I", len(text.glyphs)) + b"".join(text.glyphs))
+        self.text_slots.append(self._text_slot(gc, s, prop, mtext))
+
+    def _text_slot(self, gc: GraphicsContextBase, s: str, prop: FontProperties, mtext: Text | None) -> TextSlot | None:
+        """
+        The text context of the draw_text call just recorded, as Text.draw and RendererAgg.draw_text read it.
+
+        None if the call has no Text (a line of a multi-line text) or if
+        anything cannot be read (debug log): render.text_model then does not
+        make that record.
+        """
+        if mtext is None:
+            return None
+        try:
+            # Text.draw: the anchor in display coordinates.
+            anchor_x, anchor_y = (float(v) for v in mtext.get_transform().transform(mtext.get_unitless_position()))
+            # RendererAgg._prepare_font: get_font of these files, which it resolves with os.path.realpath.
+            find_fonts: Callable[[FontProperties], Sequence[str]] = getattr(fontManager, "_find_fonts_by_props")  # noqa: B009 - private matplotlib method, not in the stubs
+            fonts = tuple(
+                (os.path.realpath(font), int(getattr(font, "face_index", 0))) for font in find_fonts(prop)
+            )
+            linespacing = mtext.get_linespacing()
+            features: object = getattr(mtext, "get_fontfeatures", lambda: None)()
+            language: object = getattr(mtext, "get_language", lambda: None)()
+            return TextSlot(
+                role=self._native.text_roles.get(id(mtext)),
+                text=s,
+                anchor=(anchor_x, anchor_y),
+                ha=str(mtext.get_horizontalalignment()),
+                va=str(mtext.get_verticalalignment()),
+                rotation=float(mtext.get_rotation()),
+                rotation_mode=str(mtext.get_rotation_mode()),
+                linespacing=linespacing if isinstance(linespacing, str) else float(linespacing),
+                usetex=bool(mtext.get_usetex()),
+                wrap=bool(mtext.get_wrap()),
+                path_effects=bool(mtext.get_path_effects()),
+                bbox_patch=mtext.get_bbox_patch() is not None,
+                shaping=features is not None or language is not None,
+                fonts=fonts,
+                font_file=str(prop.get_file() or ""),
+                size_pt=float(prop.get_size_in_points()),
+                color=_rgba(gc.get_rgb()),
+                clip_rect=self._clip_rect(gc),
+                antialiased=bool(gc.get_antialiased()),
+            )
+        except Exception as e:  # noqa: BLE001 - the context is optional: the record stays, without its context.
+            logger.debug("Text context of %r not read: %s", s, e)
+            return None
+
+    def text_context(self, figure_dpi: float) -> TextContext | None:
+        """The text context of the TEXT records (Capture.text_context), or None if it cannot be read (debug log)."""
+        try:
+            rc = mpl.rcParams
+            # The FreeType load flags of text.hinting (an ft2font.LoadFlags enum, or an int).
+            load_flags: int | None = None
+            try:
+                hinting_flag: Callable[[], object] = backend_agg.get_hinting_flag
+                flag = hinting_flag()
+                value = flag.value if isinstance(flag, Enum) else flag
+                if isinstance(value, int) and not isinstance(value, bool):
+                    load_flags = value
+            except (AttributeError, KeyError, TypeError, ValueError):
+                pass  # A text.hinting value (or a backend) the model does not know: load_flags stays None.
+            hinting: object = rc.get("text.hinting")
+            hinting_factor: object = rc.get("text.hinting_factor")
+            hinting_factor_default: object = mpl.rcParamsDefault.get("text.hinting_factor")
+            kerning_factor: object = rc.get("text.kerning_factor")
+            return TextContext(
+                dpi=float(self.dpi),
+                figure_dpi=figure_dpi,
+                height=int(self.height),
+                flipy=bool(self.flipy()),
+                hinting=hinting if isinstance(hinting, str | bool) else None,
+                load_flags=load_flags,
+                hinting_factor=_rc_int(hinting_factor),
+                hinting_factor_default=_rc_int(hinting_factor_default),
+                kerning_factor=_rc_int(kerning_factor),
+                enable_last_resort=bool(rc.get("font.enable_last_resort", False)),
+                # The Last Resort fallback font of font_manager._get_font.
+                last_resort_path=os.path.realpath(os.path.join(mpl.get_data_path(), "fonts", "ttf", "LastResortHE-Regular.ttf")),
+                font_height_metrics=hasattr(self, "_get_font_height_metrics"),
+                slots=tuple(self.text_slots),
+            )
+        except Exception as e:  # noqa: BLE001 - the context is optional: the capture stays, without it.
+            logger.debug("Text context not read: %s", e)
+            return None
 
     def glyph(self, image: ArrayLike, x: int, y: int, angle: float, gc: GraphicsContextBase) -> None:
         """A draw_text_image call (one glyph bitmap) of the draw_text in progress."""
@@ -739,7 +852,7 @@ class PosterCanvas(FigureCanvasAgg):
         }
         if bbox_inches_restore is not None:
             layout["crop_inches"] = [float(v) for v in bbox_inches_restore[0].extents]
-        filename_or_obj.capture = Capture(width, height, layout, renderer.scene())
+        filename_or_obj.capture = Capture(width, height, layout, renderer.scene(), renderer.text_context(float(figure.dpi)))
 
 
 class _CaptureSink(io.BytesIO):

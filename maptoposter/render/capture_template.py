@@ -82,6 +82,8 @@ PATH_HEAD: Final = struct.Struct("<BBBBI")
 PATH_STYLE: Final = struct.Struct("<4d4dd4ddI")
 # TEXT record: flags, size, pixel size, 0, anchor x, y, color RGBA, clip.
 TEXT_HEAD: Final = struct.Struct("<B3x3d2d4d4d")
+TEXT_CLIP_RECT: Final = 1
+TEXT_ANTIALIASED: Final = 2
 # FADE record: flags, x0, y0, x1, y1, 4 unused doubles; then the rows, and the
 # left and right edge blocks, each after its (x, columns).
 FADE_HEAD: Final = struct.Struct("<B3x4i4d")
@@ -104,6 +106,12 @@ type LayoutSlot = tuple[tuple[str | int, ...], str, float]
 type ColorSlot = tuple[int, str, float]
 # (offset, length, theme key) of RGBA fade pixels in the extras.
 type FadeSlot = tuple[int, int, str]
+
+
+def pack_string(text: str) -> bytes:
+    """A scene string (FORMAT.md): its UTF-8 length (u32), then the UTF-8 bytes."""
+    data = text.encode()
+    return _STRING_LENGTH.pack(len(data)) + data
 
 
 class TemplateError(Exception):

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 from matplotlib.axes import Axes
 from matplotlib.font_manager import FontProperties
+from matplotlib.text import Text
 
 from maptoposter.fonts import load_fonts
 from maptoposter.render import text_content
@@ -36,8 +37,12 @@ def _add_text_artists(
     fonts: dict[str, str] | None,
     scale_factor: float,
     svg_gid: Callable[[str, str], str | None],
-) -> None:
-    """The city name, country, coordinates and divider line (zorder 11); fonts falls back to FONTS."""
+) -> list[tuple[str, Text]]:
+    """
+    The city name, country, coordinates and divider line (zorder 11); fonts falls back to FONTS.
+
+    Returns the texts and their roles (text_content.ROLE_*), in draw order.
+    """
     # 4. Typography - use custom fonts if provided, otherwise use default FONTS
     active_fonts = fonts or FONTS
     if active_fonts:
@@ -71,7 +76,7 @@ def _add_text_artists(
         )
 
     # --- BOTTOM TEXT ---
-    ax.text(
+    city = ax.text(
         0.5,
         0.14,
         spaced_city,
@@ -83,7 +88,7 @@ def _add_text_artists(
         gid=svg_gid("text-city", "Text: city"),
     )
 
-    ax.text(
+    country = ax.text(
         0.5,
         0.10,
         text_content.country_text(display_country),
@@ -95,7 +100,7 @@ def _add_text_artists(
         gid=svg_gid("text-country", "Text: country"),
     )
 
-    ax.text(
+    coordinates = ax.text(
         0.5,
         0.07,
         text_content.coordinates_text(point),
@@ -117,10 +122,19 @@ def _add_text_artists(
         zorder=11,
         gid=svg_gid("text-divider", "Text: divider"),
     )
+    return [
+        (text_content.ROLE_CITY, city),
+        (text_content.ROLE_COUNTRY, country),
+        (text_content.ROLE_COORDINATES, coordinates),
+    ]
 
 
-def _add_attribution_artist(ax: Axes, theme: Theme, terrain_grid: TerrainGrid | None, svg_gid: Callable[[str, str], str | None]) -> None:
-    """The credit line (bottom right, zorder 11): OpenStreetMap, plus the elevation data with a terrain grid."""
+def _add_attribution_artist(ax: Axes, theme: Theme, terrain_grid: TerrainGrid | None, svg_gid: Callable[[str, str], str | None]) -> tuple[str, Text]:
+    """
+    The credit line (bottom right, zorder 11): OpenStreetMap, plus the elevation data with a terrain grid.
+
+    Returns the text and its role (text_content.ROLE_ATTRIBUTION).
+    """
     # --- ATTRIBUTION (bottom right) ---
     if FONTS:
         font_attr = FontProperties(fname=FONTS["light"], size=text_content.ATTRIBUTION_SIZE)
@@ -128,7 +142,7 @@ def _add_attribution_artist(ax: Axes, theme: Theme, terrain_grid: TerrainGrid | 
         font_attr = FontProperties(family="monospace", size=text_content.ATTRIBUTION_SIZE)
 
     credit = text_content.attribution_text(None if terrain_grid is None else terrain.ATTRIBUTION)
-    ax.text(
+    attribution = ax.text(
         0.98,
         0.02,
         credit,
@@ -141,3 +155,4 @@ def _add_attribution_artist(ax: Axes, theme: Theme, terrain_grid: TerrainGrid | 
         zorder=11,
         gid=svg_gid("text-attribution", "Text: attribution"),
     )
+    return text_content.ROLE_ATTRIBUTION, attribution

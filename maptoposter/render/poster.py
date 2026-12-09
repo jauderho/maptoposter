@@ -291,9 +291,13 @@ def _figure(
     _add_fade_artists(ax, theme, svg_gid)
 
     # The text is skipped for --no-text; the attribution below stays (OSM licence).
+    texts = []
     if not options.no_text:
-        _add_text_artists(ax, theme, options.point, display_city, display_country, options.fonts, scale_factor, svg_gid)
-    _add_attribution_artist(ax, theme, options.terrain_grid, svg_gid)
+        texts = _add_text_artists(ax, theme, options.point, display_city, display_country, options.fonts, scale_factor, svg_gid)
+    texts.append(_add_attribution_artist(ax, theme, options.terrain_grid, svg_gid))
+    if native_map is not None:
+        for role, text in texts:
+            native_map.add_text(text, role)
     return fig, native_map, svg_layers, svg_labels
 
 
