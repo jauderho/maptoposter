@@ -316,11 +316,12 @@ def capture_key(bundle_path: str, theme: Theme, options: RenderOptions) -> str |
     return cache_key(bundle_path, theme, options, FORMAT_VERSION)
 
 
-def cache_key(bundle_path: str, theme: object, options: RenderOptions, version: object) -> str | None:
+def cache_key(bundle_path: str | None, theme: object, options: RenderOptions, version: object) -> str | None:
     """
     capture_key with theme (any value _feed takes) and version (the file format) as given.
 
-    render.capture_template keys its templates with the theme's shape instead of the theme.
+    render.capture_template keys its templates with the theme's shape instead
+    of the theme; render.cross_template with no bundle (bundle_path None).
     """
     if not enabled():
         return None
@@ -328,7 +329,7 @@ def cache_key(bundle_path: str, theme: object, options: RenderOptions, version: 
     try:
         _feed(h, (
             version, _runtime_digest(), _matplotlibrc_files(), [os.environ.get(name) for name in _PROJ_ENV],
-            _file_identity(bundle_path), theme, options, _font_digests(options.fonts),
+            None if bundle_path is None else _file_identity(bundle_path), theme, options, _font_digests(options.fonts),
         ))
     except (OSError, _Uncacheable) as e:
         logger.debug("Capture cache: not used for this poster (%s)", e)

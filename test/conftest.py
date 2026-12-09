@@ -82,11 +82,17 @@ def _open_version_gate(request: pytest.FixtureRequest, monkeypatch: pytest.Monke
 
 @pytest.fixture(autouse=True)
 def _fresh_capture_templates(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """No capture template read or tried by another test in this process (render.capture_template keeps them per process)."""
-    from maptoposter.render import capture_template
+    """
+    No capture template or x-template read, tried or derived by another test in this process
+    (render.capture_template and render.cross_template keep them per process).
+    """
+    from maptoposter.render import capture_template, cross_template
 
     monkeypatch.setattr(capture_template, "_TEMPLATES", {})
     monkeypatch.setattr(capture_template, "_ATTEMPTED", set())
+    monkeypatch.setattr(cross_template, "_XTEMPLATES", {})
+    monkeypatch.setattr(cross_template, "_ATTEMPTED", set())
+    monkeypatch.setattr(cross_template, "_FIRST_DERIVED", {})
     yield
 
 
@@ -116,6 +122,7 @@ def _stdout_logging() -> Iterator[None]:
         logging.getLogger("maptoposter.prepare"), logging.getLogger("maptoposter.render.roads"),
         logging.getLogger("maptoposter.render.routes"), logging.getLogger("maptoposter.render.poster"),
         logging.getLogger("maptoposter.render.native_poster"), logging.getLogger("maptoposter.render.capture_template"),
+        logging.getLogger("maptoposter.render.cross_template"),
     )
     for log in loggers:
         for handler in list(log.handlers):

@@ -699,6 +699,7 @@ def test_warm_run_with_one_capture_missing_renders_the_rest_from_the_cache(env: 
     removed = next(iter(files))
     removed.unlink()
     shutil.rmtree(env.cache / "capture_templates")
+    shutil.rmtree(env.cache / "capture_xtemplates")
 
     _, modules = _warm_subprocess(env, *args)
 
@@ -734,6 +735,50 @@ def test_captures_missing_with_a_template_render_with_no_matplotlib(env: _Env, c
     assert {path: path.read_bytes() for path in _captures(env)} == files, "each derived capture is the captured one"
     _warm_subprocess(env, *args, extra_env={"MAPTOPOSTER_NATIVE_RENDER": "0", "MAPTOPOSTER_CAPTURE_CACHE": "0"})
     assert _posters(env) == first, "same bytes as matplotlib"
+
+
+@needs_native
+@pytest.mark.parametrize("all_themes", [False, True], ids=["one-theme", "all-themes"])
+@pytest.mark.usefixtures("fresh_memo")
+def test_a_new_map_from_an_x_template_imports_no_matplotlib(
+    env: _Env, capsys: pytest.CaptureFixture[str], all_themes: bool
+) -> None:
+    """
+    Map A captured (its x-template written), then map B (another radius) with no capture or template of its own:
+    a fresh process derives B's posters with no matplotlib import, prints what a run without the capture cache prints,
+    and writes the PNGs of matplotlib.
+    """
+    env.cache_coordinates()
+    env.fake_osm()
+    common = ("-c", "Venice", "-C", "Italy", "-W", "3", "-H", "4", *(("--all-themes",) if all_themes else ("-t", "noir")))
+    a, b = ("-d", "2000", *common), ("-d", "1500", *common)
+    assert env.run(*a) == 0
+    _posters(env)
+    assert len(list((env.cache / "capture_xtemplates").glob("*.mtpx"))) == 1
+    env.monkeypatch.setenv("MAPTOPOSTER_CAPTURE_CACHE", "0")
+    assert env.run(*b) == 0  # prepares map B's bundle only
+    env.monkeypatch.delenv("MAPTOPOSTER_CAPTURE_CACHE")
+    _posters(env)
+    capsys.readouterr()
+    captures = _captures(env)
+
+    out, modules = _warm_subprocess(env, *b)
+
+    assert sorted(modules & (COLD_PATH_MODULES | CAPTURE_MODULES) - ({"tqdm"} if all_themes else set())) == []
+    derived = _posters(env)
+    assert len(_captures(env)) == len(captures) + len(derived), "each derived capture is written to the capture cache"
+    for path in set(_captures(env)) - set(captures):
+        path.unlink()
+    shutil.rmtree(env.cache / "capture_templates", ignore_errors=True)
+    no_cache_out, _ = _warm_subprocess(env, *b, extra_env={"MAPTOPOSTER_CAPTURE_CACHE": "0"})
+    assert _posters(env) == derived
+
+    def lines(text: str) -> list[str]:
+        return sorted(TIMESTAMP.sub("TS", text).splitlines()[:-1])  # without the modules line
+
+    assert lines(out) == lines(no_cache_out)
+    _warm_subprocess(env, *b, extra_env={"MAPTOPOSTER_NATIVE_RENDER": "0", "MAPTOPOSTER_CAPTURE_CACHE": "0"})
+    assert _posters(env) == derived, "same bytes as matplotlib"
 
 
 @needs_native

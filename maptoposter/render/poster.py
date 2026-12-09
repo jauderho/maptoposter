@@ -25,6 +25,7 @@ from maptoposter.prepare import PreparedData, project_center
 from maptoposter.render import (
     capture_cache,
     capture_template,
+    cross_template,
     native_poster,
     png,
     text_content,
@@ -171,7 +172,7 @@ def _draw(
     fig, native_map, svg_layers, svg_labels = _figure(prepared, theme, options, native)
     if native_map is not None and capture_key is not None:
         native_map.capture_key = capture_key
-        native_map.on_capture = lambda captured: _save_template(prepared, theme, options, captured)
+        native_map.on_capture = lambda captured: _save_template(prepared, theme, options, captured, native_map.capture)
 
     captured = _save_poster(
         fig, theme, output_file, options.output_format, svg_layers, svg_labels, options.dpi, native_map,
@@ -186,20 +187,34 @@ def _draw(
     return None
 
 
-def _save_template(prepared: PreparedData, theme: Theme, options: RenderOptions, captured: CapturedPoster) -> None:
-    """After a native capture: the template of its map (render.capture_template), if there is none; never raises."""
+def _save_template(
+    prepared: PreparedData, theme: Theme, options: RenderOptions, captured: CapturedPoster,
+    capture: native_poster.Capture | None,
+) -> None:
+    """
+    After a native capture: the template of its map (render.capture_template) and its x-template
+    (render.cross_template, from capture's contexts), if there are none; never raises.
+    """
     bundle_path = prepared["bundle_path"]  # A native poster: the bundle file exists.
 
-    def capture_probe(probe: Theme) -> CapturedPoster | None:
-        fig, probe_map, _, _ = _figure(prepared, probe, options, native=True)
-        if probe_map is None:
+    def capture_with(center_xy: tuple[float, float], other: Theme, other_options: RenderOptions) -> CapturedPoster | None:
+        fig, other_map, _, _ = _figure({**prepared, "center_xy": center_xy}, other, other_options, native=True)
+        if other_map is None:
             return None
-        return native_poster.captured_poster(fig, probe["bg"], options.dpi, probe_map)
+        return native_poster.captured_poster(fig, other["bg"], other_options.dpi, other_map)
 
+    center = prepared.get("center_xy") or project_center(prepared["crs"], *options.point)
     try:
-        capture_template.save(bundle_path, theme, options, captured, capture_probe)
+        capture_template.save(bundle_path, theme, options, captured, lambda probe: capture_with(center, probe, options))
     except Exception as e:  # noqa: BLE001 - the template is optional: the poster is rendered anyway.
         logger.debug("Capture template: not made (%s: %s)", type(e).__name__, e)
+    try:
+        cross_template.save(
+            theme, options, captured, None if capture is None else capture.text_context,
+            None if capture is None else capture.map_context, bundle_path, center, capture_with,
+        )
+    except Exception as e:  # noqa: BLE001 - the x-template is optional: the poster is rendered anyway.
+        logger.debug("X-template: not made (%s: %s)", type(e).__name__, e)
 
 
 def _figure(

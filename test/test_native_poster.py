@@ -51,6 +51,7 @@ from maptoposter.render import (
     bands,
     capture_cache,
     capture_template,
+    cross_template,
     fades,
     map_geometry,
     native_poster,
@@ -89,10 +90,19 @@ def _rail() -> gpd.GeoDataFrame:
 @pytest.fixture(scope="module")
 def venice(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
     """The Venice bundle file in a module cache dir, and its layers config (rail with a core stroke)."""
+    return _venice_bundle(tmp_path_factory, POINT, DIST)
+
+
+def _venice_bundle(
+    tmp_path_factory: pytest.TempPathFactory, point: tuple[float, float], dist: float, without: Sequence[str] = ()
+) -> dict[str, Any]:
+    """A bundle of the Venice fixture data around point (the feature layers in without left empty): the venice fixture's dict."""
     cache_dir = tmp_path_factory.mktemp("native-cache")
     graph: nx.MultiDiGraph = ox.load_graphml(FIXTURE_DIR / "graph.graphml.gz")
     features = {p.stem: gpd.read_file(p) for p in sorted(FIXTURE_DIR.glob("*.gpkg"))}
     features["rail"] = _rail()
+    for name in without:
+        del features[name]
     # layers.json with a core stroke on rail (a second line collection of the same bundle lines).
     config_text = Path(layers_lib.LAYERS_CONFIG_FILE).read_text().replace('"core_key": "rail_core"', '"core_key": "road_motorway"')
     assert "road_motorway" in config_text
@@ -109,10 +119,10 @@ def venice(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
         mp.setattr(osm, "fetch_features", fake_features)
         mp.setattr(layers_lib, "LAYERS_CONFIG_FILE", str(layers_file))
         layers = layers_lib.load_layers_config()
-        built = prepare.prepare_render_data(POINT, DIST, layers)
+        built = prepare.prepare_render_data(point, dist, layers)
     bundle_path = built.get("bundle_path")
     assert bundle_path is not None and Path(bundle_path).is_file()
-    return {"cache": cache_dir, "layers": layers, "bundle": Path(bundle_path)}
+    return {"cache": cache_dir, "layers": layers, "bundle": Path(bundle_path), "point": point, "dist": dist}
 
 
 @pytest.fixture
@@ -135,16 +145,20 @@ def _fresh_lookup(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _fresh_capture_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each test starts with an empty capture cache and no capture templates of its own: a capture of another test would skip the capture tested here."""
+    """Each test starts with an empty capture cache and no capture templates or x-templates of its own: a capture of another test would skip the capture tested here."""
     captures = tmp_path / "captures"
     monkeypatch.setattr(capture_cache, "capture_path", lambda key: captures / f"{key}.mtpc")
     templates = tmp_path / "capture_templates"
     monkeypatch.setattr(capture_template, "template_path", lambda key: templates / f"{key}.mtpt")
+    xtemplates = tmp_path / "capture_xtemplates"
+    monkeypatch.setattr(cross_template, "xtemplate_path", lambda key: xtemplates / f"{key}.mtpx")
 
 
 def _options(venice: dict[str, Any], **changes: Any) -> RenderOptions:
     # Small posters: 3 x 4 in at 100 dpi.
-    options = RenderOptions(POINT, DIST, "png", venice["layers"], city="Venice", country="Italy", width=3.0, height=4.0, dpi=100)
+    options = RenderOptions(
+        venice["point"], venice["dist"], "png", venice["layers"], city="Venice", country="Italy", width=3.0, height=4.0, dpi=100
+    )
     return replace(options, **changes)
 
 
@@ -1918,13 +1932,17 @@ def _count_figures(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 def test_a_capturing_run_writes_one_template_and_derives_the_rest(
     native: ModuleType, venice: dict[str, Any], venice_cache: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """render_all_themes with no capture and no template: a figure for the first theme and its probe only; the PNGs of matplotlib."""
+    """
+    render_all_themes with no capture and no template: a figure for the first theme, its probe and the x-template's check only
+    (render.cross_template: the probe theme on another center); the PNGs of matplotlib.
+    """
     jobs, options = _jobs(tmp_path, ALL_THEMES, "first"), _options(venice)
     references = _matplotlib_posters(venice, monkeypatch, _jobs(tmp_path, ALL_THEMES, "reference"), options)
     figures = _count_figures(monkeypatch)
     list(parallel.render_all_themes(venice_cache, jobs, options, verbose=False))
-    assert figures == ["Noir", "probe text 0"], "the first theme and its probe only"
+    assert figures == ["Noir", "probe text 0", "probe text 0"], "the first theme, its probe and the x-template check only"
     assert len(list((tmp_path / "capture_templates").glob("*.mtpt"))) == 1
+    assert len(list((tmp_path / "capture_xtemplates").glob("*.mtpx"))) == 1
     assert len(_captures(tmp_path)) == len(ALL_THEMES)
     for job, reference in zip(jobs, references, strict=True):
         assert _sha256(Path(job.output_file).read_bytes()) == _sha256(reference)
@@ -2145,3 +2163,454 @@ def test_capture_keeps_a_text_context_that_the_text_model_makes_again(venice: di
     assert [slot.role if slot else None for slot in context.slots] == [*([] if no_text else roles), text_content.ROLE_ATTRIBUTION]
     check = text_model.self_check(capture.extras, context)
     assert check.ok, check
+
+
+# --- Cross-city templates (render.cross_template) ------------------------------------------
+
+# Map B: another center and radius in the fixture's area (a bundle of its own).
+POINT_B = (45.4384, 12.333)
+DIST_B = 480.0
+XTEMPLATE_HIT = "Capture derived from an x-template"
+
+
+@pytest.fixture(scope="module")
+def venice_b(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
+    return _venice_bundle(tmp_path_factory, POINT_B, DIST_B)
+
+
+@pytest.fixture(scope="module")
+def venice_sparse(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
+    """Map B without the parks polygons and the rail lines."""
+    return _venice_bundle(tmp_path_factory, POINT_B, DIST_B, without=("parks", "rail"))
+
+
+def _xtemplates(tmp_path: Path) -> list[Path]:
+    return sorted((tmp_path / "capture_xtemplates").glob("*.mtpx"))
+
+
+def _new_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No capture or capture template file, and no template or x-template kept in this process: the x-template files stay."""
+    for path in [*_captures(tmp_path), *(tmp_path / "capture_templates").glob("*.mtpt")]:
+        path.unlink()
+    monkeypatch.setattr(capture_template, "_TEMPLATES", {})
+    monkeypatch.setattr(capture_template, "_ATTEMPTED", set())
+    monkeypatch.setattr(cross_template, "_XTEMPLATES", {})
+    monkeypatch.setattr(cross_template, "_ATTEMPTED", set())
+    monkeypatch.setattr(cross_template, "_FIRST_DERIVED", {})
+
+
+def _matplotlib_png(venice: dict[str, Any], out: Path, monkeypatch: pytest.MonkeyPatch, theme: str | Theme = "noir",
+                    **changes: Any) -> bytes:
+    """The poster drawn by matplotlib alone (MAPTOPOSTER_NATIVE_RENDER=0, no capture cache)."""
+    with monkeypatch.context() as mp:
+        mp.setenv(render_native.NATIVE_RENDER_ENV, "0")
+        mp.setenv(capture_cache.CAPTURE_CACHE_ENV, "0")
+        return _render(venice, out, theme, **changes)
+
+
+@dataclass(frozen=True, slots=True)
+class _Cross:
+    derived: bytes
+    matplotlib: bytes
+    figures: list[str]
+    log: str
+
+
+def _cross(
+    a: dict[str, Any], b: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    a_theme: str | Theme = "noir", theme: str | Theme = "noir", **changes: Any,
+) -> _Cross:
+    """
+    Map A's poster (it writes the x-template), then map B's with no capture or template of its own:
+    B's PNG, B's PNG by matplotlib, the figures built for B, and the log of B's run.
+    """
+    _render(a, tmp_path / "a.png", a_theme, **changes)
+    assert len(_xtemplates(tmp_path)) == 1
+    _new_process(tmp_path, monkeypatch)
+    caplog.clear()
+    with monkeypatch.context() as mp, caplog.at_level(logging.DEBUG, logger="maptoposter.render.cross_template"):
+        figures = _count_figures(mp)
+        derived = _render(b, tmp_path / "b.png", theme, **changes)
+    log = caplog.text
+    return _Cross(derived, _matplotlib_png(b, tmp_path / "b-matplotlib.png", monkeypatch, theme, **changes), figures, log)
+
+
+@pytest.mark.parametrize(
+    ("a_theme", "theme", "changes"),
+    [
+        ("noir", "noir", {}),
+        ("noir", "terracotta", {}),
+        ("forest", "blueprint", {"width": 4.0, "height": 3.0}),
+        ("noir", "noir", {"width": 3, "height": 5, "dpi": 120}),
+        ("noir", "neon_cyberpunk", {"road_render": "separate", "road_twins": "keep"}),
+        ("noir", "noir", {"road_twins": "keep"}),
+        ("noir", "noir", {"no_text": True}),
+    ],
+    ids=["same-theme", "other-theme", "landscape", "int-size-dpi", "separate-keep", "keep-twins", "no-text"],
+)
+def test_a_new_map_is_derived_from_an_x_template_with_the_bytes_of_matplotlib(
+    native: ModuleType, venice: dict[str, Any], venice_b: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture, a_theme: str, theme: str, changes: dict[str, Any],
+) -> None:
+    """Map B at A's size, theme shape and options: derived with no figure, the PNG of matplotlib."""
+    cross = _cross(venice, venice_b, tmp_path, monkeypatch, caplog, a_theme, theme, **changes)
+    assert XTEMPLATE_HIT in cross.log, cross.log
+    assert cross.figures == [], "no matplotlib figure for map B"
+    assert _sha256(cross.derived) == _sha256(cross.matplotlib)
+
+
+def test_an_x_template_works_in_both_directions(
+    native: ModuleType, venice: dict[str, Any], venice_b: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    cross = _cross(venice_b, venice, tmp_path, monkeypatch, caplog)
+    assert XTEMPLATE_HIT in cross.log and cross.figures == []
+    assert _sha256(cross.derived) == _sha256(cross.matplotlib)
+
+
+def test_a_bundle_without_a_center_projects_the_point_with_pyproj(
+    native: ModuleType, venice: dict[str, Any], venice_b: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    real_read_map = cross_template.read_map
+    monkeypatch.setattr(cross_template, "read_map", lambda path: replace(real_read_map(path), center_xy=None))
+    cross = _cross(venice, venice_b, tmp_path, monkeypatch, caplog)
+    assert XTEMPLATE_HIT in cross.log and cross.figures == []
+    assert _sha256(cross.derived) == _sha256(cross.matplotlib)
+
+
+def test_map_b_without_layers_of_map_a_is_derived(
+    native: ModuleType, venice_b: dict[str, Any], venice_sparse: dict[str, Any], tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """B has no parks and no rail: A's other layers only."""
+    cross = _cross(venice_b, venice_sparse, tmp_path, monkeypatch, caplog)
+    assert XTEMPLATE_HIT in cross.log and cross.figures == []
+    assert _sha256(cross.derived) == _sha256(cross.matplotlib)
+
+
+def test_map_b_with_a_line_layer_map_a_lacks_falls_back(
+    native: ModuleType, venice_b: dict[str, Any], venice_sparse: dict[str, Any], tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A has no rail (no style for it): B is captured with matplotlib."""
+    cross = _cross(venice_sparse, venice_b, tmp_path, monkeypatch, caplog)
+    assert "line layer rail not in map A" in cross.log
+    assert XTEMPLATE_HIT not in cross.log and cross.figures
+    assert _sha256(cross.derived) == _sha256(cross.matplotlib)
+
+
+def test_map_b_with_a_road_class_map_a_lacks_falls_back(
+    native: ModuleType, venice: dict[str, Any], venice_b: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """B's bundle read as drawing every road class (after A's x-template is written): B is captured with matplotlib."""
+    _render(venice, tmp_path / "a.png")
+    assert len(_xtemplates(tmp_path)) == 1
+    _new_process(tmp_path, monkeypatch)
+    real_read_map = cross_template.read_map
+
+    def every_class(path: str) -> cross_template.MapSource:
+        source = real_read_map(path)
+        return replace(source, road_classes={mode: list(road_classes.ROAD_CLASSES) for mode in source.road_classes})
+
+    monkeypatch.setattr(cross_template, "read_map", every_class)
+    with caplog.at_level(logging.DEBUG, logger="maptoposter.render.cross_template"):
+        rendered = _render(venice_b, tmp_path / "b.png")
+    assert "not in map A" in caplog.text
+    assert XTEMPLATE_HIT not in caplog.text
+    assert _sha256(rendered) == _sha256(_matplotlib_png(venice_b, tmp_path / "b-matplotlib.png", monkeypatch))
+
+
+# Invented display names (no places). derived: True (from the x-template), False (falls back), None (either).
+TEXT_CORPUS = [
+    ("Qwerty Vale", "Examplia", True),
+    ("Ab", "Cd", True),
+    ("Ñandú Öster-Çay", "Réunité Îles", True),
+    ("Жёлтый Брод", "Примерия", True),
+    ("Ωμέγα Λόφος", "Ελλάδεια", None),
+    ("Zyx " * 12, "Examplia", None),
+    ("東京風", "Examplia", False),
+    ("Line\nBreak", "Examplia", False),
+    ("Price $5$", "Examplia", False),
+    ("Qwerty Vale", "", None),
+]
+
+
+@pytest.mark.parametrize(("city", "country", "derived"), TEXT_CORPUS, ids=[f"text-{i}" for i in range(len(TEXT_CORPUS))])
+def test_text_corpus_through_the_derive_path(
+    native: ModuleType, venice: dict[str, Any], venice_b: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture, city: str, country: str, derived: bool | None,
+) -> None:
+    """Map B's names through the text model: derived or not as expected, the PNG of matplotlib either way."""
+    names = {"display_city": city, "display_country": country}
+    _render(venice, tmp_path / "a.png")
+    assert len(_xtemplates(tmp_path)) == 1
+    _new_process(tmp_path, monkeypatch)
+    with monkeypatch.context() as mp, caplog.at_level(logging.DEBUG, logger="maptoposter.render.cross_template"):
+        figures = _count_figures(mp)
+        rendered = _render(venice_b, tmp_path / "b.png", **names)
+    if derived is not None:
+        assert (XTEMPLATE_HIT in caplog.text) is derived, caplog.text
+        assert (figures == []) is derived
+    assert _sha256(rendered) == _sha256(_matplotlib_png(venice_b, tmp_path / "b-matplotlib.png", monkeypatch, **names))
+
+
+def test_all_themes_of_a_new_map_derive_from_the_x_template(
+    native: ModuleType, venice: dict[str, Any], venice_b: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """render_all_themes of map B: no figure; B's own capture template is made from its first two derived captures; matplotlib's PNGs."""
+    _render(venice, tmp_path / "a.png")
+    _new_process(tmp_path, monkeypatch)
+    monkeypatch.setattr(config, "CACHE_DIR", venice_b["cache"])
+    monkeypatch.setenv("CACHE_DIR", str(venice_b["cache"]))
+    monkeypatch.setattr(parallel, "_PREPARED_CACHE_MEMO", {})
+    jobs, options = _jobs(tmp_path, ALL_THEMES, "first"), _options(venice_b)
+    references = _matplotlib_posters(venice_b, monkeypatch, _jobs(tmp_path, ALL_THEMES, "reference"), options)
+    figures = _count_figures(monkeypatch)
+    with caplog.at_level(logging.DEBUG, logger="maptoposter.render.cross_template"):
+        list(parallel.render_all_themes(venice_b["bundle"].stem, jobs, options, verbose=False))
+    assert figures == []
+    assert caplog.text.count(XTEMPLATE_HIT) == 2, "the first theme and the second (B's template); the rest from that template"
+    assert len(list((tmp_path / "capture_templates").glob("*.mtpt"))) == 1
+    assert len(_captures(tmp_path)) == len(ALL_THEMES)
+    for job, reference in zip(jobs, references, strict=True):
+        assert _sha256(Path(job.output_file).read_bytes()) == _sha256(reference)
+
+
+# --- derive_capture: every check that refuses -----------------------------------------------
+
+
+def _xtemplate_of(venice: dict[str, Any], tmp_path: Path) -> cross_template.XTemplate:
+    _render(venice, tmp_path / "a.png")
+    (path,) = _xtemplates(tmp_path)
+    return cross_template.read_xtemplate(path.read_bytes(), path.stem)
+
+
+def _next_up(m: cross_template.Matrix) -> cross_template.Matrix:
+    r0, r1, r2 = m
+    return ((float(np.nextafter(r0[0], np.inf)), r0[1], r0[2]), r1, r2)
+
+
+def _fades(xt: cross_template.XTemplate, **changes: Any) -> cross_template.XTemplate:
+    return replace(xt, map=replace(xt.map, fades=tuple(replace(f, **changes) for f in xt.map.fades)))
+
+
+TAMPERS: dict[str, Callable[[cross_template.XTemplate], cross_template.XTemplate]] = {
+    "trans-data-ulp": lambda xt: replace(xt, map=replace(xt.map, trans_data=_next_up(xt.map.trans_data))),
+    "trans-axes-ulp": lambda xt: replace(xt, map=replace(xt.map, trans_axes=_next_up(xt.map.trans_axes))),
+    "flip": lambda xt: replace(xt, map=replace(xt.map, flip=_next_up(xt.map.flip))),
+    "limits": lambda xt: replace(xt, map=replace(xt.map, xlim=(xt.map.xlim[0] + 1.0, xt.map.xlim[1]))),
+    "fade-not-fast": lambda xt: _fades(xt, fast=False),
+    "fade-interpolation": lambda xt: _fades(xt, interpolation="bilinear"),
+    "fade-extent": lambda xt: _fades(xt, extent=(0.0, 1.0, 0.0, 1.0)),
+    "fade-clip-box": lambda xt: _fades(xt, clip_box=(0.0, 0.0, 1.0, 1.0)),
+    "no-fades": lambda xt: replace(xt, map=replace(xt.map, fades=())),
+    "text-slot-missing": lambda xt: replace(xt, text=replace(xt.text, slots=xt.text.slots[:-1])),
+    "figure-box": lambda xt: replace(xt, map=replace(xt.map, figure_box=(0.0, 0.0, 1.0, 1.0))),
+}
+
+
+@pytest.mark.parametrize("tamper", list(TAMPERS), ids=list(TAMPERS))
+def test_derive_capture_refuses_a_context_it_cannot_check(
+    native: ModuleType, venice: dict[str, Any], venice_b: dict[str, Any], tmp_path: Path, tamper: str
+) -> None:
+    xt = _xtemplate_of(venice, tmp_path)
+    source = cross_template.read_map(_bundle_path(venice_b))
+    assert source.center_xy is not None
+    theme, options = theme_lib.load_theme("noir"), _options(venice_b)
+    cross_template.derive_capture(xt, theme, options, source, source.center_xy)  # the untampered x-template derives
+    with pytest.raises(cross_template.Unsupported):
+        cross_template.derive_capture(TAMPERS[tamper](xt), theme, options, source, source.center_xy)
+
+
+def test_derive_capture_refuses_a_gradient_that_is_not_a_hex_color_or_missing_extensions(
+    native: ModuleType, venice: dict[str, Any], venice_b: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    xt = _xtemplate_of(venice, tmp_path)
+    source = cross_template.read_map(_bundle_path(venice_b))
+    assert source.center_xy is not None
+    options = _options(venice_b)
+    named: Theme = {**theme_lib.load_theme("noir"), "gradient_color": "white"}
+    with pytest.raises(cross_template.Unsupported):
+        cross_template.derive_capture(xt, named, options, source, source.center_xy)
+    monkeypatch.setattr(text_model, "matplotlib_extension", lambda name: None)
+    with pytest.raises(cross_template.Unsupported):
+        cross_template.derive_capture(xt, theme_lib.load_theme("noir"), options, source, source.center_xy)
+
+
+def test_derive_never_raises(
+    native: ModuleType, venice: dict[str, Any], venice_b: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Any error in a derive is a miss (debug log): None, and matplotlib captures the poster."""
+    _render(venice, tmp_path / "a.png")
+    _new_process(tmp_path, monkeypatch)
+
+    def exploding(path: str) -> cross_template.MapSource:
+        raise RuntimeError("read exploded")
+
+    monkeypatch.setattr(cross_template, "read_map", exploding)
+    with caplog.at_level(logging.DEBUG, logger="maptoposter.render.cross_template"):
+        assert cross_template.derive(_bundle_path(venice_b), theme_lib.load_theme("noir"), _options(venice_b)) is None
+    assert "capture not derived (RuntimeError: read exploded)" in caplog.text
+
+
+def test_x_template_save_writes_nothing_when_its_check_capture_differs(
+    native: ModuleType, venice: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The check capture of save (matplotlib, another center and theme) must be the derived one: else no x-template."""
+    real = cross_template.derive_capture
+    calls: list[int] = []
+
+    def off_on_check(*args: Any) -> capture_cache.CapturedPoster:
+        poster = real(*args)
+        calls.append(1)
+        return replace(poster, width=poster.width + 1) if len(calls) == 2 else poster
+
+    monkeypatch.setattr(cross_template, "derive_capture", off_on_check)
+    with caplog.at_level(logging.DEBUG, logger="maptoposter.render.cross_template"):
+        _render(venice, tmp_path / "a.png")
+    assert "the derived check capture is not matplotlib's" in caplog.text
+    assert _xtemplates(tmp_path) == []
+
+
+# --- X-template files --------------------------------------------------------------------------
+
+
+def _with_context(data: bytes, change: Callable[[dict[str, Any]], object]) -> bytes:
+    """An x-template file with its context JSON changed by change, the payload checksum made valid again."""
+    header = list(cross_template._HEADER.unpack_from(data))
+    context_length = header[5]
+    start = cross_template.HEADER_SIZE
+    context = json.loads(data[start:start + context_length])
+    change(context)
+    new_context = json.dumps(context).encode()
+    payload = new_context + data[start + context_length:]
+    header[4] = hashlib.sha256(payload).digest()
+    header[5] = len(new_context)
+    packed: bytes = cross_template._HEADER.pack(*header)
+    return packed + payload
+
+
+def _with_template_byte(data: bytes) -> bytes:
+    """The last byte of the embedded template file flipped, the x-template checksum made valid again."""
+    header = list(cross_template._HEADER.unpack_from(data))
+    payload = data[cross_template.HEADER_SIZE:-1] + bytes([data[-1] ^ 1])
+    header[4] = hashlib.sha256(payload).digest()
+    packed: bytes = cross_template._HEADER.pack(*header)
+    return packed + payload
+
+
+def _bad_matrix(context: dict[str, Any]) -> None:
+    context["map"]["trans_data"] = [[1, 2], [3]]
+
+
+def _string_fade(context: dict[str, Any]) -> None:
+    context["map"]["fades"][0]["fast"] = "yes"
+
+
+def _bad_template_key(context: dict[str, Any]) -> None:
+    context["template_key"] = "zz"
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        lambda data: b"",
+        lambda data: data[: cross_template.HEADER_SIZE],
+        lambda data: data[:-1],
+        lambda data: data + b"\0",
+        lambda data: data[:-10] + bytes([data[-10] ^ 1]) + data[-9:],
+        lambda data: b"XXXXXXXX" + data[8:],
+        lambda data: data[:8] + struct.pack("<I", 99) + data[12:],
+        lambda data: data[:12] + struct.pack("<I", 95) + data[16:],
+        lambda data: data[:16] + bytes(32) + data[48:],
+        lambda data: _with_context(data, lambda context: context.pop("map")),
+        lambda data: _with_context(data, _bad_matrix),
+        lambda data: _with_context(data, _string_fade),
+        lambda data: _with_context(data, _bad_template_key),
+        _with_template_byte,
+    ],
+    ids=["empty", "header-only", "truncated", "longer", "payload-byte", "magic", "version", "header-size", "other-key",
+         "no-map", "bad-matrix", "string-flag", "bad-template-key", "template-byte"],
+)
+def test_a_bad_x_template_file_is_a_miss_and_is_written_again(
+    native: ModuleType, venice: dict[str, Any], venice_b: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    damage: Callable[[bytes], bytes], caplog: pytest.LogCaptureFixture,
+) -> None:
+    _render(venice, tmp_path / "a.png")
+    (path,) = _xtemplates(tmp_path)
+    path.write_bytes(damage(path.read_bytes()))
+    _new_process(tmp_path, monkeypatch)
+    with caplog.at_level(logging.DEBUG, logger="maptoposter.render.cross_template"):
+        rendered = _render(venice_b, tmp_path / "b.png")
+    assert "X-template unreadable" in caplog.text or "cache miss: x-template" in caplog.text
+    assert XTEMPLATE_HIT not in caplog.text
+    assert cross_template.read_xtemplate(path.read_bytes(), path.stem).key == path.stem, "written again (from map B), valid"
+    assert _sha256(rendered) == _sha256(_matplotlib_png(venice_b, tmp_path / "matplotlib.png", monkeypatch))
+
+
+def test_an_x_template_of_another_runtime_is_a_miss(
+    native: ModuleType, venice: dict[str, Any], venice_b: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An upgrade (another runtime digest: versions, code): another key, so the old file is not read; matplotlib captures B."""
+    _render(venice, tmp_path / "a.png")
+    (old,) = _xtemplates(tmp_path)
+    _new_process(tmp_path, monkeypatch)
+    capture_cache._runtime_digest.cache_clear()
+    try:
+        with monkeypatch.context() as mp, caplog.at_level(logging.DEBUG, logger="maptoposter.render.cross_template"):
+            mp.setattr(capture_cache, "_code_digest", lambda: b"upgraded code")
+            rendered = _render(venice_b, tmp_path / "b.png")
+    finally:
+        capture_cache._runtime_digest.cache_clear()
+    assert XTEMPLATE_HIT not in caplog.text
+    assert len(_xtemplates(tmp_path)) == 2 and old in _xtemplates(tmp_path), "B's run writes the x-template of the new key"
+    assert _sha256(rendered) == _sha256(_matplotlib_png(venice_b, tmp_path / "matplotlib.png", monkeypatch))
+
+
+def test_capture_cache_off_reads_and_writes_no_x_template(
+    native: ModuleType, venice: dict[str, Any], venice_b: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _render(venice, tmp_path / "a.png")
+    (path,) = _xtemplates(tmp_path)
+    _new_process(tmp_path, monkeypatch)
+    monkeypatch.setenv(capture_cache.CAPTURE_CACHE_ENV, "0")
+    assert cross_template.xtemplate_key(theme_lib.load_theme("noir"), _options(venice_b)) is None
+    path.unlink()
+    with caplog.at_level(logging.DEBUG, logger="maptoposter.render.cross_template"):
+        _render(venice_b, tmp_path / "b.png")
+        _render(venice, tmp_path / "a2.png")
+    assert XTEMPLATE_HIT not in caplog.text
+    assert _xtemplates(tmp_path) == []
+
+
+def test_x_template_header_is_as_documented() -> None:
+    """CAPTURE_FORMAT.md: a 96-byte header, magic MTPXTPL\\0, format version 1."""
+    assert cross_template.HEADER_SIZE == 96
+    assert cross_template.MAGIC == b"MTPXTPL\0"
+    assert cross_template.FORMAT_VERSION == 1
+
+
+def test_x_template_key_has_no_map_but_every_other_option(venice: dict[str, Any], venice_b: dict[str, Any]) -> None:
+    noir, terracotta = theme_lib.load_theme("noir"), theme_lib.load_theme("terracotta")
+    named_water: Theme = {**noir, "water": "blue"}
+    key = cross_template.xtemplate_key(noir, _options(venice))
+    assert key is not None
+    for same in (_options(venice_b), _options(venice, city="Other", country="Elsewhere", display_city="X", name_label="Y")):
+        assert cross_template.xtemplate_key(noir, same) == key
+    assert cross_template.xtemplate_key(terracotta, _options(venice)) == key, "theme colors are template slots"
+    others = [
+        cross_template.xtemplate_key(noir, _options(venice, width=4.0)),
+        cross_template.xtemplate_key(noir, _options(venice, dpi=101)),
+        cross_template.xtemplate_key(noir, _options(venice, road_render="separate")),
+        cross_template.xtemplate_key(noir, _options(venice, no_text=True)),
+        cross_template.xtemplate_key(named_water, _options(venice)),
+    ]
+    assert key not in others and len(set(others)) == len(others)
+    assert cross_template.xtemplate_key(noir, _options(venice, output_format="svg")) is None
+    assert cross_template.xtemplate_key(noir, _options(venice, routes=[_route(20, 0.004, 0.004)])) is None

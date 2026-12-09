@@ -79,7 +79,8 @@ from maptoposter.render.capture_cache import (
     RenderPosterPng,
     log_render_failure,
 )
-from maptoposter.render.fades import FadeRecorder
+from maptoposter.render.cross_template import FadeImage, MapContext, Matrix
+from maptoposter.render.fades import FadeRecorder, _FadeImage
 from maptoposter.render.map_geometry import FadeBlend, fade_payload
 from maptoposter.render.native import NATIVE_RENDER_ENV, native_module, render_threads
 from maptoposter.render.roads import SEPARATE_ROADS
@@ -203,6 +204,8 @@ class NativeMap:
     text_roles: dict[int, str] = field(default_factory=dict)
     # The capture_cache key of the poster: capture_png writes its capture to the cache. None: not cached.
     capture_key: str | None = None
+    # The last Capture of this map (captured_poster), with its contexts: for the x-template (render.poster).
+    capture: Capture | None = None
     # Called with the capture once the poster is captured, while it renders (save_png, or
     # NativeJob.after_capture of render.poster): the capture template. Must not raise.
     on_capture: Callable[[CapturedPoster], None] | None = None
@@ -292,6 +295,8 @@ class Capture:
     extras: bytes
     # What render.text_model needs to make the TEXT records of extras again; None if it could not be read.
     text_context: TextContext | None = None
+    # What render.cross_template needs to make the capture of another map; None if it could not be read.
+    map_context: MapContext | None = None
 
 
 # --- Capture ----------------------------------------------------------------
@@ -845,7 +850,68 @@ class PosterCanvas(FigureCanvasAgg):
         }
         if bbox_inches_restore is not None:
             layout["crop_inches"] = [float(v) for v in bbox_inches_restore[0].extents]
-        filename_or_obj.capture = Capture(width, height, layout, renderer.scene(), renderer.text_context(float(figure.dpi)))
+        filename_or_obj.capture = Capture(
+            width, height, layout, renderer.scene(), renderer.text_context(float(figure.dpi)), _map_context(figure, renderer)
+        )
+
+
+def _matrix3(transform: Transform) -> Matrix:
+    m = [[float(v) for v in row] for row in np.asarray(transform.get_matrix(), dtype=np.float64)]
+    if len(m) != 3 or any(len(row) != 3 for row in m):
+        raise ValueError("not a 3x3 matrix")
+    return ((m[0][0], m[0][1], m[0][2]), (m[1][0], m[1][1], m[1][2]), (m[2][0], m[2][1], m[2][2]))
+
+
+def _extents(bbox: Bbox) -> Rect:
+    x0, y0, x1, y1 = (float(v) for v in bbox.extents)
+    return (x0, y0, x1, y1)
+
+
+def _map_context(figure: Figure, renderer: _CaptureRenderer) -> MapContext | None:
+    """
+    What render.cross_template needs from this capture (MapContext), read from matplotlib after the draw.
+
+    None if the figure is not one map axes or anything cannot be read (debug log).
+    """
+    try:
+        (ax,) = figure.axes
+        corners = figure.transFigure.transform([[0.0, 0.0], [1.0, 1.0]])
+        fades: list[FadeImage] = []
+        for image in ax.images:
+            clip_box = image.get_clip_box()
+            array = np.asarray(image.get_array())
+            left, right, bottom, top = (float(v) for v in image.get_extent())
+            resample = image.get_resample()
+            alpha = image.get_alpha()
+            fades.append(FadeImage(
+                extent=(left, right, bottom, top),
+                interpolation=str(image.get_interpolation()),
+                resample=None if resample is None else bool(resample),
+                filternorm=bool(image.get_filternorm()),
+                filterrad=float(image.get_filterrad()),
+                origin=str(image.origin),
+                alpha=None if alpha is None else float(alpha),
+                clip_box=None if clip_box is None else _extents(clip_box),
+                clip_on=bool(image.get_clip_on()),
+                clip_path=image.get_clip_path() is not None,
+                fast=isinstance(image, _FadeImage),
+                shape=tuple(int(n) for n in array.shape),
+                dtype=str(array.dtype),
+            ))
+        x0, x1 = (float(v) for v in ax.get_xlim())
+        y0, y1 = (float(v) for v in ax.get_ylim())
+        return MapContext(
+            xlim=(x0, x1),
+            ylim=(y0, y1),
+            trans_axes=_matrix3(ax.transAxes),
+            trans_data=_matrix3(ax.transData),
+            flip=_matrix3(renderer._flip()),
+            figure_box=(float(corners[0, 0]), float(corners[0, 1]), float(corners[1, 0]), float(corners[1, 1])),
+            fades=tuple(fades),
+        )
+    except Exception as e:  # noqa: BLE001 - the context is optional: the capture stays, without it.
+        logger.debug("Map context not read: %s", e)
+        return None
 
 
 class _CaptureSink(io.BytesIO):
@@ -882,6 +948,7 @@ def capture(fig: Figure, facecolor: str, dpi: int, native: NativeMap) -> Capture
 def captured_poster(fig: Figure, facecolor: str, dpi: int, native: NativeMap) -> CapturedPoster:
     """The CapturedPoster of fig (capture, as JSON and with the PNG Software text); raises as capture."""
     result = capture(fig, facecolor, dpi, native)
+    native.capture = result
     return CapturedPoster(result.width, result.height, json.dumps(result.layout), result.extras, png.png_software())
 
 

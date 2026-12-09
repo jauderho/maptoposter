@@ -50,6 +50,9 @@ from maptoposter.cache import _atomic_write
 from maptoposter.render import capture_cache
 from maptoposter.render.capture_cache import CapturedPoster
 
+# load_or_derive only, after a miss (it imports this module: a lazy import).
+lazy from maptoposter.render import cross_template
+
 if TYPE_CHECKING:
     # Only used for type hints.
     from maptoposter.options import RenderOptions
@@ -575,6 +578,15 @@ def load(key: str) -> Template | None:
     return template
 
 
+def store(template: Template) -> None:
+    """Write a template file atomically and keep the template for this process. A failed write is a warning."""
+    try:
+        _atomic_write(template_path(template.key), lambda f: write_template(f, template))
+    except OSError as e:
+        logger.warning("⚠ Capture template write failed (%s)", e)
+    _TEMPLATES[template.key] = template
+
+
 def derive(bundle_path: str, theme: Theme, options: RenderOptions) -> CapturedPoster | None:
     """The capture of a poster derived from its template, or None (no template, or a theme it does not derive)."""
     key = template_key(bundle_path, theme, options)
@@ -592,13 +604,17 @@ def derive(bundle_path: str, theme: Theme, options: RenderOptions) -> CapturedPo
 def load_or_derive(capture_key: str, bundle_path: str, theme: Theme, options: RenderOptions,
                    report: bool = True) -> CapturedPoster | None:
     """
-    The capture of capture_key from the capture cache, else derived from its template and written to the cache; None if neither.
+    The capture of capture_key from the capture cache, else derived and written to the cache; None if none of these.
 
-    report: as capture_cache.load.
+    Derived from the template of its map, else from the x-template of its
+    key (render.cross_template: another map at the same size, theme shape
+    and options). report: as capture_cache.load.
     """
     poster = capture_cache.load(capture_key, report)
     if poster is None:
         poster = derive(bundle_path, theme, options)
+        if poster is None:
+            poster = cross_template.derive(bundle_path, theme, options)
         if poster is not None:
             capture_cache.store(capture_key, poster)
     return poster
@@ -627,8 +643,4 @@ def save(bundle_path: str, theme: Theme, options: RenderOptions, poster: Capture
     except TemplateError as e:
         logger.debug("Capture template: not made (%s)", e)
         return
-    try:
-        _atomic_write(template_path(key), lambda f: write_template(f, template))
-    except OSError as e:
-        logger.warning("⚠ Capture template write failed (%s)", e)
-    _TEMPLATES[key] = template
+    store(template)
