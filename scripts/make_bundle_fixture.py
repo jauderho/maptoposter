@@ -35,7 +35,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from maptoposter import bundle
+from maptoposter import bundle, bundle_format
 
 if TYPE_CHECKING:
     from maptoposter.prepare import PreparedData
@@ -74,7 +74,7 @@ def write_fixture(out: Path, *, dryrun: bool, verbose: bool) -> None:
     with out.open("wb") as f:
         bundle.write_bundle(f, arrays, meta)
     if verbose:
-        entries, _meta = bundle.read_table(out.read_bytes())
+        entries, _meta = bundle_format.read_table(out.read_bytes())
         print(f"wrote {out} ({out.stat().st_size} bytes)")
         for e in entries:
             print(f"  {e.name:28s} {e.dtype.str:4s} {e.shape!s:10s} offset {e.offset:6d} length {e.length:6d}")

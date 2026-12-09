@@ -2,7 +2,8 @@
 
 The theme-independent render data (`PreparedData`, `maptoposter/prepare.py`)
 of one map area, cached in `CACHE_DIR`. Writer and reader:
-`maptoposter/bundle.py`. Rust reader: `maptoposter-rs/src/bundle.rs`. Small
+`maptoposter/bundle.py` (the header, table and metadata reader without
+matplotlib: `maptoposter/bundle_format.py`). Rust reader: `maptoposter-rs/src/bundle.rs`. Small
 example: `test/fixtures/bundle/small.mtpb` (`scripts/make_bundle_fixture.py`).
 
 The file holds only numbers, UTF-8 names and a small JSON object. It is
@@ -98,7 +99,7 @@ A layer whose value is `None` in `PreparedData` (no data) has no arrays.
 ## Layout fingerprint
 
 FNV-1a 64 (offset basis `0xcbf29ce484222325`, prime `0x100000001b3`) of the
-UTF-8 string `bundle.LAYOUT`, which names the arrays, their dtypes and shapes,
+UTF-8 string `bundle_format.LAYOUT`, which names the arrays, their dtypes and shapes,
 the metadata keys and the `ROAD_CLASSES` order. A change to any of them changes
 the fingerprint, so an old file is a cache miss even at the same format version.
 
