@@ -290,14 +290,13 @@ def _array(buf: mmap.mmap | bytes, entry: ArrayEntry) -> np.ndarray:
     return np.frombuffer(buf, dtype=entry.dtype, count=count, offset=entry.offset).reshape(entry.shape)
 
 
-def _offsets(arr: np.ndarray, n_items: int, what: str) -> list[int]:
-    """Offsets as a list, checked: (n + 1,) i8, from 0 to n_items, not decreasing."""
+def _offsets(arr: np.ndarray, n_items: int, what: str) -> np.ndarray:
+    """Offsets, checked: (n + 1,) i8, from 0 to n_items, not decreasing."""
     if arr.dtype != np.int64 or arr.ndim != 1 or len(arr) < 1:
         raise BundleError(f"{what}: bad offsets")
-    bounds = cast(list[int], arr.tolist())
-    if bounds[0] != 0 or bounds[-1] != n_items or any(b < a for a, b in pairwise(bounds)):
+    if arr[0] != 0 or arr[-1] != n_items or np.any(arr[1:] < arr[:-1]):
         raise BundleError(f"{what}: offsets out of range")
-    return bounds
+    return arr
 
 
 def _need(arrays: dict[str, np.ndarray], name: str, dtype: str, ndim: int) -> np.ndarray:
@@ -389,7 +388,7 @@ def bundle_to_prepared(arrays: dict[str, np.ndarray], meta: object) -> PreparedD
         codes = _need(arrays, f"polygons/{name}/codes", "u1", 1)
         if len(codes) != len(vertices):
             raise BundleError(f"polygons/{name}: codes and vertices differ in length")
-        bounds = _offsets(_need(arrays, f"polygons/{name}/offsets", "<i8", 1), len(vertices), f"polygons/{name}")
+        bounds = cast(list[int], _offsets(_need(arrays, f"polygons/{name}/offsets", "<i8", 1), len(vertices), f"polygons/{name}").tolist())
         polygons[name] = _paths(vertices, codes, bounds)
     lines: dict[str, list[np.ndarray] | None] = {}
     for name, present in _layer_names(meta, "lines"):
@@ -397,7 +396,7 @@ def bundle_to_prepared(arrays: dict[str, np.ndarray], meta: object) -> PreparedD
             lines[name] = None
             continue
         line_coords = _need(arrays, f"lines/{name}/coords", "<f8", 2)
-        bounds = _offsets(_need(arrays, f"lines/{name}/offsets", "<i8", 1), len(line_coords), f"lines/{name}")
+        bounds = cast(list[int], _offsets(_need(arrays, f"lines/{name}/offsets", "<i8", 1), len(line_coords), f"lines/{name}").tolist())
         lines[name] = [line_coords[a:b] for a, b in pairwise(bounds)]
 
     return {
