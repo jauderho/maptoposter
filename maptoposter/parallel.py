@@ -34,7 +34,6 @@ from concurrent.futures import (
     FIRST_COMPLETED,
     Executor,
     Future,
-    ProcessPoolExecutor,
     ThreadPoolExecutor,
     wait,
 )
@@ -42,6 +41,10 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING
+
+# Not for render_cached_themes or a single poster: the process pool
+# (multiprocessing). render_all_themes uses it on the calling thread only.
+lazy from concurrent.futures import ProcessPoolExecutor
 
 from maptoposter.log import _init_worker_logging
 from maptoposter.options import RenderOptions

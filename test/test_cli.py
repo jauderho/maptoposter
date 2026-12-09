@@ -688,8 +688,11 @@ def test_warm_run_from_captures_imports_no_matplotlib(
     assert _posters(env) == first, "same bytes as matplotlib"
 
 
-# Modules a run from the capture cache does not use: the fetch modules.
-CAPTURE_RUN_UNUSED_MODULES = frozenset({"maptoposter.fetch.overpass", "maptoposter.fetch.postpass"})
+# Modules a run from the capture cache does not use: the fetch modules and
+# the process pool (multiprocessing).
+CAPTURE_RUN_UNUSED_MODULES = frozenset({
+    "maptoposter.fetch.overpass", "maptoposter.fetch.postpass", "concurrent.futures.process", "multiprocessing",
+})
 
 
 @needs_native
