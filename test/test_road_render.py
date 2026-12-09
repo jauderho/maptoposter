@@ -535,7 +535,7 @@ def _svg_poster(tmp_path: Path, road_render: roads.RoadRender, svg_layers: bool)
     classes = ["primary", "motorway", "primary", "residential", "primary", "motorway"]
     segments = [_seg((x - 100 + 10 * i, y - 100), (x + 100, y + 100 - 10 * i)) for i in range(len(classes))]
     prepared = _prepared(segments, classes)
-    prepared["polygons"] = {"water": [MplPath([[x, y], [x + 50, y], [x, y + 50]])]}
+    prepared["polygons"] = {"water": bundle.PolygonLayer.from_paths([MplPath([[x, y], [x + 50, y], [x, y + 50]])])}
     prepared["lines"] = {"rail": [_seg((x, y), (x + 200, y + 10))]}
     theme: theme_lib.Theme = {**theme_lib.load_theme("noir"), "rail_core": "#ff0000"}
     out = tmp_path / f"{road_render}_{svg_layers}.svg"

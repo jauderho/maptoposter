@@ -22,14 +22,14 @@ def _add_polygon_artists(
 ) -> None:
     """Add one PathCollection per polygon layer that has paths and a theme color, at the layer's zorder."""
     # Layer 1: Polygons (matplotlib-native PathCollection - no geopandas import
-    # needed on the render path; paths were built once in prepare_render_data).
+    # needed on the render path; the Paths are built from the flat layer arrays).
     # Color resolution: theme[color_key], falling back to theme[fallback_key] if
     # given, else the layer is skipped entirely (e.g. the 17 existing themes have
     # no farmland/forest/grass keys, so those layers fall back to "parks").
     polygons = prepared["polygons"]
     for layer in layers_config["polygon_layers"]:
-        paths = polygons.get(layer["name"])
-        if not paths:
+        layer_data = polygons.get(layer["name"])
+        if not layer_data:
             continue
         fallback_key = layer.get("fallback_key")
         color = theme.get(layer["color_key"]) or (theme.get(fallback_key) if fallback_key else None)
@@ -40,7 +40,7 @@ def _add_polygon_artists(
         # data-limit scan is wasted work.
         ax.add_collection(
             PathCollection(
-                paths, facecolor=color, edgecolor="none", zorder=layer["zorder"],
+                layer_data.paths(), facecolor=color, edgecolor="none", zorder=layer["zorder"],
                 gid=svg_gid(layer["name"], layer["name"].capitalize()),
             ),
             autolim=False,

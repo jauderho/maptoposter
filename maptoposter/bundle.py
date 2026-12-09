@@ -5,9 +5,10 @@ flat, little-endian, versioned file of 64-byte aligned arrays (BUNDLE_FORMAT.md)
 The reader maps the file once (mmap, read-only) and builds every array with
 np.frombuffer, so the arrays are read-only views of the mapping and
 --all-themes workers share the pages. Polygon paths and line segments are
-stored as flat arrays plus offsets and become the same Path lists and Nx2
-views as before on load. The CRS and the layer order are small JSON
-metadata. Nothing in the file is ever unpickled or executed.
+stored as flat arrays plus offsets. On load, line segments become Nx2 views
+and each polygon layer stays flat (PolygonLayer) until a renderer asks for
+its matplotlib Paths, so neither writing nor reading a bundle imports
+matplotlib. The CRS and the layer order are small JSON metadata. Nothing in the file is ever unpickled or executed.
 
 A file that fails any check (truncated, wrong magic, version or layout,
 bounds, alignment, dtype) is a cache miss: load_prepared logs a warning and
@@ -24,10 +25,10 @@ from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Final, cast
 
-import matplotlib as mpl
 import numpy as np
-from matplotlib.path import Path as MplPath
 from pyproj import CRS
+lazy import matplotlib as mpl
+lazy from matplotlib.path import Path as MplPath
 
 from maptoposter.cache import CacheError, _atomic_write, _cache_kind, _prepared_path
 from maptoposter.road_classes import ROAD_CLASSES
@@ -58,6 +59,12 @@ DTYPES: Final[dict[int, np.dtype[np.generic]]] = {
     4: np.dtype("?"),
 }
 _DTYPE_CODES: Final = {dt: code for code, dt in DTYPES.items()}
+
+# matplotlib.path.Path codes (Path.code_type is uint8), so polygon codes are
+# built without importing matplotlib.
+MOVETO: Final = 1
+LINETO: Final = 2
+CLOSEPOLY: Final = 79
 
 # The fixed schema of the arrays (see BUNDLE_FORMAT.md). Its fingerprint is in
 # the header, so a file written for another layout (or another road class
@@ -125,6 +132,41 @@ def _crs_from_meta(meta: object) -> CRS | str:
     raise BundleError("bad crs metadata")
 
 
+class PolygonLayer:
+    """
+    One polygon layer as the bundle stores it: path i is
+    vertices[offsets[i]:offsets[i + 1]] with the same slice of codes.
+
+    paths() builds the matplotlib Path list on first use and keeps it, so
+    only a renderer imports matplotlib.
+    """
+
+    __slots__ = ("_built", "codes", "offsets", "vertices")
+
+    def __init__(self, vertices: np.ndarray, codes: np.ndarray, offsets: np.ndarray) -> None:
+        self.vertices = vertices  # (N, 2) float64
+        self.codes = codes  # (N,) uint8
+        self.offsets = offsets  # (P + 1,) int64, starts at 0
+        self._built: list[MplPath] | None = None
+
+    @classmethod
+    def from_paths(cls, paths: list[MplPath]) -> PolygonLayer:
+        """The layer of a Path list (a Path without codes gets MOVETO then LINETOs)."""
+        if not paths:
+            return cls(np.zeros((0, 2)), np.zeros(0, np.uint8), np.zeros(1, np.int64))
+        return cls(*_path_arrays(paths))
+
+    def __len__(self) -> int:
+        """The number of paths."""
+        return len(self.offsets) - 1
+
+    def paths(self) -> list[MplPath]:
+        """The Path objects of the layer (built once, see _paths)."""
+        if self._built is None:
+            self._built = _paths(self.vertices, self.codes, self.offsets.tolist())
+        return self._built
+
+
 def _path_arrays(paths: list[MplPath]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """(vertices (N, 2) f8, codes (N,) u1, offsets (P + 1,) i8) of a Path list."""
     path_vertices = [np.asarray(p.vertices, dtype=np.float64).reshape(-1, 2) for p in paths]
@@ -139,8 +181,8 @@ def _path_arrays(paths: list[MplPath]) -> tuple[np.ndarray, np.ndarray, np.ndarr
 
 def _default_codes(n: int) -> np.ndarray:
     """Codes of a Path without codes (MOVETO then LINETOs), as make_compound_path gives them."""
-    codes = np.full(n, MplPath.LINETO, dtype=np.uint8)
-    codes[:1] = MplPath.MOVETO
+    codes = np.full(n, LINETO, dtype=np.uint8)
+    codes[:1] = MOVETO
     return codes
 
 
@@ -161,11 +203,14 @@ def bundle_arrays(prepared: PreparedData) -> tuple[dict[str, np.ndarray], dict[s
         "road_twins": prepared["road_twins"],
     }
     polygon_layers: list[list[object]] = []
-    for name, paths in prepared["polygons"].items():
-        polygon_layers.append([name, paths is not None])
-        if paths is not None:
-            v, c, o = _path_arrays(paths) if paths else (np.zeros((0, 2)), np.zeros(0, np.uint8), np.zeros(1, np.int64))
-            arrays |= {f"polygons/{name}/vertices": v, f"polygons/{name}/codes": c, f"polygons/{name}/offsets": o}
+    for name, layer in prepared["polygons"].items():
+        polygon_layers.append([name, layer is not None])
+        if layer is not None:
+            arrays |= {
+                f"polygons/{name}/vertices": layer.vertices,
+                f"polygons/{name}/codes": layer.codes,
+                f"polygons/{name}/offsets": layer.offsets,
+            }
     line_layers: list[list[object]] = []
     for name, segments in prepared["lines"].items():
         line_layers.append([name, segments is not None])
@@ -344,7 +389,7 @@ def _paths(vertices: np.ndarray, codes: np.ndarray, bounds: list[int]) -> list[M
     # Path._update_values: simplify paths of >= 128 vertices with only MOVETO/LINETO codes.
     curves = np.zeros(len(codes) + 1, dtype=np.int64)
     if simplify:
-        np.cumsum(codes > MplPath.LINETO, out=curves[1:])
+        np.cumsum(codes > LINETO, out=curves[1:])
     paths: list[MplPath] = []
     new = MplPath.__new__
     for a, b in zip(starts, ends):
@@ -379,7 +424,7 @@ def bundle_to_prepared(arrays: dict[str, np.ndarray], meta: object) -> PreparedD
     if len(twins) and int(twins.view(np.uint8).max()) > 1:
         raise BundleError("road_twins not 0 or 1")
 
-    polygons: dict[str, list[MplPath] | None] = {}
+    polygons: dict[str, PolygonLayer | None] = {}
     for name, present in _layer_names(meta, "polygons"):
         if not present:
             polygons[name] = None
@@ -388,8 +433,8 @@ def bundle_to_prepared(arrays: dict[str, np.ndarray], meta: object) -> PreparedD
         codes = _need(arrays, f"polygons/{name}/codes", "u1", 1)
         if len(codes) != len(vertices):
             raise BundleError(f"polygons/{name}: codes and vertices differ in length")
-        bounds = cast(list[int], _offsets(_need(arrays, f"polygons/{name}/offsets", "<i8", 1), len(vertices), f"polygons/{name}").tolist())
-        polygons[name] = _paths(vertices, codes, bounds)
+        layer_offsets = _offsets(_need(arrays, f"polygons/{name}/offsets", "<i8", 1), len(vertices), f"polygons/{name}")
+        polygons[name] = PolygonLayer(vertices, codes, layer_offsets)
     lines: dict[str, list[np.ndarray] | None] = {}
     for name, present in _layer_names(meta, "lines"):
         if not present:

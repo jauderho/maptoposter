@@ -88,7 +88,7 @@ def venice(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
 
 
 def _assert_same(got: PreparedData, want: PreparedData) -> None:
-    """Every field equal: arrays exact with the same dtype and shape, Path attributes, layer order, CRS."""
+    """Every field equal: arrays exact with the same dtype and shape, polygon arrays and Path attributes, layer order, CRS."""
     assert [k for k in got if k != "center_xy"] == [k for k in want if k != "center_xy"]
     assert got.get("center_xy") == want.get("center_xy")
     for field in ROAD_FIELDS:
@@ -96,13 +96,16 @@ def _assert_same(got: PreparedData, want: PreparedData) -> None:
         assert got[field].shape == want[field].shape, field
         assert np.array_equal(got[field], want[field]), field
     assert list(got["polygons"]) == list(want["polygons"])
-    for name, want_paths in want["polygons"].items():
-        got_paths = got["polygons"][name]
-        if want_paths is None:
-            assert got_paths is None, name
+    for name, want_layer in want["polygons"].items():
+        got_layer = got["polygons"][name]
+        if want_layer is None:
+            assert got_layer is None, name
             continue
-        assert got_paths is not None and len(got_paths) == len(want_paths), name
-        for g, w in zip(got_paths, want_paths, strict=True):
+        assert type(got_layer) is bundle.PolygonLayer and len(got_layer) == len(want_layer), name
+        for attr in ("vertices", "codes", "offsets"):
+            ga, wa = getattr(got_layer, attr), getattr(want_layer, attr)
+            assert ga.dtype == wa.dtype and ga.shape == wa.shape and np.array_equal(ga, wa), (name, attr)
+        for g, w in zip(got_layer.paths(), want_layer.paths(), strict=True):
             assert type(g) is MplPath
             assert g.__dict__.keys() == w.__dict__.keys()
             for attr, wv in w.__dict__.items():
@@ -129,9 +132,11 @@ def _assert_same(got: PreparedData, want: PreparedData) -> None:
 
 def _all_arrays(prepared: PreparedData) -> list[np.ndarray]:
     arrays = [prepared[f] for f in ROAD_FIELDS]
-    for paths in prepared["polygons"].values():
-        for p in paths or []:
-            arrays += [np.asarray(p.vertices), np.asarray(p.codes)]
+    for layer in prepared["polygons"].values():
+        if layer is not None:
+            arrays += [layer.vertices, layer.codes, layer.offsets]
+            for p in layer.paths():
+                arrays += [np.asarray(p.vertices), np.asarray(p.codes)]
     for lines in prepared["lines"].values():
         arrays += list(lines or [])
     return arrays
@@ -161,6 +166,42 @@ def test_round_trip_every_field_equal(venice: dict[str, Any]) -> None:
 
     assert venice["builds"]["streets"] == 1, "second run loads the bundle"
     _assert_same(loaded, built)
+
+
+def test_path_codes_are_matplotlib_path_codes() -> None:
+    assert (bundle.MOVETO, bundle.LINETO, bundle.CLOSEPOLY) == (int(MplPath.MOVETO), int(MplPath.LINETO), int(MplPath.CLOSEPOLY))
+    assert np.dtype(MplPath.code_type) == np.dtype(np.uint8)
+
+
+@pytest.mark.parametrize("source", ["built", "loaded"])
+def test_polygon_layer_paths_are_built_once_as_the_path_constructor_builds_them(venice: dict[str, Any], source: str) -> None:
+    """
+    The flat layer arrays are those of its Path list (_path_arrays, as the
+    writer stored a Path list before PolygonLayer), and paths() gives, once,
+    the Paths that Path(vertices, codes) gives: bit for bit, every attribute.
+    """
+    built = _build(venice)
+    prepared = built if source == "built" else _build(venice)
+    layers = [layer for layer in prepared["polygons"].values() if layer is not None]
+    assert layers and all(type(layer) is bundle.PolygonLayer for layer in layers)
+    for layer in layers:
+        paths = layer.paths()
+        assert layer.paths() is paths
+        assert len(paths) == len(layer) > 0
+        for got, want in zip(bundle._path_arrays(paths), (layer.vertices, layer.codes, layer.offsets), strict=True):
+            assert got.dtype == want.dtype and got.shape == want.shape
+            assert np.array_equal(got.view(np.uint8), np.ascontiguousarray(want).view(np.uint8))
+        bounds = layer.offsets.tolist()
+        for path, a, b in zip(paths, bounds[:-1], bounds[1:], strict=True):
+            ref = MplPath(layer.vertices[a:b], layer.codes[a:b])
+            got_attrs, want_attrs = vars(path).copy(), vars(ref).copy()
+            got_v, want_v = got_attrs.pop("_vertices"), want_attrs.pop("_vertices")
+            assert got_v.dtype == want_v.dtype and got_v.shape == want_v.shape
+            assert np.array_equal(got_v.view(np.uint64), want_v.view(np.uint64))
+            got_c, want_c = got_attrs.pop("_codes"), want_attrs.pop("_codes")
+            assert got_c.dtype == want_c.dtype and np.array_equal(got_c, want_c)
+            assert got_attrs == want_attrs
+            assert [type(v) for v in got_attrs.values()] == [type(v) for v in want_attrs.values()]
 
 
 def test_loaded_arrays_are_read_only(venice: dict[str, Any]) -> None:
@@ -193,7 +234,10 @@ def test_round_trip_edge_cases(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         "road_offsets": np.zeros(1, dtype=np.int64),
         "road_classes": np.zeros(0, dtype=np.uint8),
         "road_twins": np.zeros(0, dtype=bool),
-        "polygons": {"water": [], "parks": [MplPath(np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]))]},
+        "polygons": {
+            "water": bundle.PolygonLayer.from_paths([]),
+            "parks": bundle.PolygonLayer.from_paths([MplPath(np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]))]),
+        },
         "lines": {"rail": []},
         "crs": "EPSG:32633",
     }
@@ -202,9 +246,11 @@ def test_round_trip_edge_cases(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     assert loaded is not None
     for field in ROAD_FIELDS:
         assert loaded[field].dtype == prepared[field].dtype and loaded[field].shape == prepared[field].shape
-    assert loaded["polygons"]["water"] == [] and loaded["lines"]["rail"] == []
-    parks = loaded["polygons"]["parks"]
-    assert parks is not None and len(parks) == 1
+    water = loaded["polygons"]["water"]
+    assert water is not None and water.paths() == [] and loaded["lines"]["rail"] == []
+    parks_layer = loaded["polygons"]["parks"]
+    assert parks_layer is not None and len(parks_layer) == 1
+    parks = parks_layer.paths()
     # A Path without codes is stored with the codes make_compound_path would give it.
     assert parks[0].codes is not None and np.asarray(parks[0].codes).tolist() == [MplPath.MOVETO, MplPath.LINETO, MplPath.LINETO]
     assert loaded["crs"] == "EPSG:32633"
