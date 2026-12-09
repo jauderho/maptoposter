@@ -30,9 +30,10 @@ Rendering pipeline (for performance):
 Heavy/optional dependencies (osmnx, networkx, geopy, shapely, geopandas) are PEP 810
 lazy imports (declared at module level, imported on first use), so the warm path
 (cached prepared bundle -> render_poster) never pays their import cost.
-matplotlib and numpy are lazy imports too: when the prepared bundle and the
-capture of every poster are cached (maptoposter/render/capture_cache.py), the
-native renderer draws the posters with no matplotlib import (_render_from_captures).
+matplotlib and numpy are lazy imports too: when the prepared bundle (cached or
+just prepared) and the capture of every poster are cached
+(maptoposter/render/capture_cache.py), the native renderer draws the posters
+with no matplotlib import (_render_from_captures).
 
 Usage:
   python create_map_poster.py --city <city> --country <country> [options]
@@ -656,17 +657,21 @@ def _render_from_captures(
     prepared_key: str,
     options: RenderOptions,
     prepare: Callable[[], PreparedData],
+    *,
+    bundle_cached: bool = True,
 ) -> bool:
     """
     Render every poster from its cached capture (render.capture_cache), with no matplotlib import; True if done.
 
-    Only when the prepared bundle file and the capture of every poster are
-    cached, or derived from the template of its map (render.capture_template):
-    a hit tells the poster is native (PNG, an opaque theme). Else
-    False, with nothing logged or written: the run goes on as before, and
+    Only when the prepared bundle file (cached, or just written by prepare())
+    and the capture of every poster are cached, or derived from the template
+    of its map (render.capture_template): a hit tells the poster is native
+    (PNG, an opaque theme). Else False, with nothing logged or written: the run goes on as before, and
     render_poster still renders each poster that has a cached capture from it.
     Same posters and same log lines as that run. A failed render logs a
     warning and matplotlib draws that poster from prepare(), as render_poster does.
+    bundle_cached: False just after prepare() wrote the bundle (a cold run):
+    prepare_render_data then did not log that it used the cached bundle.
     """
     bundle_path = _prepared_path(prepared_key)
     render_png = capture_cache.render_function()
@@ -685,8 +690,9 @@ def _render_from_captures(
         themes.append(theme)
         posters.append(poster)
 
-    # The line of prepare_render_data: the cached bundle is used as is.
-    logger.info("✓ Using cached prepared render data")
+    if bundle_cached:
+        # The line of prepare_render_data: the cached bundle is used as is.
+        logger.info("✓ Using cached prepared render data")
     prepared: list[PreparedData] = []
 
     def fallback(job: ThemeJob) -> None:
@@ -1146,7 +1152,9 @@ Examples:
             return prepare_render_data(coords, compensated_dist, layers_config, ocean=args.ocean)
 
         # --topo needs the bundle's CRS for the elevation grid: not from the capture cache.
-        if not args.topo and args.format == "png" and _render_from_captures(
+        capture_route = not args.topo and args.format == "png"
+        bundle_cached = Path(_prepared_path(prepared_key)).is_file()
+        if capture_route and _render_from_captures(
             args, themes_to_generate, prepared_key, render_options(None), prepare
         ):
             _print_complete()
@@ -1156,6 +1164,13 @@ Examples:
         prepared = prepare()
         logger.debug("Fetch + prepare total: %.2fs", time.perf_counter() - prepared_start)
         _log_prepared_summary(prepared)
+
+        # A cold run: prepare() wrote the bundle; the captures can now come from a template.
+        if capture_route and not bundle_cached and _render_from_captures(
+            args, themes_to_generate, prepared_key, render_options(None), lambda: prepared, bundle_cached=False
+        ):
+            _print_complete()
+            return
 
         # --topo: elevation grid over the same crop limits render_poster uses
         # (they depend only on the figure size), loaded once for every theme.

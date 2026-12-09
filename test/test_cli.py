@@ -836,6 +836,145 @@ def test_capture_cache_off_writes_no_capture(env: _Env, capsys: pytest.CaptureFi
     assert not (env.cache / "capture_templates").exists()
 
 
+# --- Cold run (raw caches, no prepared bundle): the capture route after prepare ---
+
+CACHED_BUNDLE_LINE = "✓ Using cached prepared render data"
+
+
+def _make_cold(env: _Env) -> None:
+    """Remove the prepared bundle, the captures and the capture templates; keep the raw caches and the x-templates."""
+    for bundle in env.cache.glob("prepared_v5_*.mtpb"):
+        bundle.unlink()
+    shutil.rmtree(env.cache / "captures", ignore_errors=True)
+    shutil.rmtree(env.cache / "capture_templates", ignore_errors=True)
+
+
+def _cold_args(all_themes: bool) -> tuple[str, ...]:
+    return ("-c", "Venice", "-C", "Italy", "-d", "2000", "-W", "3", "-H", "4", *(("--all-themes",) if all_themes else ("-t", "noir")))
+
+
+@needs_native
+@pytest.mark.parametrize("all_themes", [False, True], ids=["one-theme", "all-themes"])
+@pytest.mark.usefixtures("fresh_memo")
+def test_a_cold_run_renders_from_derived_captures_with_no_matplotlib(
+    env: _Env, capsys: pytest.CaptureFixture[str], all_themes: bool
+) -> None:
+    """
+    Raw caches and an x-template, no prepared bundle: a fresh process prepares, then derives every capture and renders
+    with no matplotlib import; the posters and log lines are those of a run without the capture cache (matplotlib).
+    """
+    env.cache_coordinates()
+    env.fake_osm()
+    args = _cold_args(all_themes)
+    assert env.run(*args) == 0  # caches the raw data and writes the x-template
+    _posters(env)
+    capsys.readouterr()
+    assert len(list((env.cache / "capture_xtemplates").glob("*.mtpx"))) == 1
+    _make_cold(env)
+
+    out, modules = _warm_subprocess(env, *args)
+
+    assert sorted(modules & {"matplotlib", "maptoposter.render.poster", "maptoposter.render.native_poster"}) == []
+    assert CACHED_BUNDLE_LINE not in out, "the bundle was just prepared"
+    derived = _posters(env)
+    assert len(derived) == (len(list((env.work / "themes").glob("*.json"))) if all_themes else 1)
+    assert out.count("✓ Done! Poster saved as") == len(derived)
+    assert len(_captures(env)) == len(derived), "each derived capture is written to the capture cache"
+
+    warm_out, warm_modules = _warm_subprocess(env, *args)
+    assert CACHED_BUNDLE_LINE in warm_out
+    assert "matplotlib" not in warm_modules
+    assert _posters(env) == derived
+
+    _make_cold(env)
+    no_cache_out, _ = _warm_subprocess(env, *args, extra_env={"MAPTOPOSTER_CAPTURE_CACHE": "0"})
+    assert _posters(env) == derived, "same bytes as matplotlib"
+
+    def lines(text: str) -> list[str]:
+        return sorted(TIMESTAMP.sub("TS", text).splitlines()[:-1])  # without the modules line
+
+    assert lines(out) == lines(no_cache_out)
+
+
+@needs_native
+@pytest.mark.usefixtures("fresh_memo")
+def test_a_failed_render_after_a_cold_prepare_draws_from_the_prepared_data(
+    env: _Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The capture route after prepare: a failed native render draws with matplotlib from the data just prepared."""
+    from maptoposter import cli
+    from maptoposter.prepare import prepare_render_data
+    from maptoposter.render import capture_cache
+
+    env.cache_coordinates()
+    env.fake_osm()
+    args = _cold_args(False)
+    assert env.run(*args) == 0
+    first = _posters(env)
+    _make_cold(env)
+    capsys.readouterr()
+
+    def failing(*_args: object) -> None:
+        raise RuntimeError("renderer exploded")
+
+    calls: list[object] = []
+
+    def counting(*call_args: Any, **kwargs: Any) -> Any:
+        calls.append(call_args)
+        return prepare_render_data(*call_args, **kwargs)
+
+    env.monkeypatch.setattr(capture_cache, "render_function", lambda: failing)
+    env.monkeypatch.setattr(cli, "prepare_render_data", counting)
+    assert env.run(*args) == 0
+    out = capsys.readouterr().out
+    assert "⚠ Native render failed (RuntimeError: renderer exploded); drawing with matplotlib" in out
+    assert CACHED_BUNDLE_LINE not in out
+    assert len(calls) == 1, "prepared once"
+    assert _posters(env) == first
+
+
+@pytest.mark.parametrize(
+    ("extra", "extra_env"),
+    [((), {"MAPTOPOSTER_NATIVE_RENDER": "0"}), (("-f", "svg"), {})],
+    ids=["native-render-off", "svg"],
+)
+@pytest.mark.usefixtures("fresh_memo")
+def test_a_cold_run_without_the_capture_route_renders_as_before(
+    env: _Env, capsys: pytest.CaptureFixture[str], extra: tuple[str, ...], extra_env: dict[str, str]
+) -> None:
+    """No capture route after a cold prepare: matplotlib renders, no capture is written, the same output as before."""
+    from maptoposter import cli
+
+    env.cache_coordinates()
+    env.fake_osm()
+    args = (*_cold_args(False), *extra)
+    assert env.run(*args) == 0
+    _posters(env)
+    for poster in (env.work / "posters").glob("*.svg"):
+        poster.unlink()
+    _make_cold(env)
+    for name, value in extra_env.items():
+        env.monkeypatch.setenv(name, value)
+    capsys.readouterr()
+    results: list[bool] = []
+    render_from_captures = cli._render_from_captures
+
+    def spy(*call_args: Any, **kwargs: Any) -> bool:
+        results.append(render_from_captures(*call_args, **kwargs))
+        return results[-1]
+
+    env.monkeypatch.setattr(cli, "_render_from_captures", spy)
+
+    assert env.run(*args) == 0
+
+    out = capsys.readouterr().out
+    assert results == ([] if extra else [False, False])
+    assert CACHED_BUNDLE_LINE not in out
+    assert "✓ Done! Poster saved as" in out
+    assert len(list((env.work / "posters").iterdir())) == 1
+    assert _captures(env) == []
+
+
 # Modules that a cold prepare from complete raw caches (no prepared bundle) must not import.
 OSMNX_MODULES = frozenset({"osmnx", "networkx", "matplotlib.pyplot", "requests"})
 
