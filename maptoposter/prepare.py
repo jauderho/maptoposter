@@ -18,7 +18,9 @@ from numpy.typing import NDArray
 lazy import geopandas as gpd
 lazy import osmnx as ox
 lazy import shapely
-lazy from pyproj import Transformer
+lazy from pyproj import CRS, Transformer
+lazy from pyproj.aoi import AreaOfInterest
+lazy from pyproj.database import query_utm_crs_info
 
 from maptoposter.bundle import _paths, load_prepared, store_prepared
 from maptoposter.cache import CacheError, _prepared_key
@@ -32,7 +34,6 @@ if TYPE_CHECKING:
     # Only used for type hints.
     from geopandas import GeoDataFrame
     from networkx import MultiDiGraph
-    from pyproj import CRS
 
 logger = logging.getLogger(__name__)
 
@@ -215,22 +216,34 @@ def _street_crs(lon: np.ndarray, lat: np.ndarray) -> CRS:
     gdf.estimate_utm_crs(), which reads only the total bounds, and returns
     gdf.to_crs(that). This does the same. A centroid lies within the bounds,
     so when the bounds are inside the limits (with a margin for rounding) the
-    two corner points give the same CRS without building a GeoDataFrame of
-    every node.
+    two corner points give the same CRS as every node.
+
+    Without geopandas: the same shapely and pyproj calls that geopandas 1.x
+    makes for these steps (points_from_xy, union_all, estimate_utm_crs on
+    geographic points, and the CRS of to_crs). test_fetch_cache compares the
+    result with osmnx.
     """
     lat_min, lat_max = float(lat.min()), float(lat.max())
     if _UTM_SOUTH_LIMIT + _UTM_LIMIT_MARGIN < lat_min and lat_max < _UTM_NORTH_LIMIT - _UTM_LIMIT_MARGIN:
         lon, lat = np.array([lon.min(), lon.max()]), np.array([lat_min, lat_max])
-    node_gdf = gpd.GeoDataFrame(geometry=gpd.points_from_xy(lon, lat), crs=street_network.SOURCE_CRS)
-    centroid = node_gdf.union_all().centroid
+    points = shapely.points(np.asarray(lon, dtype="float64"), np.asarray(lat, dtype="float64"))
+    centroid = shapely.union_all(points).centroid
     if centroid.y < _UTM_SOUTH_LIMIT:
-        to_crs = _UPS_SOUTH_CRS
-    elif centroid.y > _UTM_NORTH_LIMIT:
-        to_crs = _UPS_NORTH_CRS
-    else:
-        to_crs = node_gdf.estimate_utm_crs()
-    crs: CRS = node_gdf.to_crs(to_crs).crs  # geopandas has no type hints
-    return crs
+        return CRS.from_user_input(_UPS_SOUTH_CRS)
+    if centroid.y > _UTM_NORTH_LIMIT:
+        return CRS.from_user_input(_UPS_NORTH_CRS)
+    # estimate_utm_crs: the UTM zone at the center of the total bounds.
+    minx, miny, maxx, maxy = shapely.total_bounds(points)
+    x_center, y_center = np.mean([minx, maxx]), np.mean([miny, maxy])
+    utm_crs_list = query_utm_crs_info(
+        datum_name="WGS 84",
+        area_of_interest=AreaOfInterest(
+            west_lon_degree=x_center, south_lat_degree=y_center, east_lon_degree=x_center, north_lat_degree=y_center
+        ),
+    )
+    if not utm_crs_list:
+        raise RuntimeError("Unable to determine UTM CRS")
+    return CRS.from_epsg(utm_crs_list[0].code)
 
 
 def _project_street_network(net: street_network.StreetNetwork) -> tuple[np.ndarray, np.ndarray, np.ndarray, CRS]:
