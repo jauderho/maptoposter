@@ -17,6 +17,7 @@ import networkx as nx
 import numpy as np
 import osmnx as ox
 import pytest
+import shapely
 from osmnx import _overpass
 from osmnx._errors import InsufficientResponseError
 from shapely.geometry import Point
@@ -24,7 +25,7 @@ from street_fixture import install_fake_download
 
 from maptoposter import bundle as bundle_lib
 from maptoposter import cache as pickle_cache
-from maptoposter import config, prepare, road_classes
+from maptoposter import config, features, prepare, road_classes
 from maptoposter import layers as layers_lib
 from maptoposter import themes as theme_lib
 from maptoposter.fetch import osm, street_network
@@ -38,6 +39,7 @@ DIST = 666.6666666666666
 TAGS: dict[str, Any] = {"railway": ["rail"]}
 NAME = "rail"
 RAW_KEY = f"{NAME}_{POINT[0]}_{POINT[1]}_{DIST}_railway"
+RAW_FILE = f"{RAW_KEY}.features_v1.mtpf"
 FAILED_LAYER = "parks"
 
 
@@ -57,6 +59,10 @@ class FakeFetcher:
 
 def _empty_gdf() -> gpd.GeoDataFrame:
     return gpd.GeoDataFrame(geometry=[], crs="EPSG:4326")
+
+
+def _empty_layer() -> features.FeatureLayer:
+    return features.FeatureLayer.from_frame(_empty_gdf())
 
 
 def _no_sleep(_seconds: float) -> None:
@@ -79,14 +85,14 @@ def test_empty_result_is_cached(monkeypatch: pytest.MonkeyPatch, cache_dir: Path
     _install_fetcher(monkeypatch, fetcher)
 
     first = osm.fetch_features(POINT, DIST, TAGS, NAME)
-    assert isinstance(first, gpd.GeoDataFrame)
-    assert first.empty
+    assert isinstance(first, features.FeatureLayer)
+    assert len(first.geometries) == 0
     assert first.crs == "EPSG:4326"
-    assert os.path.exists(pickle_cache._cache_path(RAW_KEY))
+    assert [p.name for p in cache_dir.iterdir()] == [RAW_FILE]
 
     second = osm.fetch_features(POINT, DIST, TAGS, NAME)
-    assert isinstance(second, gpd.GeoDataFrame)
-    assert second.empty
+    assert isinstance(second, features.FeatureLayer)
+    assert len(second.geometries) == 0
     assert fetcher.calls == 1
 
 
@@ -95,7 +101,7 @@ def test_malformed_response_is_not_cached(monkeypatch: pytest.MonkeyPatch, cache
     _install_fetcher(monkeypatch, fetcher)
 
     assert osm.fetch_features(POINT, DIST, TAGS, NAME) is None
-    assert not os.path.exists(pickle_cache._cache_path(RAW_KEY))
+    assert list(cache_dir.iterdir()) == []
     assert osm.fetch_features(POINT, DIST, TAGS, NAME) is None
     assert fetcher.calls == 2
 
@@ -105,7 +111,7 @@ def test_real_failure_is_not_cached(monkeypatch: pytest.MonkeyPatch, cache_dir: 
     _install_fetcher(monkeypatch, fetcher)
 
     assert osm.fetch_features(POINT, DIST, TAGS, NAME) is None
-    assert not os.path.exists(pickle_cache._cache_path(RAW_KEY))
+    assert list(cache_dir.iterdir()) == []
     assert osm.fetch_features(POINT, DIST, TAGS, NAME) is None
     assert fetcher.calls == 2
 
@@ -115,12 +121,15 @@ def test_success_is_cached(monkeypatch: pytest.MonkeyPatch, cache_dir: Path) -> 
     fetcher = FakeFetcher(data)
     _install_fetcher(monkeypatch, fetcher)
 
-    assert osm.fetch_features(POINT, DIST, TAGS, NAME) is data
-    assert os.path.exists(pickle_cache._cache_path(RAW_KEY))
+    fetched = osm.fetch_features(POINT, DIST, TAGS, NAME)
+    assert fetched is not None
+    assert fetched.crs == "EPSG:4326"
+    assert shapely.equals_identical(fetched.geometries, data.geometry.to_numpy()).all()
+    assert [p.name for p in cache_dir.iterdir()] == [RAW_FILE]
     cached = osm.fetch_features(POINT, DIST, TAGS, NAME)
     assert cached is not None
-    assert data is not None
-    assert cached.geometry.equals(data.geometry)
+    assert cached.crs == fetched.crs
+    assert shapely.equals_identical(cached.geometries, fetched.geometries).all()
     assert fetcher.calls == 1
 
 
@@ -134,8 +143,8 @@ def _patch_prepare_inputs(monkeypatch: pytest.MonkeyPatch, failed: set[str]) -> 
     def fake_graph(point: tuple[float, float], dist: float) -> nx.MultiDiGraph:
         return graph
 
-    def fake_features(point: tuple[float, float], dist: float, tags: dict[str, Any], name: str) -> gpd.GeoDataFrame | None:
-        return None if name in failed else _empty_gdf()
+    def fake_features(point: tuple[float, float], dist: float, tags: dict[str, Any], name: str) -> features.FeatureLayer | None:
+        return None if name in failed else _empty_layer()
 
     monkeypatch.setattr(osm, "fetch_streets", fake_graph)
     monkeypatch.setattr(osm, "fetch_features", fake_features)
@@ -301,7 +310,7 @@ def test_partial_overpass_response_is_not_used_or_cached(
 def test_prepare_from_streets_matches_legacy_graph(monkeypatch: pytest.MonkeyPatch, cache_dir: Path) -> None:
     """The same area prepared from the StreetNetwork and from the legacy graph pickle."""
     install_fake_download(monkeypatch)
-    monkeypatch.setattr(osm, "fetch_features", lambda point, dist, tags, name: _empty_gdf())
+    monkeypatch.setattr(osm, "fetch_features", lambda point, dist, tags, name: _empty_layer())
     layers = layers_lib.load_layers_config()
     built = prepare.prepare_render_data(POINT, DIST, layers)
     for f in cache_dir.iterdir():
@@ -389,16 +398,24 @@ def _record_events(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return events
 
 
-def _cache_all_layers(layers: layers_lib.LayersConfig) -> None:
+def _cache_all_layers(layers: layers_lib.LayersConfig, form: str = "pickle") -> None:
+    """Cache every layer, empty, as a GeoDataFrame pickle (older versions) or a feature layer file."""
     for layer in [*layers["polygon_layers"], *layers["line_layers"]]:
-        pickle_cache.cache_set(pickle_cache._features_key(POINT, DIST, layer["tags"], layer["name"]), _empty_gdf())
+        key = pickle_cache._features_key(POINT, DIST, layer["tags"], layer["name"])
+        if form == "pickle":
+            pickle_cache.cache_set(key, _empty_gdf())
+        else:
+            features.store_features(key, _empty_layer())
 
 
-def test_fetch_layers_from_cache_does_not_install_overpass_fallback(monkeypatch: pytest.MonkeyPatch, cache_dir: Path) -> None:
+@pytest.mark.parametrize("form", ["pickle", "file"])
+def test_fetch_layers_from_cache_does_not_install_overpass_fallback(
+    monkeypatch: pytest.MonkeyPatch, cache_dir: Path, form: str
+) -> None:
     layers = layers_lib.load_layers_config()
     install_fake_download(monkeypatch)
     osm.fetch_streets(POINT, DIST)
-    _cache_all_layers(layers)
+    _cache_all_layers(layers, form)
 
     def refuse_install(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("the Overpass fallback must not be installed when no job downloads")
@@ -411,7 +428,7 @@ def test_fetch_layers_from_cache_does_not_install_overpass_fallback(monkeypatch:
 
     assert events == ["pool"]
     assert isinstance(fetched["streets"], street_network.StreetNetwork)
-    assert all(isinstance(v, gpd.GeoDataFrame) for v in [*fetched["polygons"].values(), *fetched["lines"].values()])
+    assert all(isinstance(v, features.FeatureLayer) for v in [*fetched["polygons"].values(), *fetched["lines"].values()])
 
 
 @pytest.mark.parametrize("missing", ["feature", "streets", "corrupt-streets", "legacy-graph"])

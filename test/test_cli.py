@@ -303,6 +303,27 @@ def test_dryrun_counts_a_legacy_graph_pickle_as_cached_streets(env: _Env, capsys
     assert env.snapshot() == before
 
 
+def test_dryrun_counts_feature_layer_files_and_pickles_as_cached(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    env.cache_coordinates()
+    env.fake_osm()
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "-W", "1", "-H", "1")
+    assert env.run(*args) == 0  # caches the street network and every feature layer as a file
+    (bundle,) = env.cache.glob("prepared_v5_*.mtpb")
+    bundle.unlink()
+    water = next(env.cache.glob("water_*.features_v1.mtpf"))
+    water.rename(water.with_name(water.name.replace(".features_v1.mtpf", ".pkl")))  # as an older version cached it
+    (next(env.cache.glob("rail_*.features_v1.mtpf"))).unlink()
+    capsys.readouterr()
+    env.forbid_network()
+
+    assert env.run(*args, "--dryrun") == 0
+
+    out = capsys.readouterr().out
+    assert "street network cached, water cached, farmland cached" in out
+    assert "rail missing" in out
+    assert "Would fetch (network): rail" in out
+
+
 @pytest.mark.parametrize(("extra", "expected"), [((), "combined"), (("--road-render", "separate"), "separate")])
 def test_dryrun_reports_road_render(
     env: _Env, capsys: pytest.CaptureFixture[str], extra: tuple[str, ...], expected: str
@@ -845,6 +866,58 @@ def test_prepare_from_raw_caches_does_not_import_osmnx(env: _Env, capsys: pytest
     assert "✓ Done! Poster saved as" in result.stdout
     modules = set(json.loads(result.stdout.splitlines()[-1]))
     assert sorted(modules & OSMNX_MODULES) == []
+    assert hashlib.sha256(bundle.read_bytes()).hexdigest() == expected
+
+
+GEOPANDAS_MODULES = frozenset({"geopandas", "pandas"})
+
+
+def test_prepare_from_raw_caches_does_not_import_geopandas(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    """
+    Feature layers cached as GeoDataFrame pickles (older versions) are read
+    and also written as feature layer files; a fresh process that then
+    prepares from the raw caches imports neither geopandas nor pandas, and
+    writes the same bundle.
+    """
+    env.cache_coordinates()
+    env.fake_osm()
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "-W", "1", "-H", "1")
+    assert env.run(*args) == 0  # caches the street network and empty feature layer files
+    layer_files = sorted(env.cache.glob("*.features_v1.mtpf"))
+    assert len(layer_files) == 6
+    frames = {p.stem: gpd.read_file(p) for p in sorted((REPO_ROOT / "test" / "fixtures" / "venice").glob("*.gpkg"))}
+    pickles: dict[Path, bytes] = {}
+    for layer_file in layer_files:
+        name = layer_file.name.split("_", 1)[0]
+        pickle_path = env.cache / layer_file.name.replace(".features_v1.mtpf", ".pkl")
+        pickle_path.write_bytes(pickle.dumps(frames.get(name, gpd.GeoDataFrame(geometry=[], crs="EPSG:4326"))))
+        pickles[pickle_path] = pickle_path.read_bytes()
+        layer_file.unlink()
+    assert {"water", "parks"} <= frames.keys()
+    (bundle,) = env.cache.glob("prepared_v5_*.mtpb")
+    bundle.unlink()
+    assert env.run(*args) == 0  # reads the pickles, writes the feature layer files
+    capsys.readouterr()
+    assert sorted(env.cache.glob("*.features_v1.mtpf")) == layer_files
+    assert {p: p.read_bytes() for p in pickles} == pickles, "the pickles stay as they were"
+    expected = hashlib.sha256(bundle.read_bytes()).hexdigest()
+    bundle.unlink()
+
+    result = subprocess.run(
+        [sys.executable, "-c", WARM_RUN, str(REPO_ROOT / "create_map_poster.py"), *args],
+        cwd=env.work,
+        env={**os.environ, "CACHE_DIR": str(env.cache)},
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "✓ Using cached water" in result.stdout
+    assert "✓ Done! Poster saved as" in result.stdout
+    modules = set(json.loads(result.stdout.splitlines()[-1]))
+    assert sorted(modules & (GEOPANDAS_MODULES | OSMNX_MODULES)) == []
     assert hashlib.sha256(bundle.read_bytes()).hexdigest() == expected
 
 

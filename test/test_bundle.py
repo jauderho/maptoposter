@@ -30,6 +30,7 @@ from maptoposter import bundle, bundle_format, config, parallel, prepare
 from maptoposter import cache as pickle_cache
 from maptoposter import layers as layers_lib
 from maptoposter import themes as theme_lib
+from maptoposter.features import FeatureLayer
 from maptoposter.fetch import osm
 from maptoposter.options import RenderOptions
 from maptoposter.prepare import PreparedData
@@ -73,8 +74,8 @@ def venice(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
         builds["streets"] += 1
         return graph
 
-    def fake_features(point: tuple[float, float], dist: float, tags: dict[str, Any], name: str) -> gpd.GeoDataFrame:
-        return features.get(name, gpd.GeoDataFrame(geometry=[], crs="EPSG:4326"))
+    def fake_features(point: tuple[float, float], dist: float, tags: dict[str, Any], name: str) -> FeatureLayer:
+        return FeatureLayer.from_frame(features.get(name, gpd.GeoDataFrame(geometry=[], crs="EPSG:4326")))
 
     cache_dir = tmp_path / "cache"
     cache_dir.mkdir()

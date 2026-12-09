@@ -2,7 +2,8 @@
 OpenStreetMap downloads: the street network and the feature layers.
 
 fetch_layers runs every fetch of one area concurrently. Each fetch reads its
-raw pickle cache first and downloads only on a miss, through the Overpass
+raw cache first (a pickle; a feature layer file, maptoposter.features, for
+the feature layers) and downloads only on a miss, through the Overpass
 fallback endpoints (fetch.overpass) and, when it is on, Postpass
 (fetch.postpass). Build path only: a warm run (cached prepared bundle) does
 not import this module.
@@ -23,6 +24,7 @@ lazy import osmnx as ox
 # osmnx 2.2.0 does not re-export this as ox.InsufficientResponseError.
 lazy from osmnx._errors import InsufficientResponseError
 
+from maptoposter import features
 from maptoposter.cache import (
     CacheError,
     _cache_kind,
@@ -33,6 +35,7 @@ from maptoposter.cache import (
     cache_get,
     cache_set,
 )
+from maptoposter.features import FeatureLayer
 from maptoposter.fetch import overpass as overpass_fallback
 from maptoposter.fetch import postpass
 from maptoposter.layers import LayersConfig, OsmTags
@@ -162,12 +165,47 @@ def fetch_streets(point: tuple[float, float], dist: float) -> Streets | None:
     return streets
 
 
-def fetch_features(point: tuple[float, float], dist: float, tags: OsmTags, name: str) -> GeoDataFrame | None:
+def _cached_features(key: str, name: str) -> FeatureLayer | None:
+    """
+    The cached feature layer of a _features_key, or None on a miss.
+
+    Reads the feature layer file (maptoposter.features). An unreadable file
+    is a miss, with a warning. Without a file, reads a GeoDataFrame pickle
+    cached by an older version (this imports geopandas) and also writes it
+    as a feature layer file, so the next run reads that; the pickle stays.
+
+    Raises:
+        CacheError: the pickle cannot be read.
+    """
+    try:
+        layer = features.load_features(key)
+    except features.FeatureCacheError as e:
+        layer = None
+        logger.warning("⚠ Ignoring an unreadable %s cache: %s", name, e)
+    if layer is not None:
+        return layer
+    legacy = cache_get(key)
+    if legacy is None:
+        return None
+    layer = FeatureLayer.from_frame(cast("GeoDataFrame", legacy))
+    _store_features(key, layer)
+    return layer
+
+
+def _store_features(key: str, layer: FeatureLayer) -> None:
+    try:
+        features.store_features(key, layer)
+    except CacheError as e:
+        logger.warning("%s", e)
+
+
+def fetch_features(point: tuple[float, float], dist: float, tags: OsmTags, name: str) -> FeatureLayer | None:
     """
     Fetch geographic features (water, parks, etc.) from OpenStreetMap.
 
-    Uses caching to avoid redundant downloads. Fetches features matching
-    the specified OSM tags within distance from center point.
+    Uses caching to avoid redundant downloads (_cached_features). Fetches
+    features matching the specified OSM tags within distance from center
+    point, and caches them as a feature layer file.
 
     Args:
         point: (latitude, longitude) tuple for center point
@@ -176,23 +214,20 @@ def fetch_features(point: tuple[float, float], dist: float, tags: OsmTags, name:
         name: Name for this feature type (for caching and logging)
 
     Returns:
-        GeoDataFrame of features (empty if the area has none; cached like any
-        other result), or None if the fetch fails (not cached, so it retries)
+        FeatureLayer of the features (empty if the area has none; cached like
+        any other result), or None if the fetch fails (not cached, so it retries)
     """
-    features = _features_key(point, dist, tags, name)
-    cached = cache_get(features)
+    key = _features_key(point, dist, tags, name)
+    cached = _cached_features(key, name)
     if cached is not None:
         logger.info("✓ Using cached %s", name)
-        return cast("GeoDataFrame", cached)
+        return cached
 
     try:
-        data = _download_features(point, dist, tags, name)
+        data = FeatureLayer.from_frame(_download_features(point, dist, tags, name))
         # Rate limit between requests
         time.sleep(0.3)
-        try:
-            cache_set(features, data)
-        except CacheError as e:
-            logger.warning("%s", e)
+        _store_features(key, data)
         return data
     except InsufficientResponseError as e:
         # osmnx also raises this for a malformed Overpass response (non-JSON or
@@ -202,12 +237,9 @@ def fetch_features(point: tuple[float, float], dist: float, tags: OsmTags, name:
             logger.error("OSMnx error while fetching features: %s", e)
             return None
         time.sleep(0.3)
-        empty = gpd.GeoDataFrame(geometry=[], crs="EPSG:4326")
+        empty = FeatureLayer.empty("EPSG:4326")
         logger.info("✓ No %s features in this area", name)
-        try:
-            cache_set(features, empty)
-        except CacheError as cache_err:
-            logger.warning("%s", cache_err)
+        _store_features(key, empty)
         return empty
     except Exception as e:  # noqa: BLE001 - any fetch error is logged; the caller handles None
         logger.error("OSMnx error while fetching features: %s", e)
@@ -236,20 +268,27 @@ def _download_features(point: tuple[float, float], dist: float, tags: OsmTags, n
             raise e from None
 
 
+def _value(value: object) -> object:
+    """A job that returns a value read before the pool started."""
+    return value
+
+
 class FetchedLayers(TypedDict):
     """Raw (un-prepared) fetch results: the street network plus every configured layer."""
 
     streets: Streets | None
-    polygons: dict[str, GeoDataFrame | None]
-    lines: dict[str, GeoDataFrame | None]
+    polygons: dict[str, FeatureLayer | None]
+    lines: dict[str, FeatureLayer | None]
 
 
 def fetch_layers(point: tuple[float, float], dist: float, layers_config: LayersConfig) -> FetchedLayers:
     """
     Fetch the street network and every configured polygon/line layer concurrently.
 
-    Each fetch still checks its own raw pickle cache first (cache_get), so this
-    is cheap on warm runs and only hits the network for missing pieces. The
+    Each fetch still checks its own raw cache first, so this is cheap on warm
+    runs and only hits the network for missing pieces. Feature layer files
+    (maptoposter.features) that read cleanly are read here, in the main
+    thread, before the pool; the other layers go to fetch_features. The
     per-request rate-limit sleeps in fetch_streets/fetch_features only run on
     actual network fetches, and now happen inside worker threads.
 
@@ -272,33 +311,50 @@ def fetch_layers(point: tuple[float, float], dist: float, layers_config: LayersC
             "polygon_layers" and "line_layers" lists.
 
     Returns:
-        FetchedLayers with the street network and one GeoDataFrame (or None on failure)
+        FetchedLayers with the street network and one FeatureLayer (or None on failure)
         per configured layer, keyed by layer name.
     """
     polygon_layers = layers_config["polygon_layers"]
     line_layers = layers_config["line_layers"]
 
+    layer_jobs = [(f"polygon:{layer['name']}", layer) for layer in polygon_layers]
+    layer_jobs += [(f"line:{layer['name']}", layer) for layer in line_layers]
+    keys = {job: _features_key(point, dist, layer["tags"], layer["name"]) for job, layer in layer_jobs}
+    cached: dict[str, FeatureLayer] = {}
+    for job, layer in layer_jobs:
+        try:
+            layer_data = features.load_features(keys[job])
+        except features.FeatureCacheError:
+            continue  # fetch_features reads it again, warns, and uses the pickle or downloads
+        if layer_data is not None:
+            logger.info("✓ Using cached %s", layer["name"])
+            cached[job] = layer_data
+    pending = [job for job, _layer in layer_jobs if job not in cached]
+
     # When every feature layer and the StreetNetwork are cached, no job
     # downloads, so osmnx (and the Overpass fallback, which imports it) is not
     # needed. The StreetNetwork is read here, as only a read tells whether
-    # fetch_streets would use it; fetch_features never downloads when its
-    # cache file exists.
-    feature_keys = [_features_key(point, dist, layer["tags"], layer["name"]) for layer in [*polygon_layers, *line_layers]]
+    # fetch_streets would use it; fetch_features never downloads when a
+    # GeoDataFrame pickle of an older version is cached.
     streets = None
-    if all(Path(_cache_path(key)).exists() for key in feature_keys):
+    if all(Path(_cache_path(keys[job])).exists() for job in pending):
         streets = _cached_street_network(_streets_key(point, dist))
     # Pre-warm the import chain that the jobs need in this (main) thread
     # before dispatching the pool below. geopandas is first used inside
-    # cache_get's unpickling of feature layers (which then imports no other
-    # module), and osmnx inside fetch_streets/fetch_features (downloads,
-    # legacy graph pickles), and
+    # fetch_features: the unpickling of a legacy feature layer pickle (which
+    # then imports no other module) or a download; osmnx inside
+    # fetch_streets/fetch_features (downloads, legacy graph pickles), and
     # importing the same heavy extension-module chain for the first time
     # concurrently from multiple threads can deadlock Python's per-module
     # import lock. `gpd` and `ox` are lazy imports: this attribute access
     # reifies them (imports the module and its chain) here, before the pool
     # starts. It is a no-op cost-wise once cached in sys.modules.
-    # street_network (also lazy, used by fetch_streets) likewise.
-    _ = gpd.__name__, street_network.__name__
+    # street_network (also lazy, used by fetch_streets) likewise. shapely
+    # (features) is not lazy. With every feature layer file read above and
+    # the StreetNetwork cached, no job imports geopandas, so it stays out.
+    _ = street_network.__name__
+    if pending:
+        _ = gpd.__name__
     if streets is None:
         _ = ox.__name__
     from tqdm import tqdm
@@ -306,10 +362,11 @@ def fetch_layers(point: tuple[float, float], dist: float, layers_config: LayersC
     jobs: dict[str, tuple[Callable[..., object], tuple[object, ...]]] = {
         "street network": (fetch_streets, (point, dist)) if streets is None else (lambda: streets, ())
     }
-    for layer in polygon_layers:
-        jobs[f"polygon:{layer['name']}"] = (fetch_features, (point, dist, layer["tags"], layer["name"]))
-    for layer in line_layers:
-        jobs[f"line:{layer['name']}"] = (fetch_features, (point, dist, layer["tags"], layer["name"]))
+    for job, layer in layer_jobs:
+        if job in cached:
+            jobs[job] = (_value, (cached[job],))
+        else:
+            jobs[job] = (fetch_features, (point, dist, layer["tags"], layer["name"]))
 
     results: dict[str, Any] = {}
     with tqdm(

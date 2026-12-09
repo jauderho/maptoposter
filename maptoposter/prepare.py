@@ -18,21 +18,23 @@ from numpy.typing import NDArray
 lazy import geopandas as gpd
 lazy import osmnx as ox
 lazy import shapely
-lazy from pyproj import Transformer
+lazy from pyproj import CRS, Transformer
+lazy from pyproj.aoi import AreaOfInterest
+lazy from pyproj.database import query_utm_crs_info
 
 from maptoposter.bundle import _paths, load_prepared, store_prepared
 from maptoposter.cache import CacheError, _prepared_key
 from maptoposter.layers import LayersConfig, _layers_config_hash
 from maptoposter.road_classes import ROAD_CLASSES, _classify_highway
+lazy from maptoposter import features
+lazy from maptoposter.features import FeatureLayer
 lazy from maptoposter.fetch import street_network
 lazy from maptoposter.fetch.ocean import _fetch_ocean_gdf  # --ocean only
 lazy from maptoposter.fetch.osm import fetch_layers
 
 if TYPE_CHECKING:
     # Only used for type hints.
-    from geopandas import GeoDataFrame
     from networkx import MultiDiGraph
-    from pyproj import CRS
 
 logger = logging.getLogger(__name__)
 
@@ -67,11 +69,12 @@ class PreparedData(TypedDict):
     center_xy: NotRequired[tuple[float, float] | None]
 
 
-def _polygon_paths(gdf: GeoDataFrame | None, crs: Any) -> list[MplPath] | None:
+def _polygon_paths(layer: FeatureLayer | None, crs: Any) -> list[MplPath] | None:
     """
-    Filter a features GeoDataFrame to Polygon/MultiPolygon geometries, project it
-    into the given CRS, and convert every polygon into a matplotlib-native `Path`
-    (exterior ring + interior/hole rings combined into one compound path each).
+    Filter a feature layer to Polygon/MultiPolygon geometries, project them
+    into the given CRS (as GeoDataFrame.to_crs), and convert every polygon
+    into a matplotlib-native `Path` (exterior ring + interior/hole rings
+    combined into one compound path each).
 
     This exactly mirrors how geopandas builds polygon patches internally
     (geopandas.plotting._PolygonPatch / _plot_polygon_collection), so the
@@ -81,16 +84,14 @@ def _polygon_paths(gdf: GeoDataFrame | None, crs: Any) -> list[MplPath] | None:
 
     Returns None if there's nothing to draw.
     """
-    if gdf is None or gdf.empty:
+    if layer is None:
         return None
 
-    polys = gdf[gdf.geometry.type.isin(["Polygon", "MultiPolygon"])]
-    if polys.empty:
+    geoms = layer.of_types(features.POLYGON_TYPES)
+    if len(geoms) == 0:
         return None
 
-    polys = polys.to_crs(crs)
-
-    geoms = polys.geometry.to_numpy()
+    geoms = features.to_crs(geoms, layer.crs, crs)
     geoms = geoms[~(shapely.is_missing(geoms) | shapely.is_empty(geoms))]
     # geopandas' _sanitize_geoms() normalizes geometries before extracting
     # components (canonical ring start point/winding). Match that exactly:
@@ -113,26 +114,25 @@ def _polygon_paths(gdf: GeoDataFrame | None, crs: Any) -> list[MplPath] | None:
     return paths or None
 
 
-def _line_segments(gdf: GeoDataFrame | None, crs: Any) -> list[np.ndarray] | None:
+def _line_segments(layer: FeatureLayer | None, crs: Any) -> list[np.ndarray] | None:
     """
-    Filter a features GeoDataFrame to LineString/MultiLineString geometries,
-    project it into the given CRS, and flatten it into a list of Nx2 numpy
-    coordinate arrays - the same plain-numpy shape used for road segments, so
-    the render path can draw it with a LineCollection without geopandas.
+    Filter a feature layer to LineString/MultiLineString geometries, project
+    them into the given CRS (as GeoDataFrame.to_crs), and flatten them into a
+    list of Nx2 numpy coordinate arrays - the same plain-numpy shape used for
+    road segments, so the render path can draw it with a LineCollection
+    without geopandas.
 
     Returns None if there's nothing to draw.
     """
-    if gdf is None or gdf.empty:
+    if layer is None:
         return None
 
-    lines = gdf[gdf.geometry.type.isin(["LineString", "MultiLineString"])]
-    if lines.empty:
+    lines = layer.of_types(features.LINE_TYPES)
+    if len(lines) == 0:
         return None
-
-    lines = lines.to_crs(crs)
 
     segments: list[np.ndarray] = []
-    for geom in lines.geometry:
+    for geom in features.to_crs(lines, layer.crs, crs):
         if geom is None or geom.is_empty:
             continue
         parts = geom.geoms if geom.geom_type == "MultiLineString" else (geom,)
@@ -219,22 +219,34 @@ def _street_crs(lon: np.ndarray, lat: np.ndarray) -> CRS:
     gdf.estimate_utm_crs(), which reads only the total bounds, and returns
     gdf.to_crs(that). This does the same. A centroid lies within the bounds,
     so when the bounds are inside the limits (with a margin for rounding) the
-    two corner points give the same CRS without building a GeoDataFrame of
-    every node.
+    two corner points give the same CRS as every node.
+
+    Without geopandas: the same shapely and pyproj calls that geopandas 1.x
+    makes for these steps (points_from_xy, union_all, estimate_utm_crs on
+    geographic points, and the CRS of to_crs). test_fetch_cache compares the
+    result with osmnx.
     """
     lat_min, lat_max = float(lat.min()), float(lat.max())
     if _UTM_SOUTH_LIMIT + _UTM_LIMIT_MARGIN < lat_min and lat_max < _UTM_NORTH_LIMIT - _UTM_LIMIT_MARGIN:
         lon, lat = np.array([lon.min(), lon.max()]), np.array([lat_min, lat_max])
-    node_gdf = gpd.GeoDataFrame(geometry=gpd.points_from_xy(lon, lat), crs=street_network.SOURCE_CRS)
-    centroid = node_gdf.union_all().centroid
+    points = shapely.points(np.asarray(lon, dtype="float64"), np.asarray(lat, dtype="float64"))
+    centroid = shapely.union_all(points).centroid
     if centroid.y < _UTM_SOUTH_LIMIT:
-        to_crs = _UPS_SOUTH_CRS
-    elif centroid.y > _UTM_NORTH_LIMIT:
-        to_crs = _UPS_NORTH_CRS
-    else:
-        to_crs = node_gdf.estimate_utm_crs()
-    crs: CRS = node_gdf.to_crs(to_crs).crs  # geopandas has no type hints
-    return crs
+        return CRS.from_user_input(_UPS_SOUTH_CRS)
+    if centroid.y > _UTM_NORTH_LIMIT:
+        return CRS.from_user_input(_UPS_NORTH_CRS)
+    # estimate_utm_crs: the UTM zone at the center of the total bounds.
+    minx, miny, maxx, maxy = shapely.total_bounds(points)
+    x_center, y_center = np.mean([minx, maxx]), np.mean([miny, maxy])
+    utm_crs_list = query_utm_crs_info(
+        datum_name="WGS 84",
+        area_of_interest=AreaOfInterest(
+            west_lon_degree=x_center, south_lat_degree=y_center, east_lon_degree=x_center, north_lat_degree=y_center
+        ),
+    )
+    if not utm_crs_list:
+        raise RuntimeError("Unable to determine UTM CRS")
+    return CRS.from_epsg(utm_crs_list[0].code)
 
 
 def _project_street_network(net: street_network.StreetNetwork) -> tuple[np.ndarray, np.ndarray, np.ndarray, CRS]:
@@ -333,7 +345,8 @@ def prepare_render_data(
     }
 
     if ocean:
-        polygons["ocean"] = _polygon_paths(_fetch_ocean_gdf(point, dist), crs)
+        ocean_gdf = _fetch_ocean_gdf(point, dist)
+        polygons["ocean"] = _polygon_paths(None if ocean_gdf is None else FeatureLayer.from_frame(ocean_gdf), crs)
 
     bundle: PreparedData = {
         "road_coords": road_coords,
@@ -347,7 +360,7 @@ def prepare_render_data(
     }
 
     # None means the fetch failed (an area with no features gives an empty
-    # GeoDataFrame). Do not cache a bundle with a missing layer, or the layer
+    # FeatureLayer). Do not cache a bundle with a missing layer, or the layer
     # stays missing from every later poster for this area.
     failed = [
         layer["name"] for layer in layers_config["polygon_layers"] if fetched["polygons"].get(layer["name"]) is None

@@ -21,6 +21,7 @@ import numpy as np
 import osmnx as ox
 import pytest
 import requests
+import shapely
 from osmnx import _overpass
 from osmnx._errors import InsufficientResponseError
 from requests.structures import CaseInsensitiveDict
@@ -33,7 +34,7 @@ from street_fixture import (
 )
 
 from maptoposter import cache as pickle_cache
-from maptoposter import config, road_classes
+from maptoposter import config, features, road_classes
 from maptoposter import layers as layers_lib
 from maptoposter.fetch import osm, postpass
 from maptoposter.fetch import overpass as overpass_fallback
@@ -580,9 +581,10 @@ def test_fetch_features_falls_back_to_postpass_and_caches_like_overpass(
     assert osm.fetch_features(VENICE_POINT, 500.0, tags, "parks") is None, "Postpass off: a failure, as before"
     postpass.configure(True)
     with postpass.session(VENICE_POINT, 500.0, [tags], client=_client(post)):
-        gdf = osm.fetch_features(VENICE_POINT, 500.0, tags, "parks")
-    assert gdf is not None and list(gdf.index) == [("way", 1)]
-    assert pickle_cache.cache_get(pickle_cache._features_key(VENICE_POINT, 500.0, tags, "parks")) is not None
+        layer = osm.fetch_features(VENICE_POINT, 500.0, tags, "parks")
+    assert layer is not None and shapely.get_type_id(layer.geometries).tolist() == [shapely.GeometryType.POLYGON]
+    cached = features.load_features(pickle_cache._features_key(VENICE_POINT, 500.0, tags, "parks"))
+    assert cached is not None and shapely.equals_identical(cached.geometries, layer.geometries).all()
 
 
 def test_no_matching_features_never_goes_to_postpass(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
@@ -596,8 +598,8 @@ def test_no_matching_features_never_goes_to_postpass(monkeypatch: pytest.MonkeyP
     post = FakePost(lambda _sql: _response(200, _collection([])))
     postpass.configure(True)
     with postpass.session(VENICE_POINT, 500.0, [{"leisure": "park"}], client=_client(post)):
-        gdf = osm.fetch_features(VENICE_POINT, 500.0, {"leisure": "park"}, "parks")
-    assert gdf is not None and gdf.empty
+        layer = osm.fetch_features(VENICE_POINT, 500.0, {"leisure": "park"}, "parks")
+    assert layer is not None and len(layer.geometries) == 0
     assert post.calls == []
 
 

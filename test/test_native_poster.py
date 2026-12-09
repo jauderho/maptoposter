@@ -44,6 +44,7 @@ from maptoposter import config, fonts, parallel, prepare, road_classes
 from maptoposter import layers as layers_lib
 from maptoposter import themes as theme_lib
 from maptoposter.bundle import bundle_arrays, read_bundle, write_bundle
+from maptoposter.features import FeatureLayer
 from maptoposter.fetch import osm
 from maptoposter.options import RenderOptions
 from maptoposter.prepare import PreparedData
@@ -109,8 +110,8 @@ def _venice_bundle(
     layers_file = tmp_path_factory.mktemp("native-layers") / "layers.json"
     layers_file.write_text(config_text)
 
-    def fake_features(point: tuple[float, float], dist: float, tags: dict[str, Any], name: str) -> gpd.GeoDataFrame:
-        return features.get(name, gpd.GeoDataFrame(geometry=[], crs="EPSG:4326"))
+    def fake_features(point: tuple[float, float], dist: float, tags: dict[str, Any], name: str) -> FeatureLayer:
+        return FeatureLayer.from_frame(features.get(name, gpd.GeoDataFrame(geometry=[], crs="EPSG:4326")))
 
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(socket, "getaddrinfo", _no_network)
