@@ -1,7 +1,7 @@
 """
 Theme-independent render data: projection, road classification, the flat road
 arrays and their reverse twin flags, and the polygon and line layers as
-matplotlib-native data, cached as one "prepared_v5" bundle file (PreparedData;
+flat arrays, cached as one "prepared_v5" bundle file (PreparedData;
 format: maptoposter.bundle, BUNDLE_FORMAT.md).
 
 A warm run loads the cached bundle in prepare_render_data and uses none of
@@ -13,7 +13,6 @@ import time
 from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 
 import numpy as np
-from matplotlib.path import Path as MplPath
 from numpy.typing import NDArray
 lazy import geopandas as gpd
 lazy import osmnx as ox
@@ -22,7 +21,14 @@ lazy from pyproj import CRS, Transformer
 lazy from pyproj.aoi import AreaOfInterest
 lazy from pyproj.database import query_utm_crs_info
 
-from maptoposter.bundle import _paths, load_prepared, store_prepared
+from maptoposter.bundle import (
+    CLOSEPOLY,
+    LINETO,
+    MOVETO,
+    PolygonLayer,
+    load_prepared,
+    store_prepared,
+)
 from maptoposter.cache import CacheError, _prepared_key
 from maptoposter.layers import LayersConfig, _layers_config_hash
 from maptoposter.road_classes import ROAD_CLASSES, _classify_highway
@@ -51,11 +57,12 @@ class PreparedData(TypedDict):
     # True for the reverse twin of an earlier edge (see _road_twin_flags);
     # --road-twins drop leaves these edges out.
     road_twins: np.ndarray  # (E,) bool
-    # Matplotlib-native Path objects (exterior + interior rings as one compound
-    # path each, mirroring geopandas' _PolygonPatch) so the warm render path can
-    # draw them with a plain PathCollection without importing geopandas at all.
+    # Flat path arrays per layer (exterior + interior rings as one compound
+    # path each, mirroring geopandas' _PolygonPatch); PolygonLayer.paths()
+    # gives the matplotlib Paths that the renderers draw with a plain
+    # PathCollection, without importing geopandas at all.
     # Keyed by polygon_layers[*].name (e.g. "water", "parks", "farmland", ...).
-    polygons: dict[str, list[MplPath] | None]
+    polygons: dict[str, PolygonLayer | None]
     # Keyed by line_layers[*].name (e.g. "rail"); each value is a list of Nx2
     # numpy coordinate arrays, same shape as one road edge above.
     lines: dict[str, list[np.ndarray] | None]
@@ -69,18 +76,19 @@ class PreparedData(TypedDict):
     center_xy: NotRequired[tuple[float, float] | None]
 
 
-def _polygon_paths(layer: FeatureLayer | None, crs: Any) -> list[MplPath] | None:
+def _polygon_layer(layer: FeatureLayer | None, crs: Any) -> PolygonLayer | None:
     """
     Filter a feature layer to Polygon/MultiPolygon geometries, project them
     into the given CRS (as GeoDataFrame.to_crs), and convert every polygon
-    into a matplotlib-native `Path` (exterior ring + interior/hole rings
-    combined into one compound path each).
+    into the vertices and codes of a matplotlib `Path` (exterior ring +
+    interior/hole rings combined into one compound path each).
 
     This exactly mirrors how geopandas builds polygon patches internally
     (geopandas.plotting._PolygonPatch / _plot_polygon_collection), so the
-    rendered fill is identical, but the result is a plain list of `Path`
-    objects: storing it in the bundle and drawing it via `PathCollection` never
-    needs geopandas to be imported, unlike a GeoDataFrame.
+    rendered fill is identical, but the result is plain flat arrays
+    (PolygonLayer): storing it in the bundle never imports geopandas or
+    matplotlib, and drawing its paths() via `PathCollection` never needs
+    geopandas, unlike a GeoDataFrame.
 
     Returns None if there's nothing to draw.
     """
@@ -105,13 +113,12 @@ def _polygon_paths(layer: FeatureLayer | None, crs: Any) -> list[MplPath] | None
     vertices, vertex_parts = shapely.get_coordinates(parts, return_index=True)
     ring_sizes = shapely.get_num_coordinates(shapely.get_rings(parts))
     ring_ends = np.cumsum(ring_sizes)
-    codes = np.full(len(vertices), MplPath.LINETO, dtype=MplPath.code_type)
-    codes[(ring_ends - ring_sizes)[ring_sizes > 0]] = MplPath.MOVETO
-    codes[ring_ends[ring_sizes > 0] - 1] = MplPath.CLOSEPOLY
+    codes = np.full(len(vertices), LINETO, dtype=np.uint8)
+    codes[(ring_ends - ring_sizes)[ring_sizes > 0]] = MOVETO
+    codes[ring_ends[ring_sizes > 0] - 1] = CLOSEPOLY
     bounds = np.zeros(len(parts) + 1, dtype=np.int64)
     np.cumsum(np.bincount(vertex_parts, minlength=len(parts)), out=bounds[1:])
-    paths = _paths(vertices, codes, bounds.tolist())
-    return paths or None
+    return PolygonLayer(vertices, codes, bounds) if len(parts) else None
 
 
 def _line_segments(layer: FeatureLayer | None, crs: Any) -> list[np.ndarray] | None:
@@ -286,7 +293,8 @@ def prepare_render_data(
 
     On a warm run this maps a single bundle file and does no networkx unpickling,
     no ox.project_graph, no ox.plot_graph, and no geopandas import (water/parks are
-    stored as plain matplotlib Path lists, not GeoDataFrames). If the prepared cache
+    stored as flat path arrays, not GeoDataFrames), and no matplotlib import (cold
+    or warm). If the prepared cache
     is missing but the raw street network/water/parks caches exist, this rebuilds the bundle
     from those without any network access.
 
@@ -309,7 +317,7 @@ def prepare_render_data(
     Returns:
         PreparedData bundle with projected road edges (flat arrays), classes and
         reverse twin flags and, per
-        configured layer, matplotlib Path lists (polygons) or Nx2 coordinate
+        configured layer, flat path arrays (polygons) or Nx2 coordinate
         arrays (lines).
     """
     layers_hash = _layers_config_hash(layers_config)
@@ -336,7 +344,7 @@ def prepare_render_data(
         road_coords, road_offsets, road_classes = _flat_roads(segments, classes)
 
     polygons = {
-        layer["name"]: _polygon_paths(fetched["polygons"].get(layer["name"]), crs)
+        layer["name"]: _polygon_layer(fetched["polygons"].get(layer["name"]), crs)
         for layer in layers_config["polygon_layers"]
     }
     lines = {
@@ -346,7 +354,7 @@ def prepare_render_data(
 
     if ocean:
         ocean_gdf = _fetch_ocean_gdf(point, dist)
-        polygons["ocean"] = _polygon_paths(None if ocean_gdf is None else FeatureLayer.from_frame(ocean_gdf), crs)
+        polygons["ocean"] = _polygon_layer(None if ocean_gdf is None else FeatureLayer.from_frame(ocean_gdf), crs)
 
     bundle: PreparedData = {
         "road_coords": road_coords,

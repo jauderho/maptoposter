@@ -921,6 +921,67 @@ def test_prepare_from_raw_caches_does_not_import_geopandas(env: _Env, capsys: py
     assert hashlib.sha256(bundle.read_bytes()).hexdigest() == expected
 
 
+# Prepares (point, dist) from the raw caches in CACHE_DIR with the network
+# off, then prints the polygon layer sizes and the loaded module names as JSON.
+PREPARE_RUN = """
+import json, socket, sys
+
+def refuse(*_args, **_kwargs):
+    raise AssertionError("network access attempted")
+
+socket.getaddrinfo = refuse
+socket.create_connection = refuse
+from maptoposter.layers import load_layers_config
+from maptoposter.prepare import prepare_render_data
+
+prepared = prepare_render_data((float(sys.argv[1]), float(sys.argv[2])), float(sys.argv[3]), load_layers_config())
+print(json.dumps({name: len(layer or []) for name, layer in prepared["polygons"].items()}))
+print(json.dumps(sorted(sys.modules)))
+"""
+
+
+def test_prepare_from_raw_caches_does_not_import_matplotlib(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    """A fresh process that prepares and stores the bundle from the raw caches imports no matplotlib and writes the same bundle."""
+    from maptoposter import features
+
+    env.cache_coordinates()
+    env.fake_osm()
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "-W", "1", "-H", "1")
+    assert env.run(*args) == 0  # caches the street network and empty feature layer files
+    frames = {p.stem: gpd.read_file(p) for p in sorted((REPO_ROOT / "test" / "fixtures" / "venice").glob("*.gpkg"))}
+    assert {"water", "parks"} <= frames.keys()
+    for layer_file in sorted(env.cache.glob("*.features_v1.mtpf")):
+        frame = frames.get(layer_file.name.split("_", 1)[0])
+        if frame is not None:
+            with layer_file.open("wb") as f:
+                features.write_features(f, features.FeatureLayer.from_frame(frame))
+    (bundle,) = env.cache.glob("prepared_v5_*.mtpb")
+    bundle.unlink()
+    assert env.run(*args) == 0  # prepares the bundle with the polygon layers, in this process
+    capsys.readouterr()
+    expected = hashlib.sha256(bundle.read_bytes()).hexdigest()
+    bundle.unlink()
+
+    result = subprocess.run(
+        [sys.executable, "-c", PREPARE_RUN, str(POINT[0]), str(POINT[1]), "500.0"],
+        cwd=env.work,
+        env={**os.environ, "CACHE_DIR": str(env.cache)},
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    *_, sizes_line, modules_line = result.stdout.splitlines()
+    sizes = json.loads(sizes_line)
+    assert sizes["water"] > 0 and sizes["parks"] > 0
+    modules = json.loads(modules_line)
+    assert "maptoposter.fetch.street_network" in modules, "built from the raw caches"
+    assert [m for m in modules if m == "matplotlib" or m.startswith("matplotlib.")] == []
+    assert hashlib.sha256(bundle.read_bytes()).hexdigest() == expected
+
+
 # --- --topo (synthetic elevation tiles; no network) ---
 
 

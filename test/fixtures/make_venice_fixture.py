@@ -18,7 +18,7 @@ writes them in stable, version-independent formats for test/test_golden.py:
 
 Only the data the pipeline reads is kept: node x/y, edge geometry/highway,
 all graph-level attributes (crs, simplified, ...), and the geometry column of
-each feature layer (prepare_render_data, _polygon_paths and _line_segments
+each feature layer (prepare_render_data, _polygon_layer and _line_segments
 read nothing else). Layers with no cache file (forest, rail: empty Overpass
 results are never cached) are skipped.
 

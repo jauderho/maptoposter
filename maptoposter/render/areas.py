@@ -32,15 +32,15 @@ def _add_polygon_artists(
     Returns (layer name, collection) of each added collection.
     """
     # Layer 1: Polygons (matplotlib-native PathCollection - no geopandas import
-    # needed on the render path; paths were built once in prepare_render_data).
+    # needed on the render path; the Paths are built from the flat layer arrays).
     # Color resolution: theme[color_key], falling back to theme[fallback_key] if
     # given, else the layer is skipped entirely (e.g. the 17 existing themes have
     # no farmland/forest/grass keys, so those layers fall back to "parks").
     polygons = prepared["polygons"]
     added: list[tuple[str, PathCollection]] = []
     for layer in layers_config["polygon_layers"]:
-        paths = polygons.get(layer["name"])
-        if not paths:
+        layer_data = polygons.get(layer["name"])
+        if not layer_data:
             continue
         fallback_key = layer.get("fallback_key")
         color = theme.get(layer["color_key"]) or (theme.get(fallback_key) if fallback_key else None)
@@ -50,7 +50,7 @@ def _add_polygon_artists(
         # (set_xlim/set_ylim) after all layers are added, so the per-collection
         # data-limit scan is wasted work.
         collection = PathCollection(
-            paths, facecolor=color, edgecolor="none", zorder=layer["zorder"],
+            layer_data.paths(), facecolor=color, edgecolor="none", zorder=layer["zorder"],
             gid=svg_gid(layer["name"], layer["name"].capitalize()),
         )
         ax.add_collection(collection, autolim=False)

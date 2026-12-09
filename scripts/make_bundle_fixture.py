@@ -59,7 +59,7 @@ def fixture_prepared() -> PreparedData:
         "road_offsets": np.array([0, 2, 5, 9], dtype=np.int64),
         "road_classes": np.array([0, 1, 5], dtype=np.uint8),
         "road_twins": np.array([False, True, False]),
-        "polygons": {"water": [MplPath.make_compound_path(outer, hole)], "parks": None},
+        "polygons": {"water": bundle.PolygonLayer.from_paths([MplPath.make_compound_path(outer, hole)]), "parks": None},
         "lines": {"rail": [np.array([[1.0, 2.0], [3.0, 4.0]]), np.array([[5.0, 6.0], [7.0, 8.0], [9.0, 10.0]])]},
         "crs": CRS("EPSG:32633"),
     }

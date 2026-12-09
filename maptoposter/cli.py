@@ -280,7 +280,7 @@ def write_terrain_model(
         prepared["road_coords"], prepared["road_offsets"], prepared["road_classes"], ~prepared["road_twins"]
     )
     polygons = prepared["polygons"]
-    water = [*(polygons.get("water") or []), *(polygons.get("ocean") or [])]
+    water = [path for name in ("water", "ocean") if (layer := polygons.get(name)) for path in layer.paths()]
     route_lines: list[NDArray[np.float64]] = []
     if routes:
         to_map = Transformer.from_crs("EPSG:4326", prepared["crs"], always_xy=True)

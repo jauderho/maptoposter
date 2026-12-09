@@ -323,7 +323,7 @@ def test_cache_get_corrupt_file_raises_cache_error(tmp_path: Path, monkeypatch: 
         pickle_cache.cache_get("bad")
 
 
-# --- _polygon_paths / _line_segments projection ---
+# --- _polygon_layer / _line_segments projection ---
 
 # A layer just west of the UTM 32/33 boundary (12°E), drawn on a map whose
 # roads are in zone 33. Per-layer UTM estimation would pick zone 32 for it.
@@ -332,14 +332,16 @@ BOUNDARY_CRS = "EPSG:32633"
 
 def test_polygon_paths_use_passed_crs_near_utm_zone_boundary() -> None:
     gdf = gpd.GeoDataFrame(geometry=[box(11.985, 45.0, 11.995, 45.01)], crs="EPSG:4326")
-    paths = prepare._polygon_paths(FeatureLayer.from_frame(gdf), BOUNDARY_CRS)
+    layer = prepare._polygon_layer(FeatureLayer.from_frame(gdf), BOUNDARY_CRS)
+    assert layer is not None
+    paths = layer.paths()
     expected = gdf.to_crs(BOUNDARY_CRS).geometry.iloc[0].normalize()
-    assert paths is not None and len(paths) == 1
+    assert len(paths) == 1
     assert np.array_equal(paths[0].vertices, np.asarray(expected.exterior.coords)[:, :2])
 
 
 def _polygon_paths_per_geometry(gdf: gpd.GeoDataFrame, crs: str) -> list[MplPath]:
-    """Reference: the pre-vectorization _polygon_paths (one make_compound_path per polygon)."""
+    """Reference: the pre-vectorization _polygon_layer paths (one make_compound_path per polygon)."""
     polys = gdf[gdf.geometry.type.isin(["Polygon", "MultiPolygon"])].to_crs(crs)
     paths: list[MplPath] = []
     for geom in polys.geometry:
@@ -377,9 +379,10 @@ def test_polygon_paths_match_per_geometry_compound_paths() -> None:
         Polygon(_ring(12.0, 45.0, 0.01, 200)),
     ]
     gdf = gpd.GeoDataFrame(geometry=geometries, crs="EPSG:4326")
-    paths = prepare._polygon_paths(FeatureLayer.from_frame(gdf), BOUNDARY_CRS)
+    layer = prepare._polygon_layer(FeatureLayer.from_frame(gdf), BOUNDARY_CRS)
     expected = _polygon_paths_per_geometry(gdf, BOUNDARY_CRS)
-    assert paths is not None and len(paths) == len(expected) == 8
+    assert layer is not None and len(layer) == len(expected) == 8
+    paths = layer.paths()
     for got, want in zip(paths, expected, strict=True):
         got_attrs, want_attrs = vars(got).copy(), vars(want).copy()
         got_v, want_v = np.asarray(got_attrs.pop("_vertices")), np.asarray(want_attrs.pop("_vertices"))
@@ -395,7 +398,7 @@ def test_polygon_paths_match_per_geometry_compound_paths() -> None:
 @pytest.mark.parametrize("geometries", [[None], [Polygon()], [LineString([(11.985, 45.0), (11.995, 45.01)])]])
 def test_polygon_paths_none_without_polygons(geometries: list[object]) -> None:
     gdf = gpd.GeoDataFrame(geometry=geometries, crs="EPSG:4326")
-    assert prepare._polygon_paths(FeatureLayer.from_frame(gdf), BOUNDARY_CRS) is None
+    assert prepare._polygon_layer(FeatureLayer.from_frame(gdf), BOUNDARY_CRS) is None
 
 
 def test_line_segments_use_passed_crs_near_utm_zone_boundary() -> None:

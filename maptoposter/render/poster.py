@@ -71,6 +71,13 @@ logger = logging.getLogger(__name__)
 # imports this module, not maptoposter.cli. Nothing here uses pyplot.
 matplotlib.use("Agg")
 
+# Slightly more aggressive path simplification than the 0.111 default. Measured
+# effect on this project's output: RMSE 0.0 vs default (0 pixels differ) and a
+# small (~2%, within run-to-run noise here) warm single-theme render time win.
+# Set at import: every matplotlib render imports this module before it builds
+# a Path (polygon layers build theirs at draw time, PolygonLayer.paths()).
+matplotlib.rcParams["path.simplify_threshold"] = 1.0
+
 
 def get_crop_limits(
     crs: Any,
