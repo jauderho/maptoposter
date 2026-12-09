@@ -115,16 +115,9 @@ def country_font_size(scale_factor: float) -> float:
 
 
 def coordinates_text(point: tuple[float, float]) -> str:
-    """The coordinates line of (lat, lon): 4 decimals, N/S and E/W."""
+    """The coordinates line of (lat, lon): absolute degrees, 4 decimals, with the hemisphere letters (no minus sign)."""
     lat, lon = point
-    coords = (
-        f"{lat:.4f}° N / {lon:.4f}° E"
-        if lat >= 0
-        else f"{abs(lat):.4f}° S / {lon:.4f}° E"
-    )
-    if lon < 0:
-        coords = coords.replace("E", "W")
-    return coords
+    return f"{abs(lat):.4f}° {'N' if lat >= 0 else 'S'} / {abs(lon):.4f}° {'E' if lon >= 0 else 'W'}"
 
 
 def coordinates_font_size(scale_factor: float) -> float:

@@ -85,8 +85,8 @@ def test_city_font_size_shrinks_long_names_to_a_floor(city: str, scale: float, e
     [
         ((12.5, 3.25), "12.5000° N / 3.2500° E"),
         ((-12.5, 3.25), "12.5000° S / 3.2500° E"),
-        ((12.5, -3.25), "12.5000° N / -3.2500° W"),
-        ((-0.00001, -0.00001), "0.0000° S / -0.0000° W"),
+        ((12.5, -3.25), "12.5000° N / 3.2500° W"),
+        ((-0.00001, -0.00001), "0.0000° S / 0.0000° W"),
     ],
 )
 def test_coordinates_text(point: tuple[float, float], expected: str) -> None:
@@ -739,3 +739,21 @@ def test_render_poster_no_text(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, 
         assert len(texts) == 4
         assert "V  E  N  I  C  E" in texts and "ITALY" in texts
         assert len(dividers) == 1
+
+
+# --- coordinates_text ---
+
+
+@pytest.mark.parametrize(
+    ("point", "expected"),
+    [
+        ((42.3588336, -71.0578303), "42.3588° N / 71.0578° W"),
+        ((35.6768601, 139.7638947), "35.6769° N / 139.7639° E"),
+        ((-33.8688, 151.2093), "33.8688° S / 151.2093° E"),
+        ((-22.9068, -43.1729), "22.9068° S / 43.1729° W"),
+        ((0.0, 0.0), "0.0000° N / 0.0000° E"),
+    ],
+)
+def test_coordinates_text_hemispheres(point: tuple[float, float], expected: str) -> None:
+    """No minus sign: the hemisphere letter gives the sign (a western longitude was printed as "-71.0578° W")."""
+    assert text_content.coordinates_text(point) == expected
