@@ -8,6 +8,11 @@
 //! checksums combined) after them. Only the chunks in work hold RGB data, never
 //! the full image. The chunks do not depend on the thread count, so the output
 //! bytes are the same for each thread count.
+//!
+//! `encode` compresses a whole RGBA image (matplotlib's canvas). The native
+//! poster renderer (render.rs, coverage.rs) never holds a whole image: it
+//! renders the rows of each chunk of `chunk_rows`, compresses them with
+//! `compress_rows` and puts the segments together with `assemble`.
 
 use flate2::{Compress, Compression, FlushCompress, Status};
 use rayon::prelude::*;
@@ -56,7 +61,8 @@ impl IdatError {
 }
 
 /// One compressed chunk: its deflate segment, the Adler-32 and the length of its scanlines.
-struct Segment {
+#[derive(Debug)]
+pub struct Segment {
     deflate: Vec<u8>,
     adler: u32,
     scanlines_len: u64,
@@ -78,7 +84,8 @@ pub fn encode(
     encode_in_chunks(rgba, width, height, level, threads, CHUNK_BYTES)
 }
 
-fn encode_in_chunks(
+/// `encode` with chunks of `chunk_bytes` of RGBA rows (tests use small chunks).
+pub(crate) fn encode_in_chunks(
     rgba: &[u8],
     width: u32,
     height: u32,
@@ -111,8 +118,9 @@ fn encode_in_chunks(
         return Err(IdatError::Threads);
     }
 
-    let chunk_rows = (chunk_bytes / row_bytes).max(1);
-    let chunks: Vec<&[u8]> = rgba.chunks(chunk_rows * row_bytes).collect();
+    let chunks: Vec<&[u8]> = rgba
+        .chunks(rows_per_chunk(width, chunk_bytes) as usize * row_bytes)
+        .collect();
     let last = chunks.len() - 1;
     let compression = Compression::new(level);
     let compress = |(index, chunk): (usize, &[u8])| {
@@ -136,19 +144,69 @@ fn encode_in_chunks(
                 .collect::<Result<Vec<_>, _>>()
         })?
     };
+    assemble(segments, level)
+}
 
-    let adler = segments
-        .iter()
-        .skip(1)
-        .fold(segments[0].adler, |adler, segment| {
-            adler32_combine(adler, segment.adler, segment.scanlines_len)
+/// Rows of each chunk of an image `width` pixels wide (`chunk_bytes` of RGBA, at least one row).
+fn rows_per_chunk(width: u32, chunk_bytes: usize) -> u32 {
+    u32::try_from((chunk_bytes / (width as usize * 4).max(1)).max(1)).unwrap_or(u32::MAX)
+}
+
+/// Top row and row count of each chunk of a `width` x `height` image cut
+/// into chunks of `chunk_bytes` (`CHUNK_BYTES` for `encode`). A caller that
+/// renders these rows itself, compresses each chunk with `compress_rows` and
+/// puts the segments together with `assemble` gets the parts of `encode`,
+/// byte for byte. No chunk for a height of 0.
+#[must_use]
+pub fn chunk_rows(width: u32, height: u32, chunk_bytes: usize) -> Vec<(u32, u32)> {
+    let per = rows_per_chunk(width, chunk_bytes);
+    (0..height)
+        .step_by(per as usize)
+        .map(|top| (top, per.min(height - top)))
+        .collect()
+}
+
+/// The segment of the RGBA rows of one chunk of `chunk_rows` (`last`: the last chunk).
+pub fn compress_rows(
+    rgba: &[u8],
+    width: u32,
+    level: u32,
+    last: bool,
+) -> Result<Segment, IdatError> {
+    if level > MAX_LEVEL {
+        return Err(IdatError::Level(level));
+    }
+    if width == 0 || rgba.is_empty() || !rgba.len().is_multiple_of(width as usize * 4) {
+        return Err(IdatError::BufferLength {
+            actual: rgba.len(),
+            expected: width as usize * 4,
+            width,
+            height: 1,
         });
-    // One part per chunk: the zlib header goes before the first, the Adler-32 after the last.
+    }
+    compress_chunk(rgba, width as usize, Compression::new(level), last)
+}
+
+/// The parts of the zlib stream (one per chunk) from the segments of all
+/// chunks in row order: the zlib header before the first, the Adler-32 of
+/// all scanlines after the last.
+pub fn assemble(segments: Vec<Segment>, level: u32) -> Result<Vec<Vec<u8>>, IdatError> {
+    let Some(first) = segments.first() else {
+        return Err(IdatError::Empty {
+            width: 0,
+            height: 0,
+        });
+    };
+    let adler = segments.iter().skip(1).fold(first.adler, |adler, segment| {
+        adler32_combine(adler, segment.adler, segment.scanlines_len)
+    });
     let mut parts: Vec<Vec<u8>> = segments
         .into_iter()
         .map(|segment| segment.deflate)
         .collect();
-    parts[0].splice(0..0, zlib_header(level));
+    if let Some(head) = parts.first_mut() {
+        head.splice(0..0, zlib_header(level));
+    }
     if let Some(tail) = parts.last_mut() {
         tail.extend_from_slice(&adler.to_be_bytes());
     }
@@ -385,5 +443,63 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// The parts of `chunk_rows`, `compress_rows` and `assemble`.
+    fn chunked(rgba: &[u8], width: u32, height: u32, chunk_bytes: usize) -> Vec<Vec<u8>> {
+        let rows = chunk_rows(width, height, chunk_bytes);
+        let row_bytes = width as usize * 4;
+        let last = rows.len() - 1;
+        let segments = rows
+            .iter()
+            .enumerate()
+            .map(|(i, &(top, n))| {
+                let at = top as usize * row_bytes;
+                compress_rows(&rgba[at..at + n as usize * row_bytes], width, 1, i == last).unwrap()
+            })
+            .collect();
+        assemble(segments, 1).unwrap()
+    }
+
+    #[test]
+    fn chunks_compressed_one_by_one_are_the_parts_of_encode() {
+        for (width, height) in [(1, 1), (1, 300), (300, 1), (7, 5), (33, 97)] {
+            let rgba = image(width, height);
+            for chunk_bytes in [
+                1,
+                4 * width as usize * 3,
+                4 * width as usize * 7 + 3,
+                CHUNK_BYTES,
+            ] {
+                let rows = chunk_rows(width, height, chunk_bytes);
+                // The chunks are adjacent and cover every row once.
+                assert_eq!(rows[0].0, 0);
+                for pair in rows.windows(2) {
+                    assert_eq!(pair[0].0 + pair[0].1, pair[1].0);
+                }
+                let (top, n) = rows[rows.len() - 1];
+                assert_eq!(top + n, height);
+                assert_eq!(
+                    chunked(&rgba, width, height, chunk_bytes),
+                    encode_in_chunks(&rgba, width, height, 1, 2, chunk_bytes).unwrap(),
+                    "{width}x{height}, chunk {chunk_bytes} B"
+                );
+            }
+        }
+        assert!(chunk_rows(5, 0, CHUNK_BYTES).is_empty());
+    }
+
+    #[test]
+    fn no_segment_and_partial_rows_are_errors() {
+        assert!(matches!(
+            assemble(Vec::new(), 1),
+            Err(IdatError::Empty { .. })
+        ));
+        let rgba = image(4, 2);
+        for (bytes, width, level) in [(&rgba[..], 4, 10), (&rgba[..30], 4, 1), (&[][..], 4, 1)] {
+            let error = compress_rows(bytes, width, level, true).unwrap_err();
+            assert!(error.is_invalid_input(), "{error}");
+        }
+        assert!(compress_rows(&rgba, 0, 1, true).is_err());
     }
 }

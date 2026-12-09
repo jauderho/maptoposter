@@ -3,12 +3,14 @@
 //! The posters of one bundle, canvas and set of layers differ in their
 //! colors only (`--all-themes`). The map paths, their cleanup, stroking and
 //! the rasterizer's cells do not depend on the colors: only on whether a
-//! layer has a fill and a stroke. `MapCoverage` keeps, for each band, the
-//! spans that Agg blends for each map shape (row, columns, coverage, as
-//! `render::shape_spans` gives them). A poster then blends each span with
-//! its own color, in the same order as `render::render` does, so the pixels
-//! are the same. The extra records of each poster are drawn between the
-//! shapes at their places (the layout's `extras_at`).
+//! layer has a fill and a stroke. `MapCoverage` keeps, for each band of the
+//! canvas's chunks (`render::chunks`), the spans that Agg blends for each
+//! map shape (row, columns, coverage, as `render::shape_spans` gives them).
+//! A poster then blends each span with its own color, in the same order as
+//! `render::render_encoded` draws the map paths, so the pixels are the same,
+//! and is encoded chunk by chunk as `render::render_encoded` does. The extra
+//! records of each poster are drawn between the shapes at their places (the
+//! layout's `extras_at`).
 
 use rayon::prelude::*;
 
@@ -18,7 +20,7 @@ use crate::geom::{Raster, color8};
 use crate::layout::{Geometry, Layout};
 use crate::map::{self, MapError};
 use crate::prepare::{self, Op};
-use crate::render::{self, RenderError};
+use crate::render::{self, Chunk, RenderError};
 
 /// One span of pixels: [x0, x1) of canvas row y at coverage `cover`
 /// (1..=255). Canvas sides are at most `scene::MAX_SIDE` (16384), so the
@@ -63,7 +65,12 @@ pub struct MapCoverage {
     /// The layout it was built from, with every color set to one value (`colorless`).
     key: Layout,
     shapes: Vec<Shape>,
+    /// The chunks of the canvas and their bands.
+    chunks: Vec<Chunk>,
+    /// The bands of all chunks, in row order.
     bands: Vec<Band>,
+    /// Index in `bands` of each chunk's first band.
+    first_band: Vec<usize>,
 }
 
 /// The layout with the same value for every set color: equal for two
@@ -90,10 +97,17 @@ fn colorless(layout: &Layout) -> Layout {
 }
 
 impl MapCoverage {
-    /// The coverage of the map of `layout` (LAYOUT.md) from `bundle`, in
-    /// `bands` bands (`render::band_rows`), on the current thread pool.
-    pub fn build(bundle: &Bundle, layout: &Layout, bands: u32) -> Result<Self, MapError> {
+    /// The coverage of the map of `layout` (LAYOUT.md) from `bundle`, in the
+    /// bands of `render::chunks(width, height, chunk_bytes, bands)` of the
+    /// layout's canvas, on the current thread pool.
+    pub fn build(
+        bundle: &Bundle,
+        layout: &Layout,
+        chunk_bytes: usize,
+        bands: u32,
+    ) -> Result<Self, MapError> {
         let (width, height) = (layout.width, layout.height);
+        let chunks = render::chunks(width, height, chunk_bytes, bands);
         let paths = map::build_each(bundle, layout, |path| {
             let [fill, stroke] = prepare::path_shapes(&path.record(), width, height, Raster::Agg);
             let stroke_paint = path.road_class.map_or(Paint::Stroke, Paint::RoadClass);
@@ -111,7 +125,13 @@ impl MapCoverage {
         })?;
         let (shapes, geometry): (Vec<Shape>, Vec<crate::geom::Shape>) =
             paths.into_iter().flatten().flatten().unzip();
-        let bands = render::band_rows(height, bands)
+        let mut first_band = Vec::with_capacity(chunks.len());
+        let mut rows = Vec::new();
+        for chunk in &chunks {
+            first_band.push(rows.len());
+            rows.extend_from_slice(&chunk.bands);
+        }
+        let bands = rows
             .into_par_iter()
             .map(|(top, rows)| {
                 let mut cells = Rasterizer::default();
@@ -144,7 +164,9 @@ impl MapCoverage {
         Ok(Self {
             key: colorless(layout),
             shapes,
+            chunks,
             bands,
+            first_band,
         })
     }
 
@@ -176,29 +198,31 @@ impl MapCoverage {
             .collect()
     }
 
-    /// The straight-alpha RGBA pixels of the poster of `layout` (which must
-    /// `match`) with the extra operations `extras` (each after the map
-    /// layers before its `at`, as `poster::draw_order`), on the current
-    /// thread pool. None if the layout does not match.
-    pub fn render(
+    /// The IDAT parts of the poster of `layout` (which must `match`) with the
+    /// extra operations `extras` (each after the map layers before its `at`,
+    /// as `poster::draw_order`), compressed at `level` (as
+    /// `render::render_encoded`), on the current thread pool. None if the
+    /// layout does not match.
+    pub fn render_encoded(
         &self,
         layout: &Layout,
         extras: &[(usize, Op<'_>)],
-    ) -> Option<Result<Vec<u8>, RenderError>> {
+        level: u32,
+    ) -> Option<Result<Vec<Vec<u8>>, RenderError>> {
         if !self.matches(layout) {
             return None;
         }
         let colors = self.colors(layout)?;
         let width = layout.width;
-        let mut buf = vec![0_u8; width as usize * 4 * layout.height as usize];
-        let rows: Vec<(u32, u32)> = self.bands.iter().map(|b| (b.top, b.rows)).collect();
-        let result = render::band_slices(&mut buf, width, &rows)
-            .into_par_iter()
-            .zip(&self.bands)
-            .try_for_each(|((pixels, _), band)| {
+        Some(render::encode_chunks(
+            &self.chunks,
+            width,
+            level,
+            |chunk, band, pixels, _| {
+                let band = &self.bands[self.first_band[chunk] + band];
                 self.render_band(band, pixels, width, &colors, extras)
-            });
-        Some(result.map(|()| buf))
+            },
+        ))
     }
 
     fn render_band(

@@ -1,22 +1,26 @@
-//! Banded rendering: the canvas is cut into horizontal bands that render in
-//! parallel, each into its own rows of one shared RGBA buffer.
+//! Banded rendering and encoding: the canvas is cut into the row chunks of
+//! the PNG encoder (`idat::chunk_rows`), and each chunk into horizontal
+//! bands. The chunks render in parallel, each into its own RGBA buffer, its
+//! bands in parallel into their rows of that buffer; each chunk is then
+//! compressed into its IDAT segment and its buffer dropped. The full canvas
+//! is never held: at most one chunk buffer per chunk in work.
 //!
 //! A band draws, in record order, only the operations whose rows meet it,
-//! moved up by the band's top row. Band heights are multiples of
-//! `geom::STRIP`. The Agg rasterizer computes each band's cells from the
-//! whole edges (agg.rs), so the pixels do not depend on the band count.
+//! moved up by the band's top row. The Agg rasterizer computes each band's
+//! cells from the whole edges (agg.rs), and fades, hillshade and glyph
+//! bitmaps work row by row, so the pixels do not depend on the bands; the
+//! IDAT parts are those of `idat::encode` of the whole canvas.
 //!
 //! The buffer is straight RGBA throughout, as matplotlib's Agg (agg.rs). Fades
 //! and glyph bitmaps are blended over opaque pixels (the poster canvas is
 //! opaque from the first record on).
-
-use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 use thiserror::Error;
 
 use crate::agg::{Rasterizer, blend_span};
 use crate::geom::{Raster, STRIP, Shape};
+use crate::idat::{self, IdatError};
 use crate::prepare::{GlyphRun, HillshadeOp, Op, OpKind};
 use crate::scene::FadeRecord;
 
@@ -27,18 +31,8 @@ pub enum RenderError {
     /// matplotlib blends the hillshade only over opaque pixels (else it draws an image).
     #[error("hillshade over a pixel that is not opaque (row {0})")]
     HillshadeNotOpaque(u32),
-}
-
-/// What one band did.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct BandStats {
-    pub top: u32,
-    pub rows: u32,
-    /// Operations drawn (not culled).
-    pub ops: usize,
-    pub paths: Duration,
-    pub fades: Duration,
-    pub text: Duration,
+    #[error("cannot encode the image: {0}")]
+    Encode(#[from] IdatError),
 }
 
 /// Top row and row count of each band: `bands` bands of equal height, rounded up to a multiple of STRIP.
@@ -51,23 +45,97 @@ pub fn band_rows(height: u32, bands: u32) -> Vec<(u32, u32)> {
         .collect()
 }
 
-/// Render the operations (prepared for `raster`) into a new straight-alpha RGBA buffer.
-pub fn render(
+/// One row chunk of the PNG encoder and the bands that cut it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chunk {
+    pub top: u32,
+    pub rows: u32,
+    /// Top row (canvas) and row count of each band, in order; together the chunk's rows.
+    pub bands: Vec<(u32, u32)>,
+}
+
+/// The chunks of a `width` x `height` canvas (`idat::chunk_rows` of
+/// `chunk_bytes`), each cut into enough bands that there are at least
+/// `bands` bands in all (one band per chunk when there are that many
+/// chunks): a small canvas of few chunks keeps its bands in parallel.
+#[must_use]
+pub fn chunks(width: u32, height: u32, chunk_bytes: usize, bands: u32) -> Vec<Chunk> {
+    let rows = idat::chunk_rows(width, height, chunk_bytes);
+    let count = u32::try_from(rows.len()).unwrap_or(u32::MAX).max(1);
+    let per_chunk = bands.div_ceil(count).max(1);
+    rows.into_iter()
+        .map(|(top, rows)| Chunk {
+            top,
+            rows,
+            bands: band_rows(rows, per_chunk)
+                .into_iter()
+                .map(|(t, r)| (top + t, r))
+                .collect(),
+        })
+        .collect()
+}
+
+/// The IDAT parts (as `idat::encode` of the whole canvas) of the chunks:
+/// each chunk's RGBA rows drawn by `draw(chunk index, band index, band
+/// pixels, (band top row, row count))` into a buffer of its own, its bands
+/// in parallel, then compressed at `level`. On the current thread pool.
+pub(crate) fn encode_chunks(
+    chunks: &[Chunk],
+    width: u32,
+    level: u32,
+    draw: impl Fn(usize, usize, &mut [u8], (u32, u32)) -> Result<(), RenderError> + Sync,
+) -> Result<Vec<Vec<u8>>, RenderError> {
+    let last = chunks.len().saturating_sub(1);
+    let segments = chunks
+        .par_iter()
+        .enumerate()
+        .map(|(index, chunk)| {
+            let mut pixels = vec![0_u8; width as usize * 4 * chunk.rows as usize];
+            band_slices(&mut pixels, width, &chunk.bands)
+                .into_par_iter()
+                .enumerate()
+                .try_for_each(|(band, (rows, at))| draw(index, band, rows, at))?;
+            Ok(idat::compress_rows(&pixels, width, level, index == last)?)
+        })
+        .collect::<Result<Vec<_>, RenderError>>()?;
+    Ok(idat::assemble(segments, level)?)
+}
+
+/// The IDAT parts of the operations (prepared for `raster`) drawn on a
+/// canvas `width` pixels wide cut into `chunks` (`chunks`), compressed at
+/// `level`, on the current thread pool: the parts of `idat::encode` of the
+/// whole canvas, with no whole canvas held.
+pub fn render_encoded(
+    ops: &[Op<'_>],
+    width: u32,
+    chunks: &[Chunk],
+    level: u32,
+    raster: Raster,
+) -> Result<Vec<Vec<u8>>, RenderError> {
+    encode_chunks(chunks, width, level, |_, _, band, (top, rows)| {
+        render_band(ops, band, width, top, rows, raster)
+    })
+}
+
+/// The whole straight-alpha RGBA canvas of the operations, in `bands` bands
+/// (the tests' reference: the PNG of `render_encoded` is that of these pixels).
+#[cfg(test)]
+pub(crate) fn render(
     ops: &[Op<'_>],
     width: u32,
     height: u32,
     bands: u32,
     raster: Raster,
-) -> Result<(Vec<u8>, Vec<BandStats>), RenderError> {
+) -> Result<Vec<u8>, RenderError> {
     let mut buf = vec![0_u8; width as usize * 4 * height as usize];
-    let stats = band_slices(&mut buf, width, &band_rows(height, bands))
+    band_slices(&mut buf, width, &band_rows(height, bands))
         .into_par_iter()
-        .map(|(band, (top, rows))| render_band(ops, band, width, top, rows, raster))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok((buf, stats))
+        .try_for_each(|(band, (top, rows))| render_band(ops, band, width, top, rows, raster))?;
+    Ok(buf)
 }
 
-/// The rows of each band (`band_rows`) in an RGBA buffer of `width` pixels per row.
+/// The rows of each band (top row, row count; in order, adjacent) in an RGBA
+/// buffer of `width` pixels per row that starts at the first band's top row.
 pub(crate) fn band_slices<'a>(
     buf: &'a mut [u8],
     width: u32,
@@ -91,30 +159,15 @@ fn render_band(
     top: u32,
     rows: u32,
     raster: Raster,
-) -> Result<BandStats, RenderError> {
-    let mut stats = BandStats {
-        top,
-        rows,
-        ..BandStats::default()
-    };
+) -> Result<(), RenderError> {
     if band.len() != width as usize * 4 * rows as usize {
         return Err(RenderError::BandBuffer);
     }
     let mut cells = Rasterizer::default();
     for op in ops {
-        let start = Instant::now();
-        let drawn = draw_op(&mut cells, band, width, top, rows, op, raster)?;
-        if drawn {
-            stats.ops += 1;
-            let spent = start.elapsed();
-            match (&op.kind, op.text) {
-                (_, true) => stats.text += spent,
-                (OpKind::Fade(_) | OpKind::Hillshade(_), _) => stats.fades += spent,
-                _ => stats.paths += spent,
-            }
-        }
+        draw_op(&mut cells, band, width, top, rows, op, raster)?;
     }
-    Ok(stats)
+    Ok(())
 }
 
 /// Draw one operation into the band (rows [top, top + rows) of the canvas).
@@ -412,9 +465,7 @@ mod tests {
     fn render_bytes(data: &[u8], bands: u32) -> Vec<u8> {
         let scene = parse(data).unwrap();
         let ops = prepare(&scene, Raster::Agg).unwrap();
-        render(&ops, scene.width, scene.height, bands, Raster::Agg)
-            .unwrap()
-            .0
+        render(&ops, scene.width, scene.height, bands, Raster::Agg).unwrap()
     }
 
     #[test]
@@ -514,5 +565,73 @@ mod tests {
         assert_eq!(buf[8..12], [0, 0, 0, 255]);
         // The band of row 1 has no glyph rows.
         assert!(!blit_glyphs(&mut buf[16..], 4, 1, 1, &run));
+    }
+
+    #[test]
+    fn chunks_cut_into_bands_cover_the_canvas() {
+        // 200 px rows of 800 bytes: chunks of 7 rows (border rows not multiples of 16).
+        for (height, chunk_bytes, bands) in [
+            (256, 800 * 7, 1),
+            (256, 800 * 7, 100),
+            (256, 800 * 100, 16),
+            (256, CHUNK, 16),
+            (5, CHUNK, 64),
+            (1, CHUNK, 1),
+        ] {
+            let chunks = chunks(200, height, chunk_bytes, bands);
+            let grid = idat::chunk_rows(200, height, chunk_bytes);
+            assert_eq!(
+                chunks.iter().map(|c| (c.top, c.rows)).collect::<Vec<_>>(),
+                grid
+            );
+            let mut next = 0;
+            for chunk in &chunks {
+                assert_eq!(chunk.bands[0].0, chunk.top);
+                for &(top, rows) in &chunk.bands {
+                    assert_eq!(top, next);
+                    assert!(rows > 0);
+                    next += rows;
+                }
+                assert_eq!(next, chunk.top + chunk.rows);
+            }
+            assert_eq!(next, height);
+            // Band borders in a chunk are STRIP rows apart from the chunk's top.
+            for chunk in &chunks {
+                for &(top, _) in &chunk.bands {
+                    assert_eq!((top - chunk.top) % STRIP, 0);
+                }
+            }
+        }
+        // A canvas of few chunks keeps its bands: 2 chunks, 16 bands.
+        let few = chunks(200, 256, 800 * 128, 16);
+        assert_eq!(few.len(), 2);
+        assert_eq!(few.iter().map(|c| c.bands.len()).sum::<usize>(), 16);
+        assert!(chunks(200, 0, CHUNK, 16).is_empty());
+    }
+
+    const CHUNK: usize = idat::CHUNK_BYTES;
+
+    #[test]
+    fn encoded_chunks_are_the_png_of_the_whole_render() {
+        let data = scene_bytes();
+        let scene = parse(&data).unwrap();
+        let ops = prepare(&scene, Raster::Agg).unwrap();
+        let (width, height) = (scene.width, scene.height);
+        let whole = render(&ops, width, height, 1, Raster::Agg).unwrap();
+        // Chunks of 7, 16, 37 and 100 rows and one chunk; borders of chunks
+        // and of bands in them on rows that are not multiples of 16.
+        for chunk_bytes in [800 * 7, 800 * 16, 800 * 37, 800 * 100, CHUNK] {
+            let want = idat::encode_in_chunks(&whole, width, height, 1, 1, chunk_bytes).unwrap();
+            for bands in [1, 2, 3, 5, 16, 64] {
+                let chunks = chunks(width, height, chunk_bytes, bands);
+                let parts = render_encoded(&ops, width, &chunks, 1, Raster::Agg).unwrap();
+                assert!(parts == want, "chunk {chunk_bytes} B, {bands} bands");
+            }
+        }
+        // No chunk (no rows): an error, no panic.
+        assert!(matches!(
+            render_encoded(&ops, width, &[], 1, Raster::Agg),
+            Err(RenderError::Encode(IdatError::Empty { .. }))
+        ));
     }
 }

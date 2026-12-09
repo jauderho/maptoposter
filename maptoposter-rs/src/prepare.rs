@@ -43,11 +43,10 @@ pub struct HillshadeOp<'a> {
     pub y0: u32,
 }
 
-/// One drawing operation; `text` marks the operations of TEXT records (timing).
+/// One drawing operation.
 #[derive(Debug)]
 pub struct Op<'a> {
     pub kind: OpKind<'a>,
-    pub text: bool,
 }
 
 /// The operations of all records, in draw order, with geometry for `raster`.
@@ -90,7 +89,6 @@ pub fn path_ops<'b>(p: &PathRecord<'_>, width: u32, height: u32, raster: Raster)
         .flatten()
         .map(|shape| Op {
             kind: OpKind::Fill(shape),
-            text: false,
         })
         .collect()
 }
@@ -123,7 +121,6 @@ fn record_ops<'a>([w, h]: [u32; 2], record: &'a Record<'a>, raster: Raster) -> R
         Record::Path(p) => ops = path_ops(p, w, h, raster),
         Record::Fade(f) => ops.push(Op {
             kind: OpKind::Fade(f),
-            text: false,
         }),
         Record::Hillshade(hs) => ops.push(Op {
             kind: OpKind::Hillshade(HillshadeOp {
@@ -131,7 +128,6 @@ fn record_ops<'a>([w, h]: [u32; 2], record: &'a Record<'a>, raster: Raster) -> R
                 x0: u32::try_from(hs.x0).context("hillshade x0")?,
                 y0: u32::try_from(hs.y0).context("hillshade y0")?,
             }),
-            text: false,
         }),
         Record::Text(t) => ops.push(Op {
             kind: OpKind::Glyphs(GlyphRun {
@@ -139,7 +135,6 @@ fn record_ops<'a>([w, h]: [u32; 2], record: &'a Record<'a>, raster: Raster) -> R
                 color: color8(t.color),
                 clip: clip_box(t.clip, w, h, ClipKind::Pixels),
             }),
-            text: true,
         }),
     }
     Ok(ops)

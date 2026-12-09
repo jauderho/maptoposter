@@ -14,15 +14,16 @@ use mtp_render::poster::{self, PosterError, PosterOptions, SharedMap};
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 
-/// Bands per render thread of `render_poster_png`: more bands than threads
-/// spread the uneven rows (text and fades at the bottom) over the threads.
+/// Bands per render thread of `render_poster_png` at least: more bands than
+/// threads spread the uneven rows (text and fades at the bottom) over the
+/// threads.
 const BANDS_PER_THREAD: u32 = 4;
 /// Bands of `render_poster_png` at least, also on one thread: a band holds
-/// the Agg cells of one path at a time, for its rows only. Measured on an
-/// Apple M2, one thread (--all-themes): the render of the Boston poster
-/// (-d 8000) peaks at 132 MiB of heap with 1 band and 77 MiB with 16 (the
-/// RGBA canvas is 67 MiB), Tokyo (-d 18000) at 198 and 96 MiB; the time is
-/// the same or less. More bands than 16 save little.
+/// the Agg cells of one path at a time, for its rows only. The canvas is
+/// rendered and compressed in the PNG encoder's row chunks of 2 MiB of RGBA
+/// (mtp_render::render::chunks), one band per chunk at least; these counts
+/// matter for a canvas of fewer chunks (a low dpi), whose chunks are cut
+/// into more bands. A 12x16 in poster at 300 dpi has 34 chunks.
 const MIN_BANDS: u32 = 16;
 
 /// ValueError for a bad argument, RuntimeError for a failure in the encoder.
@@ -153,12 +154,14 @@ mod maptoposter_native {
     /// places between the map layers (the layout's extras_at; after the map
     /// without it), drawn as matplotlib's Agg draws them. The PNG has the chunks of maptoposter.render.png: IHDR, a tEXt
     /// "Software" chunk with the Latin-1 bytes software (None: no chunk),
-    /// pHYs at the layout dpi, IDAT, IEND. The map is rendered on threads
-    /// threads and the PNG compressed on png_threads threads; the bytes do
-    /// not depend on either. The GIL is released while it works. Raises
-    /// ValueError for an invalid layout, bundle, extras or thread count,
-    /// OSError when a file cannot be read or written, RuntimeError for a
-    /// failure in the renderer (a panic included).
+    /// pHYs at the layout dpi, IDAT, IEND. The poster is rendered and
+    /// compressed in row chunks of about 2 MiB of RGBA (never the whole
+    /// canvas at once) on one pool of max(threads, png_threads) threads; the
+    /// bytes do not depend on either. out_path is not created when the render
+    /// fails. The GIL is released while it works. Raises ValueError for an
+    /// invalid layout, bundle, extras or thread count, OSError when a file
+    /// cannot be read or written, RuntimeError for a failure in the renderer
+    /// (a panic included).
     #[pyfunction]
     #[expect(
         clippy::too_many_arguments,

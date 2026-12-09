@@ -1,9 +1,10 @@
 //! A whole poster PNG: the map paths built from a prepared bundle and a
 //! layout (LAYOUT.md, map.rs) and the extra records (the --topo hillshade
 //! and contours, fades, text and other paths, a scene in the FORMAT.md
-//! layout) at their places between the map layers, rendered with Agg
-//! in bands and written with the chunks of maptoposter/render/png.py. The
-//! Python extension in native/ calls `render_png` for maptoposter's PNG posters.
+//! layout) at their places between the map layers, rendered with Agg and
+//! compressed chunk by chunk (render.rs: no full RGBA canvas is held) and
+//! written with the chunks of maptoposter/render/png.py. The Python
+//! extension in native/ calls `render_png_file` for maptoposter's PNG posters.
 
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -13,6 +14,7 @@ use thiserror::Error;
 use crate::bundle::{Bundle, BundleError};
 use crate::coverage::MapCoverage;
 use crate::geom::Raster;
+use crate::idat::CHUNK_BYTES;
 use crate::layout::{Layout, LayoutError};
 use crate::map::{self, MapError};
 use crate::png::{self, PngError};
@@ -25,11 +27,13 @@ use crate::scene::{self, Scene};
 pub struct PosterOptions<'a> {
     /// The text of the PNG tEXt "Software" chunk (Latin-1 bytes), or None for no chunk.
     pub software: Option<&'a [u8]>,
-    /// Threads that build, prepare and render the map.
+    /// Threads that build, prepare, render and compress the poster: one pool
+    /// of the larger of `threads` and `png_threads` (the bytes do not depend on either).
     pub threads: usize,
-    /// Threads of the PNG encoder (the output does not depend on it).
+    /// See `threads`.
     pub png_threads: usize,
-    /// Horizontal bands rendered in parallel (the pixels do not depend on it).
+    /// Horizontal bands rendered in parallel at least (`render::chunks`; the
+    /// pixels do not depend on it).
     pub bands: u32,
 }
 
@@ -124,19 +128,23 @@ fn parse_extras<'a>(layout: &Layout, extras: &'a [u8]) -> Result<Scene<'a>, Post
     Ok(scene)
 }
 
-/// The straight-alpha RGBA pixels of the poster: map and extra records.
-fn render_rgba(
-    bundle: &Bundle,
+/// The IDAT parts of the poster (map and extra records) from the bundle
+/// file, in at least `bands` bands and chunks of `chunk_bytes`, on the
+/// current thread pool.
+fn render_parts(
+    bundle_path: &Path,
     layout: &Layout,
     extras: &[u8],
     bands: u32,
-) -> Result<Vec<u8>, PosterError> {
+    chunk_bytes: usize,
+) -> Result<Vec<Vec<u8>>, PosterError> {
+    let bundle = Bundle::open(bundle_path)?;
     let scene = parse_extras(layout, extras)?;
     let at = extras_at(layout, scene.records.len())?;
     let (width, height) = (layout.width, layout.height);
     // Each map path is prepared in the job that cleans it: the cleaned paths
     // (one per road edge with --road-render separate) are not all kept.
-    let paths = map::build_each(bundle, layout, |path| {
+    let paths = map::build_each(&bundle, layout, |path| {
         (
             path.layer,
             prepare::path_ops(&path.record(), width, height, Raster::Agg),
@@ -145,25 +153,14 @@ fn render_rgba(
     let extra_ops = prepare::prepare_each(&scene.records, width, height, Raster::Agg)
         .map_err(PosterError::Prepare)?;
     let ops = draw_order(paths, extra_ops, at);
-    let (rgba, _) = render::render(&ops, width, height, bands, Raster::Agg)?;
-    Ok(rgba)
-}
-
-/// Render the poster of `bundle_path` (a prepared bundle file), `layout_json`
-/// (LAYOUT.md) and `extras` (a FORMAT.md scene of the records after the map,
-/// for the same canvas) and write it to `out` as a PNG.
-pub fn render_png(
-    bundle_path: &Path,
-    layout_json: &str,
-    extras: &[u8],
-    options: &PosterOptions<'_>,
-    out: &mut impl Write,
-) -> Result<(), PosterError> {
-    check_options(options)?;
-    let layout = Layout::parse(layout_json)?;
-    let pool = thread_pool(options.threads)?;
-    let rgba = pool.install(|| render_from_bundle(bundle_path, &layout, extras, options.bands))?;
-    write_png(&rgba, &layout, options, out)
+    let chunks = render::chunks(width, height, chunk_bytes, bands);
+    Ok(render::render_encoded(
+        &ops,
+        width,
+        &chunks,
+        png::COMPRESS_LEVEL,
+        Raster::Agg,
+    )?)
 }
 
 fn check_options(options: &PosterOptions<'_>) -> Result<(), PosterError> {
@@ -173,34 +170,27 @@ fn check_options(options: &PosterOptions<'_>) -> Result<(), PosterError> {
     Ok(())
 }
 
+/// The pool that renders and compresses a poster of `options`.
+fn poster_pool(options: &PosterOptions<'_>) -> Result<rayon::ThreadPool, PosterError> {
+    thread_pool(options.threads.max(options.png_threads))
+}
+
 fn thread_pool(threads: usize) -> Result<rayon::ThreadPool, PosterError> {
     Ok(rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
         .build()?)
 }
 
-/// `render_rgba` with the bundle file opened for the render only.
-fn render_from_bundle(
-    bundle_path: &Path,
-    layout: &Layout,
-    extras: &[u8],
-    bands: u32,
-) -> Result<Vec<u8>, PosterError> {
-    let bundle = Bundle::open(bundle_path)?;
-    render_rgba(&bundle, layout, extras, bands)
-}
-
-/// Encode the RGBA pixels of the poster of `layout` and write the PNG to `out`.
-fn write_png(
-    rgba: &[u8],
+/// Write the PNG of the IDAT parts of the poster of `layout` to `out`.
+fn write_parts(
+    parts: &[Vec<u8>],
     layout: &Layout,
     options: &PosterOptions<'_>,
     out: &mut impl Write,
 ) -> Result<(), PosterError> {
-    let parts = png::encode(rgba, layout.width, layout.height, options.png_threads)?;
     png::write(
         out,
-        &parts,
+        parts,
         layout.width,
         layout.height,
         layout.dpi,
@@ -209,7 +199,52 @@ fn write_png(
     Ok(())
 }
 
-/// `render_png` into the file `out_path` (created or truncated).
+/// Create (or truncate) `out_path` and write the PNG of the parts to it.
+fn write_parts_file(
+    parts: &[Vec<u8>],
+    layout: &Layout,
+    options: &PosterOptions<'_>,
+    out_path: &Path,
+) -> Result<(), PosterError> {
+    let file = std::fs::File::create(out_path).map_err(PngError::Io)?;
+    let mut writer = BufWriter::new(file);
+    write_parts(parts, layout, options, &mut writer)?;
+    writer.flush().map_err(PngError::Io)?;
+    Ok(())
+}
+
+/// The layout and the IDAT parts of the poster of `render_png`, in chunks of `chunk_bytes`.
+fn poster_parts(
+    bundle_path: &Path,
+    layout_json: &str,
+    extras: &[u8],
+    options: &PosterOptions<'_>,
+    chunk_bytes: usize,
+) -> Result<(Layout, Vec<Vec<u8>>), PosterError> {
+    check_options(options)?;
+    let layout = Layout::parse(layout_json)?;
+    let parts = poster_pool(options)?
+        .install(|| render_parts(bundle_path, &layout, extras, options.bands, chunk_bytes))?;
+    Ok((layout, parts))
+}
+
+/// Render the poster of `bundle_path` (a prepared bundle file), `layout_json`
+/// (LAYOUT.md) and `extras` (a FORMAT.md scene of the records after the map,
+/// for the same canvas) and write it to `out` as a PNG. Nothing is written
+/// on an error before the PNG is complete in memory (only its compressed data).
+pub fn render_png(
+    bundle_path: &Path,
+    layout_json: &str,
+    extras: &[u8],
+    options: &PosterOptions<'_>,
+    out: &mut impl Write,
+) -> Result<(), PosterError> {
+    let (layout, parts) = poster_parts(bundle_path, layout_json, extras, options, CHUNK_BYTES)?;
+    write_parts(&parts, &layout, options, out)
+}
+
+/// `render_png` into the file `out_path` (created or truncated). The file is
+/// not created on a render error.
 pub fn render_png_file(
     bundle_path: &Path,
     layout_json: &str,
@@ -217,17 +252,8 @@ pub fn render_png_file(
     options: &PosterOptions<'_>,
     out_path: &Path,
 ) -> Result<(), PosterError> {
-    let mut out = Vec::new();
-    render_png(bundle_path, layout_json, extras, options, &mut out)?;
-    write_file(&out, out_path)
-}
-
-fn write_file(bytes: &[u8], out_path: &Path) -> Result<(), PosterError> {
-    let file = std::fs::File::create(out_path).map_err(PngError::Io)?;
-    let mut writer = BufWriter::new(file);
-    writer.write_all(bytes).map_err(PngError::Io)?;
-    writer.flush().map_err(PngError::Io)?;
-    Ok(())
+    let (layout, parts) = poster_parts(bundle_path, layout_json, extras, options, CHUNK_BYTES)?;
+    write_parts_file(&parts, &layout, options, out_path)
 }
 
 /// The map of a bundle and layout prepared once for several posters that
@@ -239,27 +265,43 @@ fn write_file(bytes: &[u8], out_path: &Path) -> Result<(), PosterError> {
 pub struct SharedMap {
     bundle_path: PathBuf,
     coverage: MapCoverage,
+    /// The bands of the coverage (and of a poster rendered from the bundle file).
+    bands: u32,
+    chunk_bytes: usize,
 }
 
 impl SharedMap {
     /// The coverage of the map of `layout_json` from the bundle file, on
-    /// `threads` threads, in `bands` bands.
+    /// `threads` threads, in at least `bands` bands.
     pub fn build(
         bundle_path: &Path,
         layout_json: &str,
         threads: usize,
         bands: u32,
     ) -> Result<Self, PosterError> {
+        Self::build_in(bundle_path, layout_json, threads, bands, CHUNK_BYTES)
+    }
+
+    /// `build` with chunks of `chunk_bytes`.
+    fn build_in(
+        bundle_path: &Path,
+        layout_json: &str,
+        threads: usize,
+        bands: u32,
+        chunk_bytes: usize,
+    ) -> Result<Self, PosterError> {
         if threads == 0 || bands == 0 {
             return Err(PosterError::Threads);
         }
         let layout = Layout::parse(layout_json)?;
         let bundle = Bundle::open(bundle_path)?;
-        let coverage =
-            thread_pool(threads)?.install(|| MapCoverage::build(&bundle, &layout, bands))?;
+        let coverage = thread_pool(threads)?
+            .install(|| MapCoverage::build(&bundle, &layout, chunk_bytes, bands))?;
         Ok(Self {
             bundle_path: bundle_path.to_owned(),
             coverage,
+            bands,
+            chunk_bytes,
         })
     }
 
@@ -272,14 +314,12 @@ impl SharedMap {
         options: &PosterOptions<'_>,
         out: &mut impl Write,
     ) -> Result<(), PosterError> {
-        check_options(options)?;
-        let layout = Layout::parse(layout_json)?;
-        let pool = thread_pool(options.threads)?;
-        let rgba = pool.install(|| self.render_rgba(&layout, extras, options.bands))?;
-        write_png(&rgba, &layout, options, out)
+        let (layout, parts) = self.poster_parts(layout_json, extras, options)?;
+        write_parts(&parts, &layout, options, out)
     }
 
-    /// `render_png` into the file `out_path` (created or truncated).
+    /// `render_png` into the file `out_path` (created or truncated). The
+    /// file is not created on a render error.
     pub fn render_png_file(
         &self,
         layout_json: &str,
@@ -287,19 +327,36 @@ impl SharedMap {
         options: &PosterOptions<'_>,
         out_path: &Path,
     ) -> Result<(), PosterError> {
-        let mut out = Vec::new();
-        self.render_png(layout_json, extras, options, &mut out)?;
-        write_file(&out, out_path)
+        let (layout, parts) = self.poster_parts(layout_json, extras, options)?;
+        write_parts_file(&parts, &layout, options, out_path)
     }
 
-    fn render_rgba(
+    fn poster_parts(
         &self,
-        layout: &Layout,
+        layout_json: &str,
         extras: &[u8],
-        bands: u32,
-    ) -> Result<Vec<u8>, PosterError> {
+        options: &PosterOptions<'_>,
+    ) -> Result<(Layout, Vec<Vec<u8>>), PosterError> {
+        check_options(options)?;
+        let layout = Layout::parse(layout_json)?;
+        let parts = poster_pool(options)?.install(|| self.render_parts(&layout, extras))?;
+        Ok((layout, parts))
+    }
+
+    /// The IDAT parts of a poster of this map; from the bundle file if the
+    /// layout has other map geometry.
+    fn render_parts(&self, layout: &Layout, extras: &[u8]) -> Result<Vec<Vec<u8>>, PosterError> {
+        let from_bundle = || {
+            render_parts(
+                &self.bundle_path,
+                layout,
+                extras,
+                self.bands,
+                self.chunk_bytes,
+            )
+        };
         if !self.coverage.matches(layout) {
-            return render_from_bundle(&self.bundle_path, layout, extras, bands);
+            return from_bundle();
         }
         let scene = parse_extras(layout, extras)?;
         let at = extras_at(layout, scene.records.len())?;
@@ -311,9 +368,12 @@ impl SharedMap {
             .zip(at)
             .flat_map(|(ops, at)| ops.into_iter().map(move |op| (at, op)))
             .collect();
-        match self.coverage.render(layout, &ops) {
-            Some(rgba) => Ok(rgba?),
-            None => render_from_bundle(&self.bundle_path, layout, extras, bands),
+        match self
+            .coverage
+            .render_encoded(layout, &ops, png::COMPRESS_LEVEL)
+        {
+            Some(parts) => Ok(parts?),
+            None => from_bundle(),
         }
     }
 }
@@ -869,6 +929,88 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(error, PosterError::Png(PngError::Io(_))));
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    /// The whole RGBA canvas of the poster of `layout` and `extras` (the
+    /// tests' reference): map paths and extra records in draw order, one band.
+    fn whole_canvas(layout: &str, extras: &[u8]) -> (Vec<u8>, u32, u32) {
+        let layout = Layout::parse(layout).expect("layout");
+        let bundle = Bundle::open(&fixture()).expect("bundle");
+        let scene = parse_extras(&layout, extras).expect("extras");
+        let at = extras_at(&layout, scene.records.len()).expect("at");
+        let (width, height) = (layout.width, layout.height);
+        let paths = map::build_each(&bundle, &layout, |path| {
+            (
+                path.layer,
+                prepare::path_ops(&path.record(), width, height, Raster::Agg),
+            )
+        })
+        .expect("paths");
+        let extra_ops =
+            prepare::prepare_each(&scene.records, width, height, Raster::Agg).expect("ops");
+        let ops = draw_order(paths, extra_ops, at);
+        let rgba = render::render(&ops, width, height, 1, Raster::Agg).expect("render");
+        (rgba, width, height)
+    }
+
+    #[test]
+    fn parts_are_the_encoded_whole_canvas_for_any_chunks_and_bands() {
+        let extras = extras(100, 100);
+        // 100 px rows of 400 bytes: chunks of 7, 13 and 100 rows.
+        for layout in [
+            layout_json(),
+            layout_at("[1, 2, 2]"),
+            separate_layout_json(),
+        ] {
+            let (rgba, width, height) = whole_canvas(&layout, &extras);
+            for chunk_bytes in [400 * 7, 400 * 13 + 5, CHUNK_BYTES] {
+                let want = crate::idat::encode_in_chunks(
+                    &rgba,
+                    width,
+                    height,
+                    png::COMPRESS_LEVEL,
+                    1,
+                    chunk_bytes,
+                )
+                .expect("encode");
+                for (threads, bands) in [(1, 1), (2, 3), (4, 16), (3, 64)] {
+                    let options = options(threads, bands);
+                    let (_, parts) =
+                        poster_parts(&fixture(), &layout, &extras, &options, chunk_bytes)
+                            .expect("parts");
+                    assert!(parts == want, "chunk {chunk_bytes} B, {bands} bands");
+                    let map = SharedMap::build_in(&fixture(), &layout, threads, bands, chunk_bytes)
+                        .expect("shared map");
+                    let (_, shared) = map
+                        .poster_parts(&layout, &extras, &options)
+                        .expect("shared");
+                    assert!(
+                        shared == want,
+                        "shared, chunk {chunk_bytes} B, {bands} bands"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_is_written_on_an_error() {
+        let dir = std::env::temp_dir().join(format!("mtp-poster-error-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("p.png");
+        // A hillshade before the background (a render error), and a bad layout.
+        let hillshade = hillshade_extras([1, 2, 3]);
+        for (layout, extras) in [(layout_at("[0]"), &hillshade), ("{".to_owned(), &hillshade)] {
+            assert!(render_png_file(&fixture(), &layout, extras, &options(2, 4), &path).is_err());
+            assert!(!path.exists());
+            let map = shared(&layout_at("[1]"), 2, 4);
+            assert!(
+                map.render_png_file(&layout, extras, &options(2, 4), &path)
+                    .is_err()
+            );
+            assert!(!path.exists());
+        }
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 }

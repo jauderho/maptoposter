@@ -72,7 +72,10 @@ if TYPE_CHECKING:
 # them efficiency cores), Tokyo -d 18000, warm capture cache, 7 rounds:
 # 8 renders of 1 thread and 1 PNG thread take 0.80 s wall and 1042 MiB peak
 # RSS, 8 of 1 and 4 PNG threads 0.73 s and 1068 MiB, 4 of 2 and 4 PNG
-# threads 0.70 s and 708 MiB. The pixels do not depend on it.
+# threads 0.70 s and 708 MiB. The pixels do not depend on it. The native
+# renderer now renders and compresses a poster chunk by chunk on one pool of
+# the larger of the two counts (4 threads), with no full RGBA canvas: the
+# same Tokyo run peaks at about 300 MiB RSS.
 NATIVE_THREADS_PER_POSTER = 2
 NATIVE_PNG_THREADS_PER_POSTER = 4
 

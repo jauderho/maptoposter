@@ -28,9 +28,10 @@ def render_poster_png(
     Agg draws them. The PNG has the chunks
     of maptoposter.render.png: IHDR, a tEXt "Software" chunk with the Latin-1
     bytes software (None: no chunk), pHYs at the layout dpi, IDAT, IEND. The
-    map is rendered on threads threads and the PNG compressed on png_threads
-    threads; the bytes do not depend on either. The GIL is released while it
-    works. Raises ValueError for an invalid layout, bundle, extras or thread
+    poster is rendered and compressed in row chunks of about 2 MiB of RGBA
+    (never the whole canvas at once) on one pool of max(threads, png_threads)
+    threads; the bytes do not depend on either. out_path is not created when
+    the render fails. The GIL is released while it works. Raises ValueError for an invalid layout, bundle, extras or thread
     count, OSError when a file cannot be read or written, RuntimeError for a
     failure in the renderer (a panic included).
     """

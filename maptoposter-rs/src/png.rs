@@ -1,13 +1,11 @@
 //! PNG file: 8-bit RGB, an optional tEXt "Software" chunk, pHYs at the dpi,
-//! the IDAT parts of `idat::encode` (the encoder that the Python extension in
-//! native/ also uses), IEND. The chunks are those of
+//! the IDAT parts (of `render::render_encoded`, or of `idat::encode`, the
+//! encoder that the Python extension in native/ also uses), IEND. The chunks are those of
 //! maptoposter/render/png.py, in the same order.
 
 use std::io::Write;
 
 use thiserror::Error;
-
-use crate::idat::{self, IdatError};
 
 /// zlib level of the poster PNGs (maptoposter.render.png PNG_COMPRESS_LEVEL).
 pub const COMPRESS_LEVEL: u32 = 1;
@@ -16,10 +14,6 @@ const SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 
 #[derive(Debug, Error)]
 pub enum PngError {
-    #[error("cannot encode the image: {0}")]
-    Input(IdatError),
-    #[error("PNG encoder failed: {0}")]
-    Encoder(IdatError),
     #[error("PNG chunk of {0} bytes is too large")]
     ChunkTooLarge(usize),
     #[error("cannot write the PNG file: {0}")]
@@ -34,34 +28,6 @@ fn chunk(out: &mut impl Write, kind: &[u8; 4], data: &[u8]) -> Result<(), PngErr
     let crc = zlib_rs::crc32::crc32(zlib_rs::crc32::crc32(0, kind), data);
     out.write_all(&crc.to_be_bytes())?;
     Ok(())
-}
-
-/// The IDAT parts (compressed RGB scanlines) of an RGBA buffer; alpha is dropped.
-pub fn encode(
-    rgba: &[u8],
-    width: u32,
-    height: u32,
-    threads: usize,
-) -> Result<Vec<Vec<u8>>, PngError> {
-    idat::encode(rgba, width, height, COMPRESS_LEVEL, threads).map_err(|e| {
-        if e.is_invalid_input() {
-            PngError::Input(e)
-        } else {
-            PngError::Encoder(e)
-        }
-    })
-}
-
-/// The PNG file bytes around the IDAT parts.
-pub fn file_bytes(
-    parts: &[Vec<u8>],
-    width: u32,
-    height: u32,
-    dpi: f64,
-) -> Result<Vec<u8>, PngError> {
-    let mut out = Vec::with_capacity(parts.iter().map(|p| p.len() + 12).sum::<usize>() + 64);
-    write(&mut out, parts, width, height, dpi, None)?;
-    Ok(out)
 }
 
 /// Write the PNG file around the IDAT parts. `software`: the text of a tEXt
@@ -105,8 +71,9 @@ mod tests {
     fn decodes_to_the_rgb_pixels() {
         let (w, h) = (7_u32, 5_u32);
         let rgba: Vec<u8> = (0..w * h * 4).map(|i| (i * 37 % 251) as u8).collect();
-        let parts = encode(&rgba, w, h, 2).unwrap();
-        let bytes = file_bytes(&parts, w, h, 300.0).unwrap();
+        let parts = crate::idat::encode(&rgba, w, h, COMPRESS_LEVEL, 2).unwrap();
+        let mut bytes = Vec::new();
+        write(&mut bytes, &parts, w, h, 300.0, None).unwrap();
         let decoder = ::png::Decoder::new(std::io::Cursor::new(bytes.as_slice()));
         let mut reader = decoder.read_info().unwrap();
         let info = reader.info();
