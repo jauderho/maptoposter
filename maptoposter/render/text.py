@@ -59,6 +59,11 @@ def is_latin_script(text: str) -> bool:
     return (latin_count / total_alpha) > 0.8
 
 
+def coordinates_text(lat: float, lon: float) -> str:
+    """The coordinates line: absolute degrees with the hemisphere letters (no minus sign)."""
+    return f"{abs(lat):.4f}° {'N' if lat >= 0 else 'S'} / {abs(lon):.4f}° {'E' if lon >= 0 else 'W'}"
+
+
 def _add_text_artists(
     ax: Axes,
     theme: Theme,
@@ -151,14 +156,7 @@ def _add_text_artists(
         gid=svg_gid("text-country", "Text: country"),
     )
 
-    lat, lon = point
-    coords = (
-        f"{lat:.4f}° N / {lon:.4f}° E"
-        if lat >= 0
-        else f"{abs(lat):.4f}° S / {lon:.4f}° E"
-    )
-    if lon < 0:
-        coords = coords.replace("E", "W")
+    coords = coordinates_text(*point)
 
     ax.text(
         0.5,
