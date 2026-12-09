@@ -13,6 +13,8 @@ import multiprocessing
 import random
 import socket
 import struct
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -1664,6 +1666,70 @@ def test_code_digest_changes_with_a_source_byte(tmp_path: Path) -> None:
     poster_source.write_bytes(poster_source.read_bytes().replace(b"LAYOUT_VERSION = 3", b"LAYOUT_VERSION = 4"))
     assert capture_cache._code_digest(copy) != before
     capture_cache._code_digest.cache_clear()
+
+
+def _rglob_code_digest(package: Path) -> bytes:
+    """The code digest as Path.rglob gives the files: the reference of capture_cache._code_digest."""
+    h = hashlib.sha256()
+    for path in sorted(package.rglob("*.py"), key=lambda p: p.relative_to(package).as_posix()):
+        capture_cache._feed(h, (path.relative_to(package).as_posix(), path.read_bytes()))
+    return h.digest()
+
+
+def test_code_digest_covers_the_files_of_rglob(tmp_path: Path) -> None:
+    """Every *.py file at any depth (hidden ones too, not under a symlinked directory); a file added, removed or renamed is a new digest."""
+    package = Path(capture_cache.__file__).resolve().parent.parent
+    assert capture_cache._code_digest(package) == _rglob_code_digest(package)
+    copy = tmp_path / "pkg"
+    (copy / "a" / "b").mkdir(parents=True)
+    (copy / "x.py").write_bytes(b"x = 1\n")
+    (copy / "a" / "b" / "deep.py").write_bytes(b"deep = 1\n")
+    (copy / "a" / ".hidden.py").write_bytes(b"hidden = 1\n")
+    (copy / "a" / "data.txt").write_bytes(b"not code\n")
+    (copy / "a" / "b" / "link").symlink_to(copy / "a")
+    digests = []
+    for change in (None, "add", "remove", "rename"):
+        if change == "add":
+            (copy / "a" / "new.py").write_bytes(b"")
+        elif change == "remove":
+            (copy / "a" / "new.py").unlink()
+            (copy / "a" / "b" / "deep.py").unlink()
+        elif change == "rename":
+            (copy / "x.py").rename(copy / "y.py")
+        capture_cache._code_digest.cache_clear()
+        digest = capture_cache._code_digest(copy)
+        assert digest == _rglob_code_digest(copy), change
+        digests.append(digest)
+    capture_cache._code_digest.cache_clear()
+    assert len(set(digests)) == len(digests)
+
+
+def test_version_skips_missing_path_entries_and_keeps_the_path_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A distribution earlier on sys.path wins, as for importlib.metadata.version: a new version is a new runtime digest."""
+    capture_cache._runtime_digest.cache_clear()
+    before = capture_cache._runtime_digest()
+    site = tmp_path / "site"
+    (site / "matplotlib-0.0.1.dist-info").mkdir(parents=True)
+    (site / "matplotlib-0.0.1.dist-info" / "METADATA").write_text("Metadata-Version: 2.1\nName: matplotlib\nVersion: 0.0.1\n\n")
+    monkeypatch.setattr(sys, "path", [str(tmp_path / "missing.zip"), str(site), *sys.path])
+    assert capture_cache._version("matplotlib") == importlib.metadata.version("matplotlib") == "0.0.1"
+    capture_cache._runtime_digest.cache_clear()
+    assert capture_cache._runtime_digest() != before
+    monkeypatch.undo()
+    capture_cache._runtime_digest.cache_clear()
+    assert capture_cache._runtime_digest() == before
+
+
+def test_version_does_not_import_zipfile() -> None:
+    """A sys.path entry that does not exist is not tried as a zip file (importlib.metadata would import zipfile)."""
+    code = (
+        "import sys; sys.path.insert(0, '/no-such-dir/python.zip'); from maptoposter.render import capture_cache; "
+        "assert capture_cache._version('numpy'); print('zipfile' in sys.modules)"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, timeout=60)
+    assert result.stdout.strip() == "False"
 
 
 def test_no_key_without_the_default_fonts_or_with_the_cache_off(

@@ -688,10 +688,12 @@ def test_warm_run_from_captures_imports_no_matplotlib(
     assert _posters(env) == first, "same bytes as matplotlib"
 
 
-# Modules a run from the capture cache does not use: the fetch modules and
-# the process pool (multiprocessing).
+# Modules a run from the capture cache does not use: the fetch modules, the
+# process pool (multiprocessing) and zipfile (importlib.metadata on a sys.path
+# entry that does not exist).
 CAPTURE_RUN_UNUSED_MODULES = frozenset({
     "maptoposter.fetch.overpass", "maptoposter.fetch.postpass", "concurrent.futures.process", "multiprocessing",
+    "zipfile",
 })
 
 
@@ -711,7 +713,8 @@ def test_warm_run_from_captures_imports_no_unused_module(
     out, modules = _warm_subprocess(env, *args)
 
     assert "matplotlib" not in modules, "a run from the capture cache"
-    assert sorted(modules & CAPTURE_RUN_UNUSED_MODULES) == []
+    # tqdm (the --all-themes progress bar) reads its version with importlib.metadata, which imports zipfile.
+    assert sorted(modules & CAPTURE_RUN_UNUSED_MODULES - ({"zipfile"} if all_themes else set())) == []
     assert out.count("✓ Done! Poster saved as") == len(first)
     assert _posters(env) == first
 
