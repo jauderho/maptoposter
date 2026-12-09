@@ -31,9 +31,8 @@ from maptoposter import layers as layers_lib
 from maptoposter import themes as theme_lib
 from maptoposter.fetch import ocean
 from maptoposter.options import RenderOptions
-from maptoposter.render import bands, fades, poster, roads
+from maptoposter.render import bands, fades, poster, roads, text_content
 from maptoposter.render import png as render_png
-from maptoposter.render import text as render_text
 
 ROAD_CLASSES = ("motorway", "primary", "secondary", "tertiary", "residential", "default")
 THEME_KEYS = ("bg", "text", "gradient_color", "water", "parks", *(f"road_{c}" for c in ROAD_CLASSES))
@@ -49,20 +48,54 @@ PINNED_REPO_LAYERS_HASH = "a1409fc7"
 
 @pytest.mark.parametrize("text", ["", "Paris", "São Paulo", "12345", "!!! 42 ???"])
 def test_is_latin_script_true(text: str) -> None:
-    assert render_text.is_latin_script(text) is True
+    assert text_content.is_latin_script(text) is True
 
 
 @pytest.mark.parametrize("text", ["東京", "กรุงเทพมหานคร", "القاهرة"])
 def test_is_latin_script_false_for_non_latin(text: str) -> None:
-    assert render_text.is_latin_script(text) is False
+    assert text_content.is_latin_script(text) is False
 
 
 def test_is_latin_script_ratio_exactly_080_is_false() -> None:
-    assert render_text.is_latin_script("abcd東") is False
+    assert text_content.is_latin_script("abcd東") is False
 
 
 def test_is_latin_script_ratio_090_is_true() -> None:
-    assert render_text.is_latin_script("abcdefghi東") is True
+    assert text_content.is_latin_script("abcdefghi東") is True
+
+
+# --- text_content: the poster strings and font sizes ---
+
+
+@pytest.mark.parametrize(("city", "expected"), [("Qx", "Q  X"), ("Ñu 7", "Ñ  U     7"), ("架空市", "架空市"), ("", "")])
+def test_city_text_spaces_latin_names_only(city: str, expected: str) -> None:
+    assert text_content.city_text(city) == expected
+
+
+@pytest.mark.parametrize(
+    ("city", "scale", "expected"),
+    [("Exampleton", 1.0, 60.0), ("Exampletown", 1.0, 60 * 10 / 11), ("x" * 100, 1.0, 10.0), ("Qx", 0.5, 30.0)],
+)
+def test_city_font_size_shrinks_long_names_to_a_floor(city: str, scale: float, expected: float) -> None:
+    assert text_content.city_font_size(city, scale) == expected
+
+
+@pytest.mark.parametrize(
+    ("point", "expected"),
+    [
+        ((12.5, 3.25), "12.5000° N / 3.2500° E"),
+        ((-12.5, 3.25), "12.5000° S / 3.2500° E"),
+        ((12.5, -3.25), "12.5000° N / -3.2500° W"),
+        ((-0.00001, -0.00001), "0.0000° S / -0.0000° W"),
+    ],
+)
+def test_coordinates_text(point: tuple[float, float], expected: str) -> None:
+    assert text_content.coordinates_text(point) == expected
+
+
+def test_attribution_text_adds_the_elevation_credit() -> None:
+    assert text_content.attribution_text(None) == "© OpenStreetMap contributors"
+    assert text_content.attribution_text("Elevation X") == "© OpenStreetMap contributors · Elevation X"
 
 
 # --- _classify_highway ---
