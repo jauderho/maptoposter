@@ -758,6 +758,118 @@ def test_captures_missing_with_a_template_render_with_no_matplotlib(env: _Env, c
     assert _posters(env) == first, "same bytes as matplotlib"
 
 
+class _MapSpy:
+    """
+    Records the capture loads of cli._render_from_captures and the shared map starts in order (events), the maps
+    built (MapCoverage) and the renders with the shared map. fail_at: the index of the capture load that gives None.
+    """
+
+    def __init__(self, env: _Env, fail_at: int | None = None) -> None:
+        from maptoposter.render import capture_cache, capture_template
+        from maptoposter.render.native import native_module
+
+        self.events: list[str] = []
+        self.rendered: list[str] = []
+        self.built = 0
+        self.loads = 0
+        load_or_derive = capture_template.load_or_derive
+        later = capture_cache.shared_render_function_later
+        native = native_module()
+        assert native is not None
+        coverage_class = native.MapCoverage
+
+        def load(capture_key: str, bundle_path: str, theme: Any, options: Any, report: bool = True) -> Any:
+            if report:  # not the capture route (render.poster)
+                return load_or_derive(capture_key, bundle_path, theme, options, report)
+            self.events.append("capture")
+            self.loads += 1
+            if self.loads - 1 == fail_at:
+                return None
+            return load_or_derive(capture_key, bundle_path, theme, options, report)
+
+        def start(render_png: Any, map_bundle: str, map_layout: str, threads: int) -> Any:
+            self.events.append("map")
+            shared = later(render_png, map_bundle, map_layout, threads)
+
+            def render(*render_args: Any) -> None:
+                self.rendered.append(render_args[3])
+                shared(*render_args)
+
+            return render
+
+        def build(*build_args: Any) -> Any:
+            self.built += 1
+            return coverage_class(*build_args)
+
+        env.monkeypatch.setattr(capture_template, "load_or_derive", load)
+        env.monkeypatch.setattr(capture_cache, "shared_render_function_later", start)
+        env.monkeypatch.setattr(native, "MapCoverage", build)
+
+
+@needs_native
+@pytest.mark.usefixtures("fresh_memo")
+def test_all_themes_from_captures_start_the_shared_map_after_the_first_capture(
+    env: _Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """--all-themes from derived captures: the shared map starts after the first capture, before the others; built once, used by each render."""
+    env.cache_coordinates()
+    env.fake_osm()
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-W", "1", "-H", "1", "--all-themes")
+    assert env.run(*args) == 0
+    first = _posters(env)
+    for path in _captures(env):
+        path.unlink()
+    capsys.readouterr()
+    spy = _MapSpy(env)
+
+    assert env.run(*args) == 0
+
+    capsys.readouterr()
+    assert spy.events == ["capture", "map", *["capture"] * (len(first) - 1)]
+    assert spy.built == 1
+    assert len(spy.rendered) == len(first)
+    assert _posters(env) == first
+
+
+@needs_native
+@pytest.mark.usefixtures("fresh_memo")
+def test_all_themes_with_a_later_capture_missing_fall_back_after_the_shared_map_started(
+    env: _Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The second capture cannot be derived: no render from the captures, the stdout and posters of a run without the capture cache."""
+    from maptoposter import cli
+
+    env.cache_coordinates()
+    env.fake_osm()
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-W", "1", "-H", "1", "--all-themes")
+    assert env.run(*args) == 0
+    first = _posters(env)
+    capsys.readouterr()
+    env.monkeypatch.setenv("MAPTOPOSTER_CAPTURE_CACHE", "0")
+    assert env.run(*args) == 0
+    env.monkeypatch.delenv("MAPTOPOSTER_CAPTURE_CACHE")
+    assert _posters(env) == first
+    no_cache_out = capsys.readouterr().out
+    spy = _MapSpy(env, fail_at=1)
+    results: list[bool] = []
+    render_from_captures = cli._render_from_captures
+
+    def result_spy(*call_args: Any, **kwargs: Any) -> bool:
+        results.append(render_from_captures(*call_args, **kwargs))
+        return results[-1]
+
+    env.monkeypatch.setattr(cli, "_render_from_captures", result_spy)
+
+    assert env.run(*args) == 0
+
+    out = capsys.readouterr().out
+    assert results == [False]
+    assert spy.events == ["capture", "map", "capture"], "no capture loaded after the failed one"
+    assert spy.rendered == []
+    assert sorted(TIMESTAMP.sub("TS", out).splitlines()) == sorted(TIMESTAMP.sub("TS", no_cache_out).splitlines())
+    assert _posters(env) == first
+
+
 @needs_native
 @pytest.mark.parametrize("all_themes", [False, True], ids=["one-theme", "all-themes"])
 @pytest.mark.usefixtures("fresh_memo")

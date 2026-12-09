@@ -226,7 +226,7 @@ def render_all_themes(prepared_key: str, jobs: Sequence[ThemeJob], options: Rend
 
 def render_cached_themes(
     render_png: RenderPosterPng, bundle_path: str, jobs: Sequence[ThemeJob], posters: Sequence[CapturedPoster],
-    options: RenderOptions, fallback: Callable[[ThemeJob], None],
+    options: RenderOptions, fallback: Callable[[ThemeJob], None], *, map_shared: bool = False,
 ) -> Generator[str]:
     """
     Render the posters of jobs from their cached captures (posters, in job order); yields each output file when it is saved.
@@ -234,10 +234,12 @@ def render_cached_themes(
     The renders run on the render threads, as the native posters of
     render_all_themes, with no capture and no matplotlib import. A failed
     render logs the warning and calls fallback(job) on this thread to draw
-    that poster (NativeJob.finish).
+    that poster (NativeJob.finish). map_shared: render_png already computes
+    the shared map (the caller started shared_render_function_later); else
+    it is computed here, before the first render.
     """
     cpus = bands.thread_count()
-    if len(posters) > 1:
+    if len(posters) > 1 and not map_shared:
         render_png = shared_render_function(render_png, bundle_path, posters[0].layout_json, cpus)
     with _shut_down_after(
         ThreadPoolExecutor(max_workers=_render_workers(cpus), thread_name_prefix="maptoposter-render")

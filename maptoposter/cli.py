@@ -178,7 +178,7 @@ from maptoposter.fonts import load_fonts
 from maptoposter.layers import LayersConfig, _layers_config_hash, load_layers_config
 from maptoposter.log import configure_logging
 from maptoposter.options import RenderOptions
-from maptoposter.render import capture_cache, capture_template
+from maptoposter.render import bands, capture_cache, capture_template
 from maptoposter.render.native import render_threads
 from maptoposter.render.png import png_threads
 from maptoposter.road_classes import (
@@ -679,6 +679,7 @@ def _render_from_captures(
         return False
     themes: list[Theme] = []
     posters: list[CapturedPoster] = []
+    map_shared: bool = args.all_themes and len(themes_to_generate) > 1
     for theme_name in themes_to_generate:
         theme = read_theme_file(theme_name)
         key = None if theme is None else capture_cache.capture_key(bundle_path, theme, options)
@@ -687,6 +688,12 @@ def _render_from_captures(
         )
         if theme is None or poster is None:
             return False
+        if map_shared and not posters:
+            # The map of the first poster, computed once for all of them on a thread of its own while
+            # this thread loads or derives the other captures. Wasted work only if one of them fails.
+            render_png = capture_cache.shared_render_function_later(
+                render_png, bundle_path, poster.layout_json, bands.thread_count()
+            )
         themes.append(theme)
         posters.append(poster)
 
@@ -706,7 +713,8 @@ def _render_from_captures(
         for theme_name, theme in zip(themes_to_generate, themes, strict=True):
             log_loaded_theme(theme, theme_name)
             jobs.append(ThemeJob(theme, generate_output_filename(args.city, theme_name, args.format)))
-        for result_file in _progress(render_cached_themes(render_png, bundle_path, jobs, posters, options, fallback), len(jobs)):
+        results = render_cached_themes(render_png, bundle_path, jobs, posters, options, fallback, map_shared=map_shared)
+        for result_file in _progress(results, len(jobs)):
             logger.info("✓ Rendered %s", result_file)
     else:
         log_loaded_theme(themes[0], args.theme)
