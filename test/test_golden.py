@@ -51,6 +51,7 @@ from street_fixture import load_venice_overpass
 from maptoposter import config, prepare, road_classes
 from maptoposter import layers as layers_lib
 from maptoposter import themes as theme_lib
+from maptoposter.features import FeatureLayer
 from maptoposter.fetch import osm, street_network
 from maptoposter.options import RenderOptions
 from maptoposter.render import poster, roads
@@ -130,9 +131,9 @@ def test_venice_golden(
     def fake_streets(point: tuple[float, float], dist: float) -> osm.Streets:
         return streets
 
-    def fake_features(point: tuple[float, float], dist: float, tags: dict[str, Any], name: str) -> gpd.GeoDataFrame | None:
+    def fake_features(point: tuple[float, float], dist: float, tags: dict[str, Any], name: str) -> FeatureLayer | None:
         # Empty frame (no features) for layers with no fixture (forest, rail)
-        return features.get(name, gpd.GeoDataFrame(geometry=[], crs="EPSG:4326"))
+        return FeatureLayer.from_frame(features.get(name, gpd.GeoDataFrame(geometry=[], crs="EPSG:4326")))
 
     cache_dir = tmp_path / "cache"
     cache_dir.mkdir()

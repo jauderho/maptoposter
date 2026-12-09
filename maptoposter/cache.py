@@ -6,7 +6,9 @@ module names of entries written before the move into the maptoposter package
 (_PICKLE_MODULE_RENAMES), so old caches load with no rebuild.
 
 The prepared render bundle is not a pickle: maptoposter.bundle writes and reads
-it (BUNDLE_FORMAT.md) at _prepared_path(key), through _atomic_write.
+it (BUNDLE_FORMAT.md) at _prepared_path(key), through _atomic_write. Nor is a
+raw feature layer: maptoposter.features writes and reads it at
+_features_path(key); older versions cached it as a GeoDataFrame pickle.
 """
 
 import logging
@@ -30,6 +32,8 @@ class CacheError(Exception):
 PREPARED_CACHE_VERSION = "prepared_v5"
 # Bump whenever a street_network.StreetNetwork field changes.
 STREETS_CACHE_VERSION = "streets_v1"
+# Bump whenever the feature layer file format (maptoposter.features) changes.
+FEATURES_CACHE_VERSION = "features_v1"
 
 
 def _cache_path(key: str) -> str:
@@ -50,6 +54,12 @@ def _prepared_path(key: str) -> str:
     """Path of a prepared render bundle (maptoposter.bundle format, not a pickle) for a _prepared_key."""
     safe = key.replace(os.sep, "_")
     return str(Path(config.CACHE_DIR) / f"{safe}.mtpb")
+
+
+def _features_path(key: str) -> str:
+    """Path of a raw feature layer file (maptoposter.features format, not a pickle) for a _features_key."""
+    safe = key.replace(os.sep, "_")
+    return str(Path(config.CACHE_DIR) / f"{safe}.{FEATURES_CACHE_VERSION}.mtpf")
 
 
 def _coords_key(city: str, country: str) -> str:

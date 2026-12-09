@@ -155,6 +155,7 @@ from maptoposter.cache import (
     _cache_path,
     _coords_key,
     _features_key,
+    _features_path,
     _graph_key,
     _prepared_key,
     _prepared_path,
@@ -368,7 +369,10 @@ def _dry_run_report(
         logger.debug("Street network cache: %s", _cache_kind(cached_streets[0]) if cached_streets else "missing")
         raw = {"street network": "cached" if cached_streets else "missing"}
         for layer in [*layers_config["polygon_layers"], *layers_config["line_layers"]]:
-            raw[layer["name"]] = _cache_state(_features_key(point, compensated_dist, layer["tags"], layer["name"]))
+            # fetch_features reads the feature layer file, else a GeoDataFrame pickle of an older version.
+            features_key = _features_key(point, compensated_dist, layer["tags"], layer["name"])
+            cached_layer = Path(_features_path(features_key)).exists() or _cache_state(features_key) == "cached"
+            raw[layer["name"]] = "cached" if cached_layer else "missing"
         logger.info("Raw data: %s", ", ".join(f"{name} {state}" for name, state in raw.items()))
         if prepared_state == "cached":
             logger.info("Would load the prepared bundle; no fetch needed.")

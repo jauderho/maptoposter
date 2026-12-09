@@ -76,6 +76,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Warm load: Tokyo 12.0 → 2.9 ms, Boston 4.1 → 2.6 ms; files about 1-3% smaller
   - A truncated or invalid bundle file is a cache miss: a warning, then a rebuild that replaces it
   - Old `prepared_v4_*` bundles are not read. The next run builds `prepared_v5` from the cached raw data, with no download. You can delete `cache/prepared_v4_*.pkl`
+- **Raw feature layer cache `features_v1`** - each feature layer (water, parks, rail, ...) is cached as a flat, versioned file of its geometries (WKB) and CRS (`*.features_v1.mtpf`, format in `maptoposter/features.py`), not as a GeoDataFrame pickle. It is never unpickled
+  - A prepare from cached raw data imports neither geopandas nor pandas; the street CRS is found with shapely and pyproj only. Same bundle and same posters
+  - First poster from cached raw data (prepared bundle missing, noir): Tokyo (`-d 18000`) 1.21 → 1.02 s CPU, peak memory 579 → 481 MB; Boston (`-d 8000`) 0.87 → 0.73 s CPU, 409 → 361 MB
+  - Existing GeoDataFrame pickles are still read, with no download; the first run also writes them as `features_v1` files and keeps the pickles
+  - A truncated or invalid `features_v1` file is a cache miss: a warning, then the pickle or a new download
 - **Lint with ruff** - CI runs `ruff check` (its default rules) instead of flake8, and the `lint` group has ruff in place of flake8. The code is clean under ruff; each deliberate broad `except Exception` has a `noqa` with its reason
 - **Faster, smaller PNG output** - the PNG is encoded with zlib and no PNG row filter, not with Pillow's adaptive filter
   - Same pixels; files are about 35% smaller (Tokyo `-d 18000`, noir: 13.6 MB → 8.7 MB)

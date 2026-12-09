@@ -171,12 +171,12 @@ def main(argv: list[str] | None = None) -> int:
             import_wall, import_cpu = time.perf_counter() - w0, time.process_time() - c0
             log(v, f"import: wall={import_wall:.3f}s cpu={import_cpu:.3f}s")
             pickle_cache = importlib.import_module("maptoposter.cache")
+            osm = importlib.import_module("maptoposter.fetch.osm")
 
             def cached_only(pt: tuple[float, float], d: float, tags: dict[str, object], name: str) -> object:
-                # Same key as fetch_features; a miss means "no features", no network retry waits.
-                return pickle_cache.cache_get(f"{name}_{pt[0]}_{pt[1]}_{d}_{'_'.join(tags)}")
+                # Same key and cache reads as fetch_features; a miss means "no features", no network retry waits.
+                return osm._cached_features(f"{name}_{pt[0]}_{pt[1]}_{d}_{'_'.join(tags)}", name)
 
-            osm = importlib.import_module("maptoposter.fetch.osm")
             setattr(osm, "fetch_features", cached_only)  # noqa: B010 - a stub of another signature
             point = (args.lat, args.lon)
             layers = importlib.import_module("maptoposter.layers").load_layers_config()

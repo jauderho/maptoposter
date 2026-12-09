@@ -29,6 +29,7 @@ from maptoposter import cache as pickle_cache
 from maptoposter import cli, config, prepare, road_classes
 from maptoposter import layers as layers_lib
 from maptoposter import themes as theme_lib
+from maptoposter.features import FeatureLayer
 from maptoposter.fetch import ocean
 from maptoposter.options import RenderOptions
 from maptoposter.render import bands, fades, poster, roads
@@ -298,7 +299,7 @@ BOUNDARY_CRS = "EPSG:32633"
 
 def test_polygon_paths_use_passed_crs_near_utm_zone_boundary() -> None:
     gdf = gpd.GeoDataFrame(geometry=[box(11.985, 45.0, 11.995, 45.01)], crs="EPSG:4326")
-    paths = prepare._polygon_paths(gdf, BOUNDARY_CRS)
+    paths = prepare._polygon_paths(FeatureLayer.from_frame(gdf), BOUNDARY_CRS)
     expected = gdf.to_crs(BOUNDARY_CRS).geometry.iloc[0].normalize()
     assert paths is not None and len(paths) == 1
     assert np.array_equal(paths[0].vertices, np.asarray(expected.exterior.coords)[:, :2])
@@ -343,7 +344,7 @@ def test_polygon_paths_match_per_geometry_compound_paths() -> None:
         Polygon(_ring(12.0, 45.0, 0.01, 200)),
     ]
     gdf = gpd.GeoDataFrame(geometry=geometries, crs="EPSG:4326")
-    paths = prepare._polygon_paths(gdf, BOUNDARY_CRS)
+    paths = prepare._polygon_paths(FeatureLayer.from_frame(gdf), BOUNDARY_CRS)
     expected = _polygon_paths_per_geometry(gdf, BOUNDARY_CRS)
     assert paths is not None and len(paths) == len(expected) == 8
     for got, want in zip(paths, expected, strict=True):
@@ -361,12 +362,12 @@ def test_polygon_paths_match_per_geometry_compound_paths() -> None:
 @pytest.mark.parametrize("geometries", [[None], [Polygon()], [LineString([(11.985, 45.0), (11.995, 45.01)])]])
 def test_polygon_paths_none_without_polygons(geometries: list[object]) -> None:
     gdf = gpd.GeoDataFrame(geometry=geometries, crs="EPSG:4326")
-    assert prepare._polygon_paths(gdf, BOUNDARY_CRS) is None
+    assert prepare._polygon_paths(FeatureLayer.from_frame(gdf), BOUNDARY_CRS) is None
 
 
 def test_line_segments_use_passed_crs_near_utm_zone_boundary() -> None:
     gdf = gpd.GeoDataFrame(geometry=[LineString([(11.985, 45.0), (11.995, 45.01)])], crs="EPSG:4326")
-    segments = prepare._line_segments(gdf, BOUNDARY_CRS)
+    segments = prepare._line_segments(FeatureLayer.from_frame(gdf), BOUNDARY_CRS)
     expected = gdf.to_crs(BOUNDARY_CRS).geometry.iloc[0]
     assert segments is not None and len(segments) == 1
     assert np.array_equal(segments[0], np.asarray(expected.coords)[:, :2])
