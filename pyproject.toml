@@ -92,6 +92,10 @@ lint = [
     "types-requests>=2.33.0.20261030,<3",
 ]
 
+[tool.ruff.lint]
+# On top of ruff's defaults: no md5/sha1 (S324) and no shell=True (S602, S604, S605).
+extend-select = ["S324", "S602", "S604", "S605"]
+
 [tool.pytest.ini_options]
 testpaths = ["test"]
 

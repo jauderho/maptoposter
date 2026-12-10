@@ -62,6 +62,30 @@ jobs:
       - name: Type check with ty
         run: uv run ty check
 
+      - name: Lint shell scripts with shellcheck
+        if: runner.os == 'Linux'
+        run: shellcheck scripts/*.sh
+
+  signed-commits:
+    name: Signed commits
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check that GitHub verifies every commit of the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          unsigned=$(gh api --paginate "repos/$REPO/pulls/$PR/commits" --jq '.[] | select(.commit.verification.verified | not) | .sha')
+          if [[ -n "$unsigned" ]]; then
+            echo "::error::Commits without a verified signature: $unsigned"
+            exit 1
+          fi
+
   native-extension:
     name: Native Extension - ${{ matrix.os }} - Python ${{ matrix.python-version }}
     runs-on: ${{ matrix.os }}
