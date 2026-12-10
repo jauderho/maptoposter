@@ -8,8 +8,8 @@ pixels are the same in both modes.
 """
 
 import os
+import sys
 from collections.abc import Callable
-lazy import multiprocessing
 lazy from concurrent.futures import ThreadPoolExecutor, wait
 
 # Canvases of fewer pixels blend in order. Measured on an Apple M2 (8 threads):
@@ -24,6 +24,18 @@ BANDS_MAX_THREADS = 8
 _executor: ThreadPoolExecutor | None = None
 
 
+def _in_child_process() -> bool:
+    """
+    Whether this process is a multiprocessing child (an --all-themes process-pool worker).
+
+    A child imports multiprocessing to start. So with no multiprocessing
+    import this is no child, and multiprocessing (about 1 ms to import) is
+    not imported to tell it.
+    """
+    multiprocessing = sys.modules.get("multiprocessing")
+    return multiprocessing is not None and multiprocessing.parent_process() is not None
+
+
 def thread_count() -> int:
     """
     Threads for parallel work in this process: the CPUs, at most BANDS_MAX_THREADS.
@@ -31,7 +43,7 @@ def thread_count() -> int:
     1 in a child process (an --all-themes process-pool worker): the process
     pool already uses every core.
     """
-    if multiprocessing.parent_process() is not None:
+    if _in_child_process():
         return 1
     return min(os.process_cpu_count() or 1, BANDS_MAX_THREADS)
 
@@ -56,7 +68,7 @@ def map_row_bands(band: Callable[[slice], None], rows: int, band_rows: int, canv
     the first exception of a band is raised again here.
     """
     bands = [slice(start, start + band_rows) for start in range(0, rows, band_rows)]
-    if canvas_pixels < BANDS_PARALLEL_MIN_PIXELS or len(bands) < 2 or multiprocessing.parent_process() is not None:
+    if canvas_pixels < BANDS_PARALLEL_MIN_PIXELS or len(bands) < 2 or _in_child_process():
         for rows_slice in bands:
             band(rows_slice)
         return

@@ -1,6 +1,8 @@
 """render.bands: row bands of a blend, in order or on the shared thread pool."""
 
 import multiprocessing
+import subprocess
+import sys
 import threading
 from concurrent.futures import ProcessPoolExecutor
 
@@ -63,3 +65,10 @@ def test_band_exception_is_raised_after_all_bands() -> None:
     with pytest.raises(ValueError, match="band 3"):
         bands.map_row_bands(band, 12, 3, bands.BANDS_PARALLEL_MIN_PIXELS)
     assert sorted(done) == [0, 6, 9]
+
+
+def test_thread_count_does_not_import_multiprocessing() -> None:
+    """A process with no multiprocessing import is no child: thread_count does not import it to tell."""
+    code = "import sys; from maptoposter.render import bands; assert bands.thread_count() >= 1; print('multiprocessing' in sys.modules)"
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, timeout=60)
+    assert result.stdout.strip() == "False"

@@ -172,8 +172,6 @@ from maptoposter.cache import (
     _streets_key,
     cache_get,
 )
-from maptoposter.fetch import overpass as overpass_fallback
-from maptoposter.fetch import postpass
 from maptoposter.fonts import load_fonts
 from maptoposter.layers import LayersConfig, _layers_config_hash, load_layers_config
 from maptoposter.log import configure_logging
@@ -200,6 +198,11 @@ from maptoposter.themes import (
 # --topo and --format stl only: elevation tiles (terrain). --format stl only:
 # the 3D-printable terrain model (model3d).
 lazy from maptoposter import model3d, terrain
+
+# Downloads (prepare), --dryrun, --overpass-url and --postpass-url only: not
+# for a run from the capture cache (_configure_fetch).
+lazy from maptoposter.fetch import overpass as overpass_fallback
+lazy from maptoposter.fetch import postpass
 
 # --ocean only.
 lazy from maptoposter.fetch.ocean import WATER_POLYGONS_ZIP_NAME
@@ -621,6 +624,32 @@ def _positive_float(value: str) -> float:
     return number
 
 
+# argparse types of --overpass-url and --postpass-url: they import the fetch
+# module only when the option is given. Same names as the functions they
+# call, as argparse names the type in its error ("invalid parse_url value").
+def parse_overpass_url(value: str) -> str:
+    """argparse type: overpass.parse_overpass_url."""
+    return overpass_fallback.parse_overpass_url(value)
+
+
+def parse_url(value: str) -> str:
+    """argparse type: postpass.parse_url."""
+    return postpass.parse_url(value)
+
+
+def _configure_fetch(args: argparse.Namespace) -> None:
+    """
+    Give --overpass-url, --postpass and --postpass-url to the fetch modules (imports them).
+
+    Before a download (prepare) or --dryrun only: a run from the capture
+    cache downloads nothing and does not import them.
+    """
+    overpass_fallback.set_primary_url(args.overpass_url)
+    postpass.configure(
+        args.postpass or postpass.env_enabled(), postpass.DEFAULT_URL if args.postpass_url is None else args.postpass_url
+    )
+
+
 def _print_complete() -> None:
     print("\n" + "=" * 50)
     print("✓ Poster generation complete!")
@@ -945,7 +974,7 @@ Examples:
     parser.add_argument(
         "--overpass-url",
         dest="overpass_url",
-        type=overpass_fallback.parse_overpass_url,
+        type=parse_overpass_url,
         metavar="URL",
         help="Primary Overpass API endpoint (default: osmnx's https://overpass-api.de/api); fallbacks stay in place",
     )
@@ -957,10 +986,10 @@ Examples:
     parser.add_argument(
         "--postpass-url",
         dest="postpass_url",
-        type=postpass.parse_url,
-        default=postpass.DEFAULT_URL,
+        type=parse_url,
         metavar="URL",
-        help=f"Postpass interpreter URL (default: {postpass.DEFAULT_URL}); does not enable Postpass by itself",
+        # The default is postpass.DEFAULT_URL (_configure_fetch): not read here, so that the parser does not import postpass.
+        help="Postpass interpreter URL (default: https://postpass.geofabrik.de/api/interpreter); does not enable Postpass by itself",
     )
     parser.add_argument(
         "--dryrun",
@@ -996,8 +1025,6 @@ Examples:
             )
     configure_logging(args.verbose)
     _skip_final_collection()
-    overpass_fallback.set_primary_url(args.overpass_url)
-    postpass.configure(args.postpass or postpass.env_enabled(), args.postpass_url)
 
     # If no arguments provided, show examples
     if len(sys.argv) == 1:
@@ -1073,6 +1100,7 @@ Examples:
                 dry_cached = cache_get(_coords_key(args.city, args.country))
                 if dry_cached:
                     dry_point = cast("tuple[float, float]", dry_cached)
+            _configure_fetch(args)
             _dry_run_report(
                 args, themes_to_generate, load_layers_config(), dry_point, compensated_dist, gpx_routes, from_max_quality
             )
@@ -1157,6 +1185,7 @@ Examples:
             )
 
         def prepare() -> PreparedData:
+            _configure_fetch(args)
             return prepare_render_data(coords, compensated_dist, layers_config, ocean=args.ocean)
 
         # --topo needs the bundle's CRS for the elevation grid: not from the capture cache.

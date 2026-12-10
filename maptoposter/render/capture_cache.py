@@ -36,7 +36,7 @@ import platform
 import struct
 import sys
 import time
-from collections.abc import Buffer, Callable
+from collections.abc import Buffer, Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Final, Protocol
@@ -411,8 +411,14 @@ def _version(name: str) -> str | None:
     package, whose import takes about 10 ms on an Apple M2 (each run
     computes the cache key). Anything else (no METADATA file, no Version
     field) is left to version().
+
+    The search skips the sys.path entries that do not exist (such as the
+    lib/python3XX.zip of a standard install): they hold no distribution,
+    and importlib.metadata imports zipfile (about 1 ms) to try each as a zip
+    file. The other entries are searched in order, as version() does.
     """
-    dist = next(iter(importlib.metadata.Distribution.discover(name=name)), None)
+    path = [entry for entry in sys.path if os.path.exists(entry or ".")]
+    dist = next(iter(importlib.metadata.Distribution.discover(name=name, path=path)), None)
     text = None if dist is None else dist.read_text("METADATA")
     # The header fields end at the first empty line.
     for line in (text or "").splitlines():
@@ -431,9 +437,27 @@ def _version(name: str) -> str | None:
 def _code_digest(package: Path = _PACKAGE) -> bytes:
     """SHA-256 of the maptoposter package source: any code change is a new key, with no version to bump."""
     h = hashlib.sha256()
-    for path in sorted(package.rglob("*.py"), key=lambda p: p.relative_to(package).as_posix()):
-        _feed(h, (path.relative_to(package).as_posix(), path.read_bytes()))
+    for name in sorted(_python_files(str(package))):
+        _feed(h, (name, (package / name).read_bytes()))
     return h.digest()
+
+
+def _python_files(directory: str, prefix: str = "") -> Iterator[str]:
+    """
+    The paths (relative to directory, with "/") of the *.py entries under directory: those of Path.rglob("*.py").
+
+    os.scandir: about 0.7 ms less than rglob on an Apple M2. As rglob, it
+    does not follow symlinks to directories, and matches the suffix with
+    the case rule of the platform (os.path.normcase). Unlike rglob, it
+    raises OSError for a directory it cannot read (no cache key).
+    """
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            name = prefix + entry.name
+            if os.path.normcase(entry.name).endswith(".py"):
+                yield name
+            if entry.is_dir(follow_symlinks=False):
+                yield from _python_files(entry.path, name + "/")
 
 
 def _matplotlibrc_files() -> list[tuple[str, bytes]]:

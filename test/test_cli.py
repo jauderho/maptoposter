@@ -688,6 +688,75 @@ def test_warm_run_from_captures_imports_no_matplotlib(
     assert _posters(env) == first, "same bytes as matplotlib"
 
 
+# Modules a run from the capture cache does not use: the fetch modules, the
+# process pool (multiprocessing) and zipfile (importlib.metadata on a sys.path
+# entry that does not exist).
+CAPTURE_RUN_UNUSED_MODULES = frozenset({
+    "maptoposter.fetch.overpass", "maptoposter.fetch.postpass", "concurrent.futures.process", "multiprocessing",
+    "zipfile",
+})
+
+
+@needs_native
+@pytest.mark.parametrize("all_themes", [False, True], ids=["one-theme", "all-themes"])
+@pytest.mark.usefixtures("fresh_memo")
+def test_warm_run_from_captures_imports_no_unused_module(
+    env: _Env, capsys: pytest.CaptureFixture[str], all_themes: bool
+) -> None:
+    env.cache_coordinates()
+    env.fake_osm()
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "-W", "1", "-H", "1", *(("--all-themes",) if all_themes else ()))
+    assert env.run(*args) == 0  # builds the prepared bundle and captures each poster
+    first = _posters(env)
+    capsys.readouterr()
+
+    out, modules = _warm_subprocess(env, *args)
+
+    assert "matplotlib" not in modules, "a run from the capture cache"
+    # tqdm (the --all-themes progress bar) reads its version with importlib.metadata, which imports zipfile.
+    assert sorted(modules & CAPTURE_RUN_UNUSED_MODULES - ({"zipfile"} if all_themes else set())) == []
+    assert out.count("✓ Done! Poster saved as") == len(first)
+    assert _posters(env) == first
+
+
+def test_fetch_options_reach_the_fetch_modules_before_prepare(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    """--overpass-url, --postpass and --postpass-url are set in the fetch modules when prepare_render_data runs."""
+    from maptoposter import cli, prepare
+    from maptoposter.fetch import overpass as overpass_fallback
+    from maptoposter.fetch import postpass
+
+    env.cache_coordinates()
+    env.fake_osm()
+    env.monkeypatch.delenv("MAPTOPOSTER_POSTPASS", raising=False)
+    env.monkeypatch.setenv("MAPTOPOSTER_CAPTURE_CACHE", "0")  # each run prepares
+    seen: list[tuple[str | None, bool, str]] = []
+    real_prepare = prepare.prepare_render_data
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.append((overpass_fallback._primary_override, postpass._config.enabled, postpass._config.url))
+        return real_prepare(*args, **kwargs)
+
+    env.monkeypatch.setattr(cli, "prepare_render_data", spy)
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "-W", "1", "-H", "1")
+    url = "https://pp.example.test/api/interpreter"
+    assert env.run(*args, "--overpass-url", "https://example.test/api/interpreter", "--postpass", "--postpass-url", url) == 0
+    assert env.run(*args) == 0
+    capsys.readouterr()
+    assert seen == [("https://example.test/api", True, url), (None, False, postpass.DEFAULT_URL)]
+
+
+def test_fetch_option_help_and_errors(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    """The help gives postpass.DEFAULT_URL as the --postpass-url default; argparse names the parse functions in its errors."""
+    from maptoposter.fetch import postpass
+
+    assert env.run("--help") == 0
+    assert f"(default: {postpass.DEFAULT_URL})" in " ".join(capsys.readouterr().out.split())
+    assert env.run("-c", "Venice", "-C", "Italy", "--dryrun", "--postpass-url", "nope") == 2
+    assert "argument --postpass-url: invalid parse_url value: 'nope'" in capsys.readouterr().err
+    assert env.run("-c", "Venice", "-C", "Italy", "--dryrun", "--overpass-url", "ftp://example.test") == 2
+    assert "argument --overpass-url: invalid parse_overpass_url value: 'ftp://example.test'" in capsys.readouterr().err
+
+
 @pytest.mark.usefixtures("fresh_memo")
 def test_warm_run_stdout_is_that_of_a_run_without_the_capture_cache(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
     env.cache_coordinates()
