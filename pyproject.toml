@@ -45,7 +45,7 @@ dependencies = [
 maptoposter = "maptoposter.cli:main"
 
 [build-system]
-requires = ["hatchling>=1.29.0,<2"]
+requires = ["hatchling>=1.33.0,<2"]
 build-backend = "hatchling.build"
 
 # The wheel holds the maptoposter package and the read-only resources in
