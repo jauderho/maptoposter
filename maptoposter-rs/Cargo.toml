@@ -36,3 +36,7 @@ png = "0.18.1"
 [profile.release]
 codegen-units = 1
 lto = "fat"
+
+[lints.clippy]
+# No .unwrap() outside tests (clippy.toml allows it in tests).
+unwrap_used = "deny"
