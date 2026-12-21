@@ -138,7 +138,6 @@ import logging
 import math
 import os
 import sys
-import threading
 import time
 import traceback
 from collections.abc import Callable, Iterable, Sequence
@@ -671,13 +670,8 @@ def _skip_final_collection() -> None:
 
 def _progress(results: Iterable[str], total: int) -> Iterable[str]:
     """The --all-themes progress bar (tqdm) over results, the output files."""
-    from tqdm import tqdm
+    from maptoposter.progress import tqdm
 
-    # Only this process writes the bar: a thread lock is enough. tqdm's
-    # default lock adds a multiprocessing lock, whose creation starts the
-    # multiprocessing resource tracker (one more Python process: about 7 ms
-    # wall and 40 ms CPU on an Apple M2).
-    tqdm.set_lock(threading.RLock())
     return cast("Iterable[str]", tqdm(results, total=total, desc="Rendering themes", unit="theme"))
 
 

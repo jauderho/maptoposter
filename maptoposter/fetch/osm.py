@@ -357,7 +357,7 @@ def fetch_layers(point: tuple[float, float], dist: float, layers_config: LayersC
         _ = gpd.__name__
     if streets is None:
         _ = ox.__name__
-    from tqdm import tqdm
+    from maptoposter.progress import tqdm
 
     jobs: dict[str, tuple[Callable[..., object], tuple[object, ...]]] = {
         "street network": (fetch_streets, (point, dist)) if streets is None else (lambda: streets, ())
