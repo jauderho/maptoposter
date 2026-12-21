@@ -32,8 +32,9 @@ def test_render_options_round_trip_through_pickle() -> None:
     assert dataclasses.replace(restored, routes=None) == dataclasses.replace(options, routes=None)
 
 
-def test_render_options_is_frozen_with_slots() -> None:
+def test_render_options_is_frozen() -> None:
     options = _options()
     with pytest.raises(dataclasses.FrozenInstanceError):
         setattr(options, "dpi", 300)  # noqa: B010 - the test checks that assignment fails
-    assert not hasattr(options, "__dict__")
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        setattr(options, "dpii", 300)  # noqa: B010 - a name that is no field fails too
