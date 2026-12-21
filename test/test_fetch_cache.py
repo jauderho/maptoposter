@@ -4,10 +4,12 @@ partial Overpass responses), and for prepare_render_data / --all-themes when a
 layer fetch failed."""
 
 import functools
+import gc
 import os
 import pickle
 import runpy
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -754,3 +756,91 @@ def test_prepare_road_error_waits_for_layer_thread(monkeypatch: pytest.MonkeyPat
     assert worker_done.is_set()
     assert set(threading.enumerate()) <= threads_before
     assert _prepared_files(cache_dir) == []
+
+
+# --- Pauses between downloads, garbage collection and the progress bar ---
+
+
+@pytest.fixture
+def pauses(monkeypatch: pytest.MonkeyPatch, cache_dir: Path) -> list[tuple[str, float]]:
+    """The downloads and pauses of this thread in order; the clock moves only with time.sleep."""
+    events: list[tuple[str, float]] = []
+    now = [1000.0]
+
+    def sleep(seconds: float) -> None:
+        events.append(("sleep", round(seconds, 6)))
+        now[0] += seconds
+
+    def features_from_point(point: tuple[float, float], tags: dict[str, Any], dist: float) -> gpd.GeoDataFrame:
+        events.append(("features", round(now[0], 6)))
+        if "error" in tags:
+            raise ValueError("server error")
+        if "none" in tags:
+            raise InsufficientResponseError("No matching features. Check query location, tags, and log.")
+        return _empty_gdf()
+
+    monkeypatch.setattr(time, "sleep", sleep)
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(osm, "_pacing", threading.local())
+    monkeypatch.setattr(ox, "features_from_point", features_from_point)
+    return events
+
+
+def test_downloads_of_one_thread_are_spaced_but_the_last_has_no_pause(pauses: list[tuple[str, float]]) -> None:
+    for name in ("a", "none", "b"):
+        assert osm.fetch_features(POINT, DIST, {name: True}, name) is not None
+    assert pauses == [
+        ("features", 1000.0), ("sleep", 0.3), ("features", 1000.3), ("sleep", 0.3), ("features", 1000.6),
+    ]
+
+
+def test_cached_layers_and_failed_downloads_do_not_pause(pauses: list[tuple[str, float]]) -> None:
+    osm.fetch_features(POINT, DIST, {"a": True}, "a")
+    osm.fetch_features(POINT, DIST, {"a": True}, "a")  # cached
+    assert osm.fetch_features(POINT, DIST, {"error": True}, "error") is None
+    assert osm.fetch_features(POINT, DIST, {"b": True}, "b") is not None
+    assert pauses == [("features", 1000.0), ("sleep", 0.3), ("features", 1000.3), ("features", 1000.3)]
+
+
+def test_a_download_after_the_street_network_waits(monkeypatch: pytest.MonkeyPatch, pauses: list[tuple[str, float]]) -> None:
+    install_fake_download(monkeypatch)
+    assert osm.fetch_streets(POINT, DIST) is not None
+    assert pauses == []
+    osm.fetch_features(POINT, DIST, {"a": True}, "a")
+    assert pauses == [("sleep", 0.5), ("features", 1000.5)]
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("error", [None, RuntimeError("bad")])
+def test_garbage_collection_is_paused_and_restored(enabled: bool, error: Exception | None) -> None:
+    was_enabled = gc.isenabled()
+    try:
+        (gc.enable if enabled else gc.disable)()
+        try:
+            with osm._paused_garbage_collection():
+                assert not gc.isenabled()
+                if error is not None:
+                    raise error
+        except RuntimeError:
+            pass
+        assert gc.isenabled() is enabled
+    finally:
+        (gc.enable if was_enabled else gc.disable)()
+
+
+def test_drain_gives_each_response_up() -> None:
+    responses: list[Any] = [{"elements": [1]}, {"elements": [2]}, {"elements": [3]}]
+    left: list[tuple[object, int]] = []
+    for response in osm._drain(responses):
+        left.append((response["elements"], len(responses)))
+    assert left == [([1], 2), ([2], 1), ([3], 0)]
+
+
+def test_progress_bar_starts_no_other_process() -> None:
+    """tqdm's default lock imports multiprocessing and starts its resource tracker process."""
+    code = (
+        "import sys; from maptoposter.progress import tqdm; list(tqdm([1], disable=False));"
+        "print([m for m in sys.modules if m.startswith('multiprocessing')])"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=True)
+    assert result.stdout.strip() == "[]"

@@ -232,7 +232,7 @@ def _theme_colors(theme: Theme) -> dict[str, RGB]:
 # --- Scene records --------------------------------------------------------------
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class _Record:
     tag: int
     start: int  # offset of the payload in the extras
@@ -294,7 +294,7 @@ def _fade_pixels(pixels: bytes | bytearray | memoryview, rgb: RGB) -> bytes:
 # --- Template -----------------------------------------------------------------------
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class Template:
     """A capture and its color slots (see the module docstring)."""
 

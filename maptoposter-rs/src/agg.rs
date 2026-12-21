@@ -61,12 +61,14 @@ pub struct Rasterizer {
     r0: i32,
     r1: i32,
     cells: Vec<Cell>,
-    /// Cells ordered by row (counting sort), then by x within each row.
+    /// Cells ordered by row (counting sort); `sweep` puts each row in x order.
     sorted: Vec<Cell>,
     /// Start of each row's cells in `sorted`, rows `min_row..=max_row + 1`.
     row_start: Vec<u32>,
     /// Scatter positions of the counting sort.
     next: Vec<u32>,
+    /// The columns of a row with many cells.
+    columns: Columns,
     cur: Cell,
     min_row: i32,
     max_row: i32,
@@ -236,7 +238,7 @@ impl Rasterizer {
         self.add(ex2, ey, d, (fx2 + SUBPIXEL - first) * d);
     }
 
-    /// Sort the cells and call `span(y, x0, x1, alpha)` for every run of pixels
+    /// Order the cells and call `span(y, x0, x1, alpha)` for every run of pixels
     /// with the same nonzero coverage, row by row, left to right (Agg's
     /// `sweep_scanline`). Clears the cells.
     pub fn sweep(&mut self, mut span: impl FnMut(i32, i32, i32, u32)) {
@@ -270,37 +272,106 @@ impl Rasterizer {
             if row.is_empty() {
                 continue;
             }
+            let mut runs = Runs {
+                y: lo + r as i32,
+                next: i32::MAX,
+                cover: 0,
+                span: &mut span,
+            };
+            if row.len() >= DENSE_ROW_CELLS && self.columns.sweep(row, &mut runs) {
+                continue;
+            }
             row.sort_unstable_by_key(|c| c.x);
-            let y = lo + r as i32;
-            let mut cover = 0;
-            let mut i = 0;
-            while i < row.len() {
-                let x = row[i].x;
-                let mut area = row[i].area;
-                cover += row[i].cover;
-                i += 1;
-                while i < row.len() && row[i].x == x {
-                    area += row[i].area;
-                    cover += row[i].cover;
-                    i += 1;
-                }
-                let mut start = x;
-                if area != 0 {
-                    let a = alpha((cover << (SHIFT + 1)) - area);
-                    if a != 0 {
-                        span(y, x, x + 1, a);
-                    }
-                    start += 1;
-                }
-                if i < row.len() && row[i].x > start {
-                    let a = alpha(cover << (SHIFT + 1));
-                    if a != 0 {
-                        span(y, start, row[i].x, a);
-                    }
-                }
+            for cells in row.chunk_by(|a, b| a.x == b.x) {
+                let (cover, area) = cells
+                    .iter()
+                    .fold((0, 0), |(c, a), cell| (c + cell.cover, a + cell.area));
+                runs.cell(cells[0].x, cover, area);
             }
         }
         self.cells.clear();
+    }
+}
+
+/// Rows with fewer cells are sorted by x; the others go through `Columns`.
+const DENSE_ROW_CELLS: usize = 24;
+
+/// The runs of equal coverage of one row, from its cells in x order.
+struct Runs<'a, F> {
+    y: i32,
+    /// The first pixel after the last cell (`i32::MAX` before the first).
+    next: i32,
+    /// Sum of the covers so far.
+    cover: i32,
+    span: &'a mut F,
+}
+
+impl<F: FnMut(i32, i32, i32, u32)> Runs<'_, F> {
+    /// The pixels between the last cell and column `x`, then column `x`
+    /// itself, whose cells sum to `cover` and `area`.
+    #[inline(always)]
+    fn cell(&mut self, x: i32, cover: i32, area: i32) {
+        if self.next < x {
+            let a = alpha(self.cover << (SHIFT + 1));
+            if a != 0 {
+                (self.span)(self.y, self.next, x, a);
+            }
+        }
+        self.cover += cover;
+        self.next = x;
+        if area != 0 {
+            let a = alpha((self.cover << (SHIFT + 1)) - area);
+            if a != 0 {
+                (self.span)(self.y, x, x + 1, a);
+            }
+            self.next += 1;
+        }
+    }
+}
+
+/// The cells of one row summed per pixel column: they come out in x order with no sort.
+#[derive(Debug, Default)]
+struct Columns {
+    /// Summed (cover, area) of each column; all 0 between rows.
+    sums: Vec<(i32, i32)>,
+    /// One bit per column: it has a cell. All 0 between rows.
+    used: Vec<u64>,
+}
+
+impl Columns {
+    /// Columns of a row at most (canvas sides are at most `scene::MAX_SIDE`, 16384).
+    const MAX_WIDTH: usize = 1 << 15;
+
+    /// The runs of the cells of `row`. False, with nothing done, if they are too far apart.
+    fn sweep(&mut self, row: &[Cell], runs: &mut Runs<'_, impl FnMut(i32, i32, i32, u32)>) -> bool {
+        let (lo, hi) = row.iter().fold((i32::MAX, i32::MIN), |(lo, hi), c| {
+            (lo.min(c.x), hi.max(c.x))
+        });
+        let width = hi.abs_diff(lo) as usize + 1;
+        if width > Self::MAX_WIDTH {
+            return false;
+        }
+        if self.sums.len() < width {
+            self.sums.resize(width, (0, 0));
+            self.used.resize(width.div_ceil(64), 0);
+        }
+        for c in row {
+            let at = (c.x - lo) as usize;
+            let sum = &mut self.sums[at];
+            sum.0 += c.cover;
+            sum.1 += c.area;
+            self.used[at / 64] |= 1 << (at % 64);
+        }
+        for (word, bits) in self.used[..width.div_ceil(64)].iter_mut().enumerate() {
+            let mut left = std::mem::take(bits);
+            while left != 0 {
+                let at = word * 64 + left.trailing_zeros() as usize;
+                left &= left - 1;
+                let (cover, area) = std::mem::take(&mut self.sums[at]);
+                runs.cell(lo + at as i32, cover, area);
+            }
+        }
+        true
     }
 }
 
@@ -507,6 +578,72 @@ mod tests {
             // Agg rounds each row crossing down to the 1/256 grid: a pixel can
             // be off by about 1/256 px of width per edge through it.
             check_against_reference(&polys, w, h, 3);
+        }
+    }
+
+    /// The spans of `Rasterizer::sweep`, computed from the cells summed in ordered maps.
+    fn reference_spans(cells: &[Cell]) -> Vec<(i32, i32, i32, u32)> {
+        let mut rows = std::collections::BTreeMap::<i32, std::collections::BTreeMap<_, _>>::new();
+        for c in cells {
+            let sum = rows
+                .entry(c.y)
+                .or_default()
+                .entry(c.x)
+                .or_insert((0_i32, 0_i32));
+            sum.0 += c.cover;
+            sum.1 += c.area;
+        }
+        let mut spans = Vec::new();
+        for (y, row) in rows {
+            let cells: Vec<_> = row.into_iter().collect();
+            let mut cover = 0;
+            for (i, &(x, (c, area))) in cells.iter().enumerate() {
+                cover += c;
+                let mut start = x;
+                if area != 0 {
+                    spans.push((y, x, x + 1, alpha((cover << (SHIFT + 1)) - area)));
+                    start += 1;
+                }
+                if let Some(&(next, _)) = cells.get(i + 1)
+                    && next > start
+                {
+                    spans.push((y, start, next, alpha(cover << (SHIFT + 1))));
+                }
+            }
+        }
+        spans.retain(|s| s.3 != 0);
+        spans
+    }
+
+    #[test]
+    fn sorted_and_column_rows_give_the_same_spans() {
+        let mut rng = Lcg(11);
+        let mut cells = Rasterizer::default();
+        // Few and many cells per row, columns left of 0, and rows too wide
+        // for `Columns`; the same rasterizer for all, as in a render.
+        for (polygons, width, shift) in [
+            (1, 40, 0.0),
+            (30, 60, -20.0),
+            (300, 700, 0.0),
+            (30, 40_000, 0.0),
+            (60, 50, 0.0),
+        ] {
+            for _ in 0..20 {
+                cells.reset(2, 18);
+                for _ in 0..polygons {
+                    let n = 3 + rng.next() % 4;
+                    let polygon: Vec<[f32; 2]> = (0..n)
+                        .map(|_| [rng.coord(width) + shift, rng.coord(20)])
+                        .collect();
+                    cells.add_polygon(&polygon);
+                }
+                cells.flush();
+                cells.cur = Cell::default();
+                let want = reference_spans(&cells.cells);
+                let mut got = Vec::new();
+                cells.sweep(|y, x0, x1, a| got.push((y, x0, x1, a)));
+                assert_eq!(got, want, "{polygons} polygons, {width} px");
+            }
         }
     }
 

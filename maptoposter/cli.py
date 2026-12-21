@@ -136,8 +136,8 @@ import atexit
 import gc
 import logging
 import math
+import os
 import sys
-import threading
 import time
 import traceback
 from collections.abc import Callable, Iterable, Sequence
@@ -175,7 +175,7 @@ from maptoposter.cache import (
 from maptoposter.fonts import load_fonts
 from maptoposter.layers import LayersConfig, _layers_config_hash, load_layers_config
 from maptoposter.log import configure_logging
-from maptoposter.options import RenderOptions
+from maptoposter.options import RenderOptions, ThemeJob
 from maptoposter.render import bands, capture_cache, capture_template
 from maptoposter.render.native import render_threads
 from maptoposter.render.png import png_threads
@@ -213,8 +213,8 @@ lazy from maptoposter.geocode import get_coordinates
 # --gpx only.
 lazy from maptoposter.gpx import GpxError, load_gpx
 
-# --all-themes only (and ThemeJob for the fallback of _render_from_captures).
-lazy from maptoposter.parallel import ThemeJob, render_all_themes, render_cached_themes
+# --all-themes only: it imports concurrent.futures.
+lazy from maptoposter.parallel import render_all_themes, render_cached_themes
 
 # Not for a run from the capture cache (they import matplotlib): the prepared
 # bundle and the poster renderer.
@@ -670,13 +670,8 @@ def _skip_final_collection() -> None:
 
 def _progress(results: Iterable[str], total: int) -> Iterable[str]:
     """The --all-themes progress bar (tqdm) over results, the output files."""
-    from tqdm import tqdm
+    from maptoposter.progress import tqdm
 
-    # Only this process writes the bar: a thread lock is enough. tqdm's
-    # default lock adds a multiprocessing lock, whose creation starts the
-    # multiprocessing resource tracker (one more Python process: about 7 ms
-    # wall and 40 ms CPU on an Apple M2).
-    tqdm.set_lock(threading.RLock())
     return cast("Iterable[str]", tqdm(results, total=total, desc="Rendering themes", unit="theme"))
 
 
@@ -755,13 +750,39 @@ def _render_from_captures(
     return True
 
 
+def _terminal_columns() -> int:
+    """
+    shutil.get_terminal_size().columns.
+
+    argparse calls it for each parser, and importing shutil loads the bz2,
+    lzma and zstd modules (about 3 ms on each run).
+    """
+    try:
+        columns = int(os.environ["COLUMNS"])
+    except KeyError, ValueError:
+        columns = 0
+    if columns <= 0:
+        try:
+            columns = os.get_terminal_size(sys.__stdout__.fileno() if sys.__stdout__ else -1).columns
+        except OSError, ValueError:
+            columns = 0
+    return columns if columns > 0 else 80
+
+
+class _HelpFormatter(argparse.RawDescriptionHelpFormatter):
+    """RawDescriptionHelpFormatter that finds the terminal width with no shutil import."""
+
+    def __init__(self, prog: str) -> None:
+        super().__init__(prog, width=_terminal_columns() - 2)
+
+
 def main() -> None:
     """Command-line entry point (the maptoposter command, python -m maptoposter and python create_map_poster.py)."""
     parser = argparse.ArgumentParser(
         description="Generate beautiful map posters for any city",
         color=True,
         suggest_on_error=True,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
+        formatter_class=_HelpFormatter,
         epilog="""
 Examples:
   python create_map_poster.py --city "New York" --country "USA"

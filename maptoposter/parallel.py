@@ -38,7 +38,6 @@ from concurrent.futures import (
     wait,
 )
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -47,7 +46,7 @@ from typing import TYPE_CHECKING
 lazy from concurrent.futures import ProcessPoolExecutor
 
 from maptoposter.log import _init_worker_logging
-from maptoposter.options import RenderOptions
+from maptoposter.options import RenderOptions, ThemeJob
 from maptoposter.render import bands
 from maptoposter.render.capture_cache import (
     CapturedPoster,
@@ -131,14 +130,6 @@ def _render_worker(theme: Theme, prepared_key: str, output_file: str, options: R
     """
     render_poster(_prepared(prepared_key), theme, output_file, options)
     return output_file
-
-
-@dataclass(frozen=True, slots=True)
-class ThemeJob:
-    """One poster of --all-themes: the loaded theme and its output file."""
-
-    theme: Theme
-    output_file: str
 
 
 @contextmanager
