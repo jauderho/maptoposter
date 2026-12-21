@@ -9,11 +9,13 @@ fallback endpoints (fetch.overpass) and, when it is on, Postpass
 not import this module.
 """
 
+import gc
 import logging
+import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from concurrent.futures import as_completed
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict, cast
 lazy from concurrent.futures import ThreadPoolExecutor
@@ -52,6 +54,44 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+# Pause between two downloads of one worker thread of fetch_layers.
+STREETS_PAUSE_S = 0.5
+FEATURES_PAUSE_S = 0.3
+_pacing = threading.local()
+
+
+def _wait_for_pause() -> None:
+    """Rate limit between requests: wait for the end of the pause after this thread's last download."""
+    wait = getattr(_pacing, "pause_end", 0.0) - time.monotonic()
+    if wait > 0:
+        time.sleep(wait)
+
+
+def _start_pause(seconds: float) -> None:
+    """Start the pause after a download. Only a next download waits for it (_wait_for_pause), not the end of the run."""
+    _pacing.pause_end = time.monotonic() + seconds
+
+
+@contextmanager
+def _paused_garbage_collection() -> Generator[None]:
+    """
+    No cyclic garbage collection while the block runs.
+
+    A decoded Overpass response is up to millions of dicts and lists with no
+    reference cycles. Each collection walks all of them and frees almost
+    nothing: about 8% of the CPU time of a large fetch. Reference counting
+    still frees the responses.
+    """
+    if not gc.isenabled():
+        yield
+        return
+    gc.disable()
+    try:
+        yield
+    finally:
+        gc.enable()
+
+
 type Streets = street_network.StreetNetwork | MultiDiGraph
 """Street data of one area: a StreetNetwork, or an osmnx graph (legacy cache or fallback)."""
 
@@ -76,6 +116,13 @@ def _cached_street_network(key: str) -> street_network.StreetNetwork | None:
     if cached is not None:
         logger.warning("⚠ Ignoring the cached street network: not a StreetNetwork")
     return None
+
+
+def _drain(responses: list[street_network.OverpassResponse]) -> Generator[street_network.OverpassResponse]:
+    """Take the responses out of the list one by one: each can then be freed as soon as it is parsed."""
+    responses.reverse()
+    while responses:
+        yield responses.pop()
 
 
 def _build_streets(point: tuple[float, float], dist: float) -> street_network.StreetNetwork | None:
@@ -104,7 +151,7 @@ def _build_streets(point: tuple[float, float], dist: float) -> street_network.St
             logger.warning("⚠ Postpass failed for the street network: %s", pe)
             raise e from None
     try:
-        return street_network.build_street_network(responses, buffered, polygon, _highway_rank)
+        return street_network.build_street_network(_drain(responses), buffered, polygon, _highway_rank)
     except street_network.StreetNetworkError:
         raise
     except Exception as e:  # noqa: BLE001 - any builder bug falls back to osmnx
@@ -147,6 +194,7 @@ def fetch_streets(point: tuple[float, float], dist: float) -> Streets | None:
         return cast("MultiDiGraph", legacy)
 
     streets: Streets | None
+    _wait_for_pause()
     try:
         streets = _build_streets(point, dist)
         key = streets_key
@@ -156,8 +204,7 @@ def fetch_streets(point: tuple[float, float], dist: float) -> Streets | None:
     except Exception as e:  # noqa: BLE001 - any fetch error is logged; the caller handles None
         logger.error("Error while fetching the street network: %s", e)
         return None
-    # Rate limit between requests
-    time.sleep(0.5)
+    _start_pause(STREETS_PAUSE_S)
     try:
         cache_set(key, streets)
     except CacheError as e:
@@ -223,10 +270,10 @@ def fetch_features(point: tuple[float, float], dist: float, tags: OsmTags, name:
         logger.info("✓ Using cached %s", name)
         return cached
 
+    _wait_for_pause()
     try:
         data = FeatureLayer.from_frame(_download_features(point, dist, tags, name))
-        # Rate limit between requests
-        time.sleep(0.3)
+        _start_pause(FEATURES_PAUSE_S)
         _store_features(key, data)
         return data
     except InsufficientResponseError as e:
@@ -236,7 +283,7 @@ def fetch_features(point: tuple[float, float], dist: float, tags: OsmTags, name:
         if not str(e).startswith("No matching features"):
             logger.error("OSMnx error while fetching features: %s", e)
             return None
-        time.sleep(0.3)
+        _start_pause(FEATURES_PAUSE_S)
         empty = FeatureLayer.empty("EPSG:4326")
         logger.info("✓ No %s features in this area", name)
         _store_features(key, empty)
@@ -289,8 +336,8 @@ def fetch_layers(point: tuple[float, float], dist: float, layers_config: LayersC
     runs and only hits the network for missing pieces. Feature layer files
     (maptoposter.features) that read cleanly are read here, in the main
     thread, before the pool; the other layers go to fetch_features. The
-    per-request rate-limit sleeps in fetch_streets/fetch_features only run on
-    actual network fetches, and now happen inside worker threads.
+    rate-limit pauses in fetch_streets/fetch_features only run between
+    actual network fetches of the same worker thread.
 
     ThreadPoolExecutor is capped at max_workers=3 (rather than one worker per
     job) to stay polite to the Overpass API now that the layer count is
@@ -377,6 +424,7 @@ def fetch_layers(point: tuple[float, float], dist: float, layers_config: LayersC
     ) as pbar:
         layer_tags = [layer["tags"] for layer in [*polygon_layers, *line_layers]]
         with (
+            _paused_garbage_collection() if pending or streets is None else nullcontext(),
             overpass_fallback.installed() if streets is None else nullcontext(),
             postpass.session(point, dist, layer_tags),
             ThreadPoolExecutor(max_workers=3) as executor,
