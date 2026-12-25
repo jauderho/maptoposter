@@ -69,7 +69,10 @@ import sys
 from pathlib import Path
 
 import numpy as np
+from numpy.typing import NDArray
 from PIL import Image, ImageFilter
+
+type FloatArray = NDArray[np.floating]
 
 # Rec. 709 luma weights.
 _LUMA_WEIGHTS = np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
@@ -134,7 +137,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def compute_luminance(rgb: np.ndarray) -> np.ndarray:
+def compute_luminance(rgb: FloatArray) -> FloatArray:
     """Return per-pixel luminance as a fraction of max brightness (0..1).
 
     `rgb` must be a float32 array in the 0..1 range with shape (H, W, 3).
@@ -142,7 +145,7 @@ def compute_luminance(rgb: np.ndarray) -> np.ndarray:
     return rgb @ _LUMA_WEIGHTS
 
 
-def build_bloom_source(rgb: np.ndarray, luminance: np.ndarray, threshold: float) -> np.ndarray:
+def build_bloom_source(rgb: FloatArray, luminance: FloatArray, threshold: float) -> FloatArray:
     """Return an RGB array holding only the "bright" contribution.
 
     Pixels below `threshold` contribute nothing. Pixels between `threshold`
@@ -153,11 +156,11 @@ def build_bloom_source(rgb: np.ndarray, luminance: np.ndarray, threshold: float)
         # Nothing can exceed the threshold; bloom source is all black.
         return np.zeros_like(rgb)
     denom = 1.0 - threshold
-    contribution = np.clip((luminance - threshold) / denom, 0.0, 1.0)
+    contribution: FloatArray = np.clip((luminance - threshold) / denom, 0.0, 1.0)
     return rgb * contribution[..., np.newaxis]
 
 
-def gaussian_blur_rgb(rgb: np.ndarray, radius: float) -> np.ndarray:
+def gaussian_blur_rgb(rgb: FloatArray, radius: float) -> FloatArray:
     """Gaussian-blur a float32 (H, W, 3) 0..1 array, returning the same shape/dtype."""
     if radius <= 0:
         return rgb
@@ -166,7 +169,7 @@ def gaussian_blur_rgb(rgb: np.ndarray, radius: float) -> np.ndarray:
     return np.asarray(blurred, dtype=np.float32) / 255.0
 
 
-def screen_blend(base: np.ndarray, top: np.ndarray) -> np.ndarray:
+def screen_blend(base: FloatArray, top: FloatArray) -> FloatArray:
     """Screen-blend two float32 0..1 arrays: 1 - (1 - base) * (1 - top)."""
     return 1.0 - (1.0 - base) * (1.0 - top)
 
