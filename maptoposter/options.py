@@ -10,6 +10,8 @@ A leaf module: it imports no other maptoposter module at run time. The
 types of the fields are for the type checkers only.
 """
 
+# No slots=True here or in the other modules of the warm path: dataclass then
+# imports inspect (about 2 ms).
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -21,9 +23,10 @@ if TYPE_CHECKING:
     from maptoposter.layers import LayersConfig
     from maptoposter.road_classes import RoadRender, RoadTwins
     from maptoposter.terrain import TerrainGrid
+    from maptoposter.themes import Theme
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class RenderOptions:
     """
     Per-run render settings of render_poster.
@@ -80,3 +83,11 @@ class RenderOptions:
     terrain_grid: TerrainGrid | None = None
     contour_interval: float | None = None
     dpi: int = 300
+
+
+@dataclass(frozen=True)
+class ThemeJob:
+    """One poster to render: the loaded theme and its output file."""
+
+    theme: Theme
+    output_file: str

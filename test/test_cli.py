@@ -28,7 +28,7 @@ import pytest
 from osmnx._errors import InsufficientResponseError
 from street_fixture import install_fake_download
 
-from maptoposter import config
+from maptoposter import cli, config
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 POINT = (45.4371908, 12.3345898)
@@ -619,6 +619,10 @@ CAPTURE_MODULES = frozenset({
     "maptoposter.bundle", "PIL",
 })
 
+# Standard library modules that take 2-3 ms each and that a run of one poster
+# from the capture cache must not import either.
+SLOW_STDLIB_MODULES = frozenset({"bz2", "concurrent.futures", "inspect", "lzma", "shutil"})
+
 
 def _warm_subprocess(env: _Env, *args: str, extra_env: dict[str, str] | None = None) -> tuple[str, set[str]]:
     """Run the CLI in a fresh process (WARM_RUN); its stdout and loaded modules."""
@@ -642,6 +646,34 @@ def _posters(env: _Env) -> dict[str, str]:
         posters[TIMESTAMP.sub("TS", path.name)] = hashlib.sha256(path.read_bytes()).hexdigest()
         path.unlink()
     return posters
+
+
+def test_warm_run_of_one_poster_does_not_import_slow_stdlib_modules(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    env.cache_coordinates()
+    env.fake_osm()
+    args = ("-c", "Venice", "-C", "Italy", "-d", "2000", "-t", "noir", "-W", "1", "-H", "1")
+    assert env.run(*args) == 0  # builds the prepared bundle and the capture
+    capsys.readouterr()
+    # Those of an empty run come from the environment (site-packages .pth files, runpy).
+    baseline = set(json.loads(subprocess.run(
+        [sys.executable, "-c", "import json, runpy, socket, sys; print(json.dumps(sorted(sys.modules)))"],
+        capture_output=True, text=True, timeout=300, check=True,
+    ).stdout))
+    _, modules = _warm_subprocess(env, *args)
+    if "matplotlib" in modules:
+        pytest.skip("no native renderer: matplotlib draws the poster")
+    assert sorted((modules - baseline) & SLOW_STDLIB_MODULES) == []
+
+
+@pytest.mark.parametrize("columns", [None, "", "0", "-5", "x", "20", "57", "200"])
+def test_help_width_is_that_of_argparse(monkeypatch: pytest.MonkeyPatch, columns: str | None) -> None:
+    if columns is None:
+        monkeypatch.delenv("COLUMNS", raising=False)
+    else:
+        monkeypatch.setenv("COLUMNS", columns)
+    assert cli._terminal_columns() == shutil.get_terminal_size().columns
+    monkeypatch.setattr(sys, "__stdout__", None)
+    assert cli._terminal_columns() == shutil.get_terminal_size().columns
 
 
 def _captures(env: _Env) -> list[Path]:

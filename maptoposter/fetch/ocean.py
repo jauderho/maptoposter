@@ -68,7 +68,7 @@ def _ensure_water_polygons_zip() -> Path:
         zip_path,
     )
 
-    from tqdm import tqdm
+    from maptoposter.progress import tqdm
 
     part_path = zip_path.with_name(zip_path.name + ".part")
     try:

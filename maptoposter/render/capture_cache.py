@@ -92,7 +92,7 @@ class _Uncacheable(Exception):
     """A poster input that the cache key cannot hold: the poster is not cached."""
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class CapturedPoster:
     """What render_poster_png needs besides the bundle file: the capture's canvas, layout JSON and extra records, and the PNG Software text."""
 
@@ -197,7 +197,7 @@ def shared_render_function_later(
     return render
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class NativeRender:
     """A captured poster, ready for maptoposter_native.render_poster_png."""
 
@@ -244,7 +244,7 @@ def log_done(output_file: str, render_start: float) -> None:
     _poster_logger.debug("Render stage took %.2fs", time.perf_counter() - render_start)
 
 
-@dataclass(slots=True)
+@dataclass
 class NativeJob:
     """
     A poster ready for the native renderer, not yet rendered (render_poster with defer_native, or a cached capture).

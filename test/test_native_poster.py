@@ -48,7 +48,7 @@ from maptoposter import themes as theme_lib
 from maptoposter.bundle import bundle_arrays, read_bundle, write_bundle
 from maptoposter.features import FeatureLayer
 from maptoposter.fetch import osm
-from maptoposter.options import RenderOptions
+from maptoposter.options import RenderOptions, ThemeJob
 from maptoposter.prepare import PreparedData
 from maptoposter.render import (
     bands,
@@ -824,15 +824,15 @@ def venice_cache(venice: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> str
     return key
 
 
-def _jobs(tmp_path: Path, themes: Sequence[str | Theme], prefix: str = "all") -> list[parallel.ThemeJob]:
+def _jobs(tmp_path: Path, themes: Sequence[str | Theme], prefix: str = "all") -> list[ThemeJob]:
     jobs = []
     for i, theme in enumerate(themes):
         loaded = theme_lib.load_theme(theme) if isinstance(theme, str) else theme
-        jobs.append(parallel.ThemeJob(loaded, str(tmp_path / f"{prefix}-{i}.png")))
+        jobs.append(ThemeJob(loaded, str(tmp_path / f"{prefix}-{i}.png")))
     return jobs
 
 
-def _matplotlib_posters(venice: dict[str, Any], monkeypatch: pytest.MonkeyPatch, jobs: Sequence[parallel.ThemeJob],
+def _matplotlib_posters(venice: dict[str, Any], monkeypatch: pytest.MonkeyPatch, jobs: Sequence[ThemeJob],
                         options: RenderOptions) -> list[bytes]:
     """The posters of jobs drawn one by one by matplotlib (MAPTOPOSTER_NATIVE_RENDER=0), in job order."""
     with monkeypatch.context() as mp:
@@ -924,7 +924,7 @@ def test_all_themes_svg_uses_only_the_process_pool(
         raise AssertionError("no render threads without native posters")
 
     monkeypatch.setattr(parallel, "ThreadPoolExecutor", no_threads)
-    jobs = [parallel.ThemeJob(job.theme, job.output_file.replace(".png", ".svg")) for job in _jobs(tmp_path, ("noir", "forest"))]
+    jobs = [ThemeJob(job.theme, job.output_file.replace(".png", ".svg")) for job in _jobs(tmp_path, ("noir", "forest"))]
     done = list(parallel.render_all_themes(venice_cache, jobs, _options(venice, output_format="svg"), verbose=False))
     assert sorted(done) == sorted(_RecordingProcessPool.submitted) == sorted(job.output_file for job in jobs)
     assert all(Path(job.output_file).read_bytes().lstrip().startswith(b"<?xml") for job in jobs)
@@ -1285,7 +1285,7 @@ def test_render_cached_themes_needs_no_capture_and_falls_back(
     spy = _RenderSpy(native.render_poster_png, fail_for=again[1].output_file)
     fell_back: list[str] = []
 
-    def fallback(job: parallel.ThemeJob) -> None:
+    def fallback(job: ThemeJob) -> None:
         fell_back.append(job.output_file)
         poster.draw_matplotlib(read_bundle(venice["bundle"]), job.theme, job.output_file, options)
 
@@ -1350,7 +1350,7 @@ def test_render_cached_themes_share_the_map_and_a_bad_poster_falls_back(
     again = _jobs(tmp_path, ALL_THEMES, "again")
     fell_back: list[str] = []
 
-    def fallback(job: parallel.ThemeJob) -> None:
+    def fallback(job: ThemeJob) -> None:
         fell_back.append(job.output_file)
         poster.draw_matplotlib(read_bundle(venice["bundle"]), job.theme, job.output_file, options)
 
