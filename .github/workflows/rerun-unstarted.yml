@@ -1,0 +1,82 @@
+name: Re-run Unstarted Jobs
+
+# GitHub cancels a job that gets no hosted runner within 15 minutes. This is
+# frequent for macOS arm64: https://github.com/actions/runner-images/issues/15291
+# Re-run only these jobs. A job that started and failed is not re-run.
+on:
+  # This event has a write token, so do not check out or run pull request code here.
+  workflow_run:
+    workflows: ["Pull Request Checks"]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  rerun:
+    name: Re-run jobs that got no runner
+    # The loop below follows its own re-runs, so ignore the events from them.
+    if: >-
+      github.event.workflow_run.conclusion != 'success' &&
+      github.event.workflow_run.triggering_actor.login != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      actions: write # re-run the job
+      checks: read # read why the job was cancelled
+      contents: read
+      pull-requests: read # stop for a closed or updated pull request
+    steps:
+      - name: Find the jobs and re-run them
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          MAX_RERUNS: 6
+          POLL_SECONDS: 60
+        run: |
+          set -euo pipefail
+
+          # Print the first job of attempt $1 that got no runner.
+          unstarted_job() {
+            local jobs job found
+            jobs=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/attempts/$1/jobs" \
+              --jq '.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0) | .id')
+            for job in $jobs; do
+              # A job that a person cancelled in the queue does not have this annotation.
+              found=$(gh api "repos/$REPO/check-runs/$job/annotations" \
+                --jq 'any(.[]; .message | contains("not acquired by Runner"))')
+              if [[ "$found" == true ]]; then
+                echo "$job"
+                return
+              fi
+            done
+          }
+
+          for ((i = 1; i <= MAX_RERUNS; i++)); do
+            job=$(unstarted_job "$ATTEMPT")
+            if [[ -z "$job" ]]; then
+              echo "Attempt $ATTEMPT: each job got a runner."
+              exit 0
+            fi
+            current=$(gh api "repos/$REPO/commits/$HEAD_SHA/pulls" \
+              --jq "any(.[]; .state == \"open\" and .head.sha == \"$HEAD_SHA\")")
+            if [[ "$current" != true ]]; then
+              echo "$HEAD_SHA is not the head of an open pull request. Stop."
+              exit 0
+            fi
+            echo "Attempt $ATTEMPT: job $job got no runner. Re-run $i of $MAX_RERUNS."
+            gh api --method POST "repos/$REPO/actions/jobs/$job/rerun"
+            # Wait for the new attempt to complete. A failed poll is tried again.
+            while true; do
+              sleep "$POLL_SECONDS"
+              state=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq '"\(.run_attempt) \(.status)"') || continue
+              read -r attempt status <<<"$state"
+              if ((attempt > ATTEMPT)) && [[ "$status" == completed ]]; then break; fi
+            done
+            ATTEMPT=$attempt
+          done
+          if [[ -n "$(unstarted_job "$ATTEMPT")" ]]; then
+            echo "::warning::A job still has no runner after $MAX_RERUNS re-runs."
+          fi
