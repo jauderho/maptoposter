@@ -470,9 +470,9 @@ def _road_twin_flags(coords: np.ndarray, offsets: np.ndarray, classes: np.ndarra
         return twins
     starts = offsets[:-1]
     bits = np.ascontiguousarray(coords, dtype=np.float64).view(np.uint64)
-    seg_of_vertex = np.repeat(np.arange(n), lengths)
-    pos = (np.arange(len(bits)) - starts[seg_of_vertex]).astype(np.uint64)
-    rpos = (lengths[seg_of_vertex] - 1).astype(np.uint64) - pos
+    vertex = np.arange(len(bits))
+    pos = (vertex - np.repeat(starts, lengths)).astype(np.uint64)
+    rpos = (np.repeat(offsets[1:] - 1, lengths) - vertex).astype(np.uint64)
     point = _mix64(bits[:, 0] ^ _mix64(bits[:, 1]))
     step = np.uint64(0x9E3779B97F4A7C15)
     fwd = np.add.reduceat(_mix64(point + pos * step), starts[nonempty])
@@ -483,8 +483,8 @@ def _road_twin_flags(coords: np.ndarray, offsets: np.ndarray, classes: np.ndarra
     length = lengths[nonempty]
     meta = (cls.astype(np.uint64) << np.uint64(32)) | length.astype(np.uint64)
     group_key = _mix64(low + _mix64(high + _mix64(meta)))
-    # A stable sort keeps edge order inside a group (nonempty is ascending).
-    order = np.argsort(group_key, kind="stable")
+    # Not a stable sort (slower): the members of each group are put in edge order below.
+    order = np.argsort(group_key)
     sorted_key = group_key[order]
     new_group = np.ones(len(order), dtype=bool)
     new_group[1:] = sorted_key[1:] != sorted_key[:-1]
@@ -492,15 +492,15 @@ def _road_twin_flags(coords: np.ndarray, offsets: np.ndarray, classes: np.ndarra
     group_size = np.diff(np.append(group_start, len(order)))
 
     # Groups of two: the later segment is the twin if the orientations pair.
-    first = order[group_start[group_size == 2]]
-    second = order[group_start[group_size == 2] + 1]
+    two = group_start[group_size == 2]
+    first, second = np.minimum(order[two], order[two + 1]), np.maximum(order[two], order[two + 1])
     pairs = orientation[second] == np.asarray(_TWIN_ORIENTATION_PARTNER)[orientation[first]]
     kept_more: list[int] = []
     dropped_more: list[int] = []
     # Larger groups: greedy one-to-one pairing in edge order.
     for start, size in zip(group_start[group_size > 2].tolist(), group_size[group_size > 2].tolist()):
         unpaired: tuple[list[int], list[int], list[int]] = ([], [], [])
-        for member in order[start:start + size].tolist():
+        for member in sorted(order[start:start + size].tolist()):
             waiting = unpaired[_TWIN_ORIENTATION_PARTNER[orientation[member]]]
             if waiting:
                 kept_more.append(waiting.pop(0))
@@ -516,8 +516,9 @@ def _road_twin_flags(coords: np.ndarray, offsets: np.ndarray, classes: np.ndarra
         return twins
     pair_len = lengths[b]
     pair_start = np.cumsum(pair_len) - pair_len
-    pair_of = np.repeat(np.arange(len(b)), pair_len)
-    k = np.arange(int(pair_len.sum())) - pair_start[pair_of]
-    equal = (bits[starts[b][pair_of] + k] == bits[starts[a][pair_of] + pair_len[pair_of] - 1 - k]).all(axis=1)
+    k = np.arange(int(pair_len.sum()))
+    in_b = np.repeat(starts[b] - pair_start, pair_len) + k
+    in_a = np.repeat(starts[a] + pair_len - 1 + pair_start, pair_len) - k
+    equal = (bits[in_b, 0] == bits[in_a, 0]) & (bits[in_b, 1] == bits[in_a, 1])
     twins[b[np.logical_and.reduceat(equal, pair_start)]] = True
     return twins
