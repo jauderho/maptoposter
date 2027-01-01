@@ -10,6 +10,7 @@ A native poster whose capture is in the capture cache (render.capture_cache)
 is rendered from it, with no figure.
 """
 
+from maptoposter.render import matplotlib_docs  # noqa: F401, I001 - before the matplotlib modules
 import logging
 from collections.abc import Callable
 from functools import partial
