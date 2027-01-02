@@ -33,6 +33,7 @@ Usage (library module; no command line switches):
   model3d.write_stl(Path("model.stl"), vertices[faces])
 """
 
+from maptoposter.render import matplotlib_docs  # noqa: F401, I001 - before the matplotlib modules
 import io
 import os
 import threading

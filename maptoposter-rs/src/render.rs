@@ -15,6 +15,8 @@
 //! and glyph bitmaps are blended over opaque pixels (the poster canvas is
 //! opaque from the first record on).
 
+use std::ops::Range;
+
 use rayon::prelude::*;
 use thiserror::Error;
 
@@ -256,11 +258,12 @@ fn fade_rows(buf: &mut [u8], width: u32, top: u32, rows: u32, f: &FadeRecord<'_>
         return false;
     }
     let row_bytes = width as usize * 4;
-    let (x0, x1) = (f.x0 as usize, f.x1 as usize);
+    let plain = plain_columns(f);
     let mut table = [[0_u8; 3]; 256];
     for y in y0..y1 {
         let i = (y - f.y0) as usize;
         let row = &mut buf[(y as u32 - top) as usize * row_bytes..][..row_bytes];
+        let pixels = row.as_chunks_mut::<4>().0;
         let src: [u8; 4] = f.rows[i * 4..i * 4 + 4].try_into().unwrap_or_default();
         // One lookup table per row: the result for each 8-bit channel value.
         for (p, entry) in table.iter_mut().enumerate() {
@@ -268,20 +271,97 @@ fn fade_rows(buf: &mut [u8], width: u32, top: u32, rows: u32, f: &FadeRecord<'_>
                 entry[k] = blend_opaque(p as u8, src[k], src[3]);
             }
         }
-        for (x, px) in (x0..x1).zip(row[x0 * 4..x1 * 4].as_chunks_mut::<4>().0) {
-            if let Some(s) = edge_source(f, i, x) {
-                for k in 0..3 {
-                    px[k] = blend_opaque(px[k], s[k], s[3]);
-                }
-            } else {
-                for k in 0..3 {
-                    px[k] = table[px[k] as usize][k];
-                }
+        for columns in &plain {
+            apply_table(&mut pixels[columns.clone()], &table);
+        }
+        for x in edge_columns(f.left_x, f.left_w) {
+            blend_edge(
+                &mut pixels[x],
+                f.left,
+                i * f.left_w as usize + x - f.left_x as usize,
+            );
+        }
+        for x in edge_columns(f.right_x, f.right_w) {
+            // The left block wins where the blocks overlap.
+            if !edge_columns(f.left_x, f.left_w).contains(&x) {
+                blend_edge(
+                    &mut pixels[x],
+                    f.right,
+                    i * f.right_w as usize + x - f.right_x as usize,
+                );
             }
-            px[3] = 255;
         }
     }
     true
+}
+
+/// Replace each pixel by its opaque color in `table`. Most blocks of pixels have one color: it is looked up once.
+fn apply_table(pixels: &mut [[u8; 4]], table: &[[u8; 3]; 256]) {
+    let look_up = |p: [u8; 4]| {
+        [0, 1, 2, 3].map(|k| {
+            if k < 3 {
+                table[usize::from(p[k])][k]
+            } else {
+                255
+            }
+        })
+    };
+    let (blocks, rest) = pixels.as_chunks_mut::<16>();
+    let (mut before, mut after) = ([0; 4], look_up([0; 4]));
+    for block in blocks {
+        let first = u32::from_ne_bytes(block[0]);
+        if block
+            .iter()
+            .fold(0, |d, &p| d | (u32::from_ne_bytes(p) ^ first))
+            == 0
+        {
+            if block[0] != before {
+                before = block[0];
+                after = look_up(before);
+            }
+            *block = [after; 16];
+        } else {
+            for px in block {
+                *px = look_up(*px);
+            }
+        }
+    }
+    for px in rest {
+        *px = look_up(*px);
+    }
+}
+
+/// The canvas columns of an edge block.
+fn edge_columns(x: i32, width: u32) -> Range<usize> {
+    x as usize..x as usize + width as usize
+}
+
+/// The columns of the fade's region that are in no edge block, in order.
+fn plain_columns(f: &FadeRecord<'_>) -> [Range<usize>; 3] {
+    let mut edges = [(f.left_x, f.left_w), (f.right_x, f.right_w)].map(|(x, w)| {
+        // An empty block may have any x (scene.rs).
+        if w == 0 {
+            f.x0 as usize..f.x0 as usize
+        } else {
+            edge_columns(x, w)
+        }
+    });
+    edges.sort_unstable_by_key(|e| e.start);
+    let [a, b] = edges;
+    [
+        f.x0 as usize..a.start,
+        a.end..b.start.max(a.end),
+        a.end.max(b.end)..f.x1 as usize,
+    ]
+}
+
+/// Blend pixel `at` of an edge block over `px`.
+fn blend_edge(px: &mut [u8; 4], block: &[u8], at: usize) {
+    let src = block.as_chunks::<4>().0[at];
+    for k in 0..3 {
+        px[k] = blend_opaque(px[k], src[k], src[3]);
+    }
+    px[3] = 255;
 }
 
 /// Blend the hillshade into the band's rows of its region. True if any row is in the band.
@@ -315,21 +395,6 @@ fn hillshade_rows(
             .blend_row((y - hs.y0) as usize, &mut line, pixels);
     }
     Ok(true)
-}
-
-/// The source RGBA of region row `i`, column `x` if the column is in an edge block.
-fn edge_source<'a>(f: &FadeRecord<'a>, i: usize, x: usize) -> Option<&'a [u8]> {
-    for (ex, ew, block) in [
-        (f.left_x, f.left_w, f.left),
-        (f.right_x, f.right_w, f.right),
-    ] {
-        let (ex, ew) = (ex as usize, ew as usize);
-        if (ex..ex + ew).contains(&x) {
-            let at = (i * ew + x - ex) * 4;
-            return Some(&block[at..at + 4]);
-        }
-    }
-    None
 }
 
 /// Blend the glyph bitmaps' rows that are in the band (Agg blend_solid_hspan over opaque pixels).
@@ -508,6 +573,74 @@ mod tests {
         assert_eq!(blend_opaque(0, 255, 254), 253); // 16_581_120 / 65_534 = 253.02
         assert_eq!(blend_opaque(37, 9, 0), 37);
         assert_eq!(blend_opaque(37, 9, 255), 9);
+    }
+
+    /// The rule of a fade: each pixel of the region is blended with its own source, no other pixel changes.
+    #[test]
+    fn a_fade_blends_each_pixel_with_its_own_source() {
+        let mut state = 1_u64;
+        let mut random = |below: usize| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as usize % below
+        };
+        for case in 0..3000 {
+            let (width, rows) = (1 + random(90), 1 + random(4));
+            let x0 = random(width + 1);
+            let x1 = x0 + random(width - x0 + 1);
+            // Runs of colors that differ in one channel or more.
+            let mut before: Vec<[u8; 4]> = Vec::new();
+            while before.len() < width * rows {
+                let color = [0; 3].map(|_| [0, 1, 128, 255][random(4)]);
+                let run = 1 + random(40);
+                before.extend(vec![[color[0], color[1], color[2], 255]; run]);
+            }
+            before.truncate(width * rows);
+            let mut source = || [0; 4].map(|_: u8| [0, 1, 77, 254, 255][random(5)]);
+            let colors: Vec<[u8; 4]> = (0..rows).map(|_| source()).collect();
+            let pixels: Vec<[u8; 4]> = (0..2 * rows * width).map(|_| source()).collect();
+            let (left, right) = pixels.split_at(rows * width);
+            // Edge blocks in the region: empty, overlapping or in reverse order too.
+            let mut edge = || {
+                let x = x0 + random(x1 - x0 + 1);
+                (x, random(x1 - x + 1))
+            };
+            let ((lx, lw), (rx, rw)) = (edge(), edge());
+            let fade = FadeRecord {
+                x0: x0 as i32,
+                y0: 0,
+                x1: x1 as i32,
+                y1: rows as i32,
+                rows: colors.as_flattened(),
+                left_x: lx as i32,
+                left_w: lw as u32,
+                left: left[..rows * lw].as_flattened(),
+                right_x: rx as i32,
+                right_w: rw as u32,
+                right: right[..rows * rw].as_flattened(),
+            };
+            let mut got = before.clone();
+            fade_rows(got.as_flattened_mut(), width as u32, 0, rows as u32, &fade);
+            for (i, (&px, &old)) in got.iter().zip(&before).enumerate() {
+                let (x, y) = (i % width, i / width);
+                let src = if !(x0..x1).contains(&x) {
+                    assert_eq!(
+                        px, old,
+                        "case {case}: pixel ({x}, {y}) is outside the region"
+                    );
+                    continue;
+                } else if (lx..lx + lw).contains(&x) {
+                    left[y * lw + x - lx]
+                } else if (rx..rx + rw).contains(&x) {
+                    right[y * rw + x - rx]
+                } else {
+                    colors[y]
+                };
+                let [r, g, b] = [0, 1, 2].map(|k| blend_opaque(old[k], src[k], src[3]));
+                assert_eq!(px, [r, g, b, 255], "case {case}: pixel ({x}, {y})");
+            }
+        }
     }
 
     #[test]
