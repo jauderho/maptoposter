@@ -575,74 +575,70 @@ mod tests {
         assert_eq!(blend_opaque(37, 9, 255), 9);
     }
 
+    /// The rule of a fade: each pixel of the region is blended with its own source, no other pixel changes.
     #[test]
-    fn fade_of_flat_and_mixed_blocks_equals_the_blend_of_each_pixel() {
-        // 53 columns: 16-pixel blocks of one color, of several colors, and a rest.
-        let (width, rows) = (53_u32, 4_u32);
-        let before: Vec<u8> = (0..width * rows)
-            .flat_map(|i| {
-                let v = if (i / 20) % 2 == 0 {
-                    90
-                } else {
-                    (i * 37 % 256) as u8
-                };
-                [v, 255 - v, 7, 255]
-            })
-            .collect();
-        let colors = [
-            [10, 20, 30, 0],
-            [10, 20, 30, 1],
-            [250, 0, 9, 200],
-            [1, 2, 3, 255],
-        ];
-        let block = |w: u32, v: u8| [v, 9, 200, 77].repeat((w * rows) as usize);
-        // (x, width) of the left and the right block: none, at the sides, overlapping, in reverse order.
-        for [(lx, lw), (rx, rw)] in [
-            [(0, 0), (0, 0)],
-            [(2, 1), (50, 1)],
-            [(5, 20), (20, 9)],
-            [(40, 3), (4, 2)],
-        ] {
-            let (left, right) = (block(lw, 50), block(rw, 150));
+    fn a_fade_blends_each_pixel_with_its_own_source() {
+        let mut state = 1_u64;
+        let mut random = |below: usize| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as usize % below
+        };
+        for case in 0..3000 {
+            let (width, rows) = (1 + random(90), 1 + random(4));
+            let x0 = random(width + 1);
+            let x1 = x0 + random(width - x0 + 1);
+            // Runs of colors that differ in one channel or more.
+            let mut before: Vec<[u8; 4]> = Vec::new();
+            while before.len() < width * rows {
+                let color = [0; 3].map(|_| [0, 1, 128, 255][random(4)]);
+                let run = 1 + random(40);
+                before.extend(vec![[color[0], color[1], color[2], 255]; run]);
+            }
+            before.truncate(width * rows);
+            let mut source = || [0; 4].map(|_: u8| [0, 1, 77, 254, 255][random(5)]);
+            let colors: Vec<[u8; 4]> = (0..rows).map(|_| source()).collect();
+            let pixels: Vec<[u8; 4]> = (0..2 * rows * width).map(|_| source()).collect();
+            let (left, right) = pixels.split_at(rows * width);
+            // Edge blocks in the region: empty, overlapping or in reverse order too.
+            let mut edge = || {
+                let x = x0 + random(x1 - x0 + 1);
+                (x, random(x1 - x + 1))
+            };
+            let ((lx, lw), (rx, rw)) = (edge(), edge());
             let fade = FadeRecord {
-                x0: 2,
+                x0: x0 as i32,
                 y0: 0,
-                x1: 51,
+                x1: x1 as i32,
                 y1: rows as i32,
                 rows: colors.as_flattened(),
-                left_x: lx,
-                left_w: lw,
-                left: &left,
-                right_x: rx,
-                right_w: rw,
-                right: &right,
+                left_x: lx as i32,
+                left_w: lw as u32,
+                left: left[..rows * lw].as_flattened(),
+                right_x: rx as i32,
+                right_w: rw as u32,
+                right: right[..rows * rw].as_flattened(),
             };
             let mut got = before.clone();
-            assert!(fade_rows(&mut got, width, 0, rows, &fade));
-            for (i, (px, old)) in got
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(before.as_chunks::<4>().0)
-                .enumerate()
-            {
-                let (x, y) = ((i as u32 % width) as i32, i / width as usize);
-                let src = if !(2..51).contains(&x) {
-                    assert_eq!(px, old);
+            fade_rows(got.as_flattened_mut(), width as u32, 0, rows as u32, &fade);
+            for (i, (&px, &old)) in got.iter().zip(&before).enumerate() {
+                let (x, y) = (i % width, i / width);
+                let src = if !(x0..x1).contains(&x) {
+                    assert_eq!(
+                        px, old,
+                        "case {case}: pixel ({x}, {y}) is outside the region"
+                    );
                     continue;
-                } else if (lx..lx + lw as i32).contains(&x) {
-                    [50, 9, 200, 77]
-                } else if (rx..rx + rw as i32).contains(&x) {
-                    [150, 9, 200, 77]
+                } else if (lx..lx + lw).contains(&x) {
+                    left[y * lw + x - lx]
+                } else if (rx..rx + rw).contains(&x) {
+                    right[y * rw + x - rx]
                 } else {
                     colors[y]
                 };
-                let want = [0, 1, 2].map(|k| blend_opaque(old[k], src[k], src[3]));
-                assert_eq!(
-                    *px,
-                    [want[0], want[1], want[2], 255],
-                    "column {x}, row {y}, blocks {lx} {rx}"
-                );
+                let [r, g, b] = [0, 1, 2].map(|k| blend_opaque(old[k], src[k], src[3]));
+                assert_eq!(px, [r, g, b, 255], "case {case}: pixel ({x}, {y})");
             }
         }
     }
