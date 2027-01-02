@@ -624,6 +624,36 @@ def _positive_float(value: str) -> float:
     return number
 
 
+def _positive_int(value: str) -> int:
+    """argparse type: an int > 0."""
+    try:
+        number = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not an integer: {value!r}") from None
+    if number <= 0:
+        raise argparse.ArgumentTypeError(f"must be greater than 0: {value!r}")
+    return number
+
+
+def _degrees(limit: int) -> Callable[[str], float | None]:
+    """argparse type: a coordinate (lat_lon_parser) from -limit to limit degrees. Empty text is no coordinate."""
+
+    def parse_value(value: str) -> float | None:
+        if not value:
+            return None
+        try:
+            degrees: float = parse(value)
+        except (ValueError, TypeError):
+            # TypeError: lat_lon_parser raises it for some malformed text.
+            raise argparse.ArgumentTypeError(f"not a coordinate: {value!r}") from None
+        # Not "abs() > limit": this is also false for NaN.
+        if not abs(degrees) <= limit:
+            raise argparse.ArgumentTypeError(f"must be from -{limit} to {limit} degrees: {value!r}")
+        return degrees
+
+    return parse_value
+
+
 # argparse types of --overpass-url and --postpass-url: they import the fetch
 # module only when the option is given. Same names as the functions they
 # call, as argparse names the type in its error ("invalid parse_url value").
@@ -799,14 +829,14 @@ Examples:
         "--latitude",
         "-lat",
         dest="latitude",
-        type=str,
+        type=_degrees(90),
         help="Override latitude center point",
     )
     parser.add_argument(
         "--longitude",
         "-long",
         dest="longitude",
-        type=str,
+        type=_degrees(180),
         help="Override longitude center point",
     )
     parser.add_argument(
@@ -832,21 +862,21 @@ Examples:
     parser.add_argument(
         "--distance",
         "-d",
-        type=int,
+        type=_positive_int,
         default=18000,
         help="Map radius in meters (default: 18000)",
     )
     parser.add_argument(
         "--width",
         "-W",
-        type=float,
+        type=_positive_float,
         default=12,
         help="Image width in inches (default: 12, max: 20 )",
     )
     parser.add_argument(
         "--height",
         "-H",
-        type=float,
+        type=_positive_float,
         default=16,
         help="Image height in inches (default: 16, max: 20)",
     )
@@ -1114,8 +1144,8 @@ Examples:
 
         if args.dryrun:
             dry_point: tuple[float, float] | None = None
-            if args.latitude and args.longitude:
-                dry_point = (parse(args.latitude), parse(args.longitude))
+            if args.latitude is not None and args.longitude is not None:
+                dry_point = (args.latitude, args.longitude)
             else:
                 # Read-only peek at the geocode cache; never geocodes.
                 dry_cached = cache_get(_coords_key(args.city, args.country))
@@ -1130,10 +1160,8 @@ Examples:
             print("=" * 50)
             sys.exit(0)
 
-        if args.latitude and args.longitude:
-            lat = parse(args.latitude)
-            lon = parse(args.longitude)
-            coords = (lat, lon)
+        if args.latitude is not None and args.longitude is not None:
+            coords = (args.latitude, args.longitude)
             logger.info("✓ Coordinates: %s", ", ".join(str(i) for i in coords))
             logger.debug("Coordinate source: --latitude/--longitude")
         else:

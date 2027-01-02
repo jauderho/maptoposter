@@ -99,6 +99,57 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Env:
     return _Env(tmp_path, monkeypatch)
 
 
+@pytest.mark.parametrize(
+    ("option", "value"),
+    [
+        *((option, value) for option in ("-W", "-H") for value in ("0", "-5", "nan", "inf", "wide")),
+        *(("-d", value) for value in ("0", "-5", "1.5", "far")),
+        *((option, value) for option in ("-lat", "-long") for value in ("abc", "nan", "181", "-181")),
+        ("-lat", "90.1"),
+        # Too many numbers: lat_lon_parser raises TypeError, not ValueError.
+        ("-lat", "1 2 3 4 5"),
+    ],
+)
+def test_bad_size_distance_or_coordinate_is_a_usage_error(
+    env: _Env, capsys: pytest.CaptureFixture[str], option: str, value: str
+) -> None:
+    env.forbid_network()
+    before = env.snapshot()
+
+    code = env.run("-c", "Venice", "-C", "Italy", "-lat", "45", "-long", "12", option, value)
+
+    captured = capsys.readouterr()
+    assert code == 2
+    names = {"-W": "--width", "-H": "--height", "-d": "--distance", "-lat": "--latitude", "-long": "--longitude"}
+    assert f"argument {names[option]}/" in captured.err
+    assert repr(value) in captured.err
+    assert "Traceback" not in captured.err
+    assert env.snapshot() == before
+
+
+@pytest.mark.parametrize(
+    ("latitude", "longitude", "expected"),
+    [
+        ("0", "0", "0.0, 0.0"),
+        ("-90", "180", "-90.0, 180.0"),
+        ("33.5 S", "70°30'W", "-33.5, -70.5"),
+    ],
+)
+def test_coordinates_at_zero_at_the_limits_and_with_letters(
+    env: _Env, capsys: pytest.CaptureFixture[str], latitude: str, longitude: str, expected: str
+) -> None:
+    env.forbid_network()
+    assert env.run("-c", "X", "-C", "Y", "-lat", latitude, "-long", longitude, "--dryrun") == 0
+    assert expected in capsys.readouterr().out
+
+
+def test_empty_coordinates_use_the_city(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
+    env.cache_coordinates()
+    env.forbid_network()
+    assert env.run("-c", "Venice", "-C", "Italy", "-lat", "", "-long", "", "--dryrun") == 0
+    assert str(POINT[0]) in capsys.readouterr().out
+
+
 def test_dryrun_with_cached_coordinates_writes_nothing(env: _Env, capsys: pytest.CaptureFixture[str]) -> None:
     env.cache_coordinates()
     env.forbid_network()
